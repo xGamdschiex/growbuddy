@@ -33,6 +33,8 @@ export interface CalcState {
 	 * 0 = Auto: aus aktivem Grow/Strain oder Schema-Default.
 	 */
 	bloom_weeks?: number;
+	/** Eintopf-/Anfeucht-Modus: Dünger auf 50% Faktor (volle CalMag) zum Kokos-Puffern/Anfeuchten. */
+	eintopf_modus?: boolean;
 }
 
 const STORAGE_KEY = 'growbuddy_calc';
@@ -58,6 +60,7 @@ const DEFAULT: CalcState = {
 	einfach_modus: true,
 	ever_used: false,
 	bloom_weeks: 0,
+	eintopf_modus: false,
 };
 
 function loadState(): CalcState {

@@ -258,8 +258,8 @@
 			tag: calcState.tag,
 			strain: '',
 			reservoir_L: calcState.reservoir,
-			faktor_modus: calcState.faktor_modus,
-			faktor_manuell: calcState.faktor_manuell,
+			faktor_modus: calcState.eintopf_modus ? 'Manuell' : calcState.faktor_modus,
+			faktor_manuell: calcState.eintopf_modus ? 50 : calcState.faktor_manuell,
 			calmag_typ: calcState.calmag_typ,
 			ec_einheit: calcState.ec_einheit,
 			medium: calcState.medium,
@@ -470,6 +470,20 @@
 		</div>
 	</div>
 
+	<!-- Eintopf-/Anfeucht-Modus: Kokos-Block + Perlit anfeuchten & puffern (50% Faktor, volle CalMag) -->
+	<button
+		onclick={() => updateState({ eintopf_modus: !calcState.eintopf_modus })}
+		class="w-full flex items-center justify-between gap-2 rounded-xl p-3 border transition-colors {calcState.eintopf_modus ? 'bg-gb-accent/15 border-gb-accent/40' : 'bg-gb-surface border-gb-border'}">
+		<span class="text-sm {calcState.eintopf_modus ? 'text-gb-accent font-semibold' : ''}">🪴 Eintopfen / Kokos anfeuchten</span>
+		<span class="text-[11px] px-2 py-0.5 rounded-full {calcState.eintopf_modus ? 'bg-gb-accent/25 text-gb-accent' : 'bg-gb-surface-2 text-gb-text-muted'}">{calcState.eintopf_modus ? 'AN' : 'AUS'}</span>
+	</button>
+	{#if calcState.eintopf_modus}
+		<div class="bg-gb-accent/10 border border-gb-accent/20 rounded-xl p-3 text-xs text-gb-text-muted leading-relaxed">
+			<p class="text-gb-accent font-medium mb-1">🧱 Kokos-Block + Perlit anfeuchten & puffern</p>
+			Dünger auf <b class="text-gb-text">50 % Faktor</b>, CalMag bleibt voll — Kokos bindet Ca/Mg, darum voll puffern. Block mit dieser Lösung durchtränken (grobes Ziel <b class="text-gb-text">EC ~1,2–1,5</b>, <b class="text-gb-text">pH 5,8–6,2</b>), 15–30 min ziehen lassen, Überschuss ablaufen lassen, dann eintopfen. Basis: Phase <b class="text-gb-text">Clone/Veg W1</b>.
+		</div>
+	{/if}
+
 	<!-- Anbausystem (nur im Voll-Modus ODER wenn nicht topf) -->
 	{#if !calcState.einfach_modus || calcState.system !== 'topf'}
 	<div>
@@ -588,12 +602,16 @@
 				<div>
 					<div class="flex items-center gap-3 mb-2">
 						<span class="text-xs text-gb-text-muted">{tr('calc.factor_label')}</span>
-						<button
-							onclick={() => updateState({ faktor_modus: calcState.faktor_modus === 'Auto' ? 'Manuell' : 'Auto' })}
-							class="text-xs px-2 py-0.5 rounded {calcState.faktor_modus === 'Auto' ? 'bg-gb-green/20 text-gb-green' : 'bg-gb-surface-2 text-gb-text-muted'}"
-						>
-							{calcState.faktor_modus === 'Auto' ? tr('calc.auto') : tr('calc.manual')}
-						</button>
+						{#if calcState.eintopf_modus}
+							<span class="text-xs px-2 py-0.5 rounded bg-gb-accent/20 text-gb-accent">🪴 Fix 50 % (Anfeuchten)</span>
+						{:else}
+							<button
+								onclick={() => updateState({ faktor_modus: calcState.faktor_modus === 'Auto' ? 'Manuell' : 'Auto' })}
+								class="text-xs px-2 py-0.5 rounded {calcState.faktor_modus === 'Auto' ? 'bg-gb-green/20 text-gb-green' : 'bg-gb-surface-2 text-gb-text-muted'}"
+							>
+								{calcState.faktor_modus === 'Auto' ? tr('calc.auto') : tr('calc.manual')}
+							</button>
+						{/if}
 					</div>
 					{#if calcState.faktor_modus === 'Manuell'}
 						<input type="range" min="20" max="100" step="1" value={calcState.faktor_manuell} oninput={(e) => updateState({ faktor_manuell: Number(e.currentTarget.value) })}
