@@ -176,7 +176,10 @@
 		ciWeekDayManual = true;
 	}
 
-	const CI_PHASES = ['Seedling', 'Veg', 'Bloom', 'Flush', 'Dry', 'Cure'];
+	// Steckling-Grows starten in Clone (nicht Seedling) → passenden Phasen-Chip zeigen
+	let CI_PHASES = $derived(grow.propagation === 'steckling'
+		? ['Clone', 'Veg', 'Bloom', 'Flush', 'Dry', 'Cure']
+		: ['Seedling', 'Veg', 'Bloom', 'Flush', 'Dry', 'Cure']);
 	const CI_TRAININGS = ['LST', 'Topping', 'FIM', 'ScrOG', 'Defoliation'];
 	const CI_EC_OPTS: { v: ECEinheit; l: string }[] = [
 		{ v: 'mS/cm', l: 'mS/cm' },

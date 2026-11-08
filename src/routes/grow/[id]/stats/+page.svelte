@@ -268,8 +268,14 @@
 		if (!fl) return null;
 		const pc = fl.phasen.find(p => p.name === currentPos.phase);
 		if (!pc) return null;
-		const schemaDays = pc.schema_wochen * 7;
-		const maxDays = pc.max_wochen * 7;
+		let schemaDays = pc.schema_wochen * 7;
+		let maxDays = pc.max_wochen * 7;
+		// Steckling-Eingewöhnung: Clone-Dauer = acclimation_days (Default 4, max 4), nicht volles Klon-Schema (14 T)
+		if (grow.propagation === 'steckling' && currentPos.phase === 'Clone') {
+			const acc = Math.max(0, Math.min(grow.acclimation_days ?? 4, 4));
+			schemaDays = acc;
+			maxDays = acc;
+		}
 		const pct = Math.min(100, Math.max(0, (currentPos.daysIn / schemaDays) * 100));
 		return {
 			phase: currentPos.phase,
