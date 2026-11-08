@@ -214,12 +214,26 @@ describe('planBoundaries (v1.4.30) — geplante Timeline ohne Check-ins', () => 
 		expect(currentPhasePosition(grow, []).phase).toBe('Bloom');
 	});
 
-	it('steckling: Clone → Veg (Clone-Länge = Athena Clone schema_wochen=2 → 14 Tage)', () => {
+	it('steckling: Clone → Veg (bewurzelter Steckling, Default 4 Tage Eingewöhnung)', () => {
 		const grow = { ...makeGrow(todayMinusDays(20)), propagation: 'steckling' } as Grow;
 		const b = phaseBoundaries(grow, []);
 		expect(b[0].phase).toBe('Clone');
 		expect(b[0].start_ms).toBe(dayKeyMinusDays(Date.now(), 20));
-		expect(b.find((x) => x.phase === 'Veg')?.start_ms).toBe(dayKeyMinusDays(Date.now(), 6)); // 20-14
+		expect(b.find((x) => x.phase === 'Veg')?.start_ms).toBe(dayKeyMinusDays(Date.now(), 16)); // 20-4
+	});
+
+	it('steckling: acclimation_days wird genutzt und auf max 4 geklemmt', () => {
+		const g2 = { ...makeGrow(todayMinusDays(10)), propagation: 'steckling', acclimation_days: 2 } as Grow;
+		expect(phaseBoundaries(g2, []).find((x) => x.phase === 'Veg')?.start_ms).toBe(dayKeyMinusDays(Date.now(), 8)); // 10-2
+		const g3 = { ...makeGrow(todayMinusDays(10)), propagation: 'steckling', acclimation_days: 14 } as Grow;
+		expect(phaseBoundaries(g3, []).find((x) => x.phase === 'Veg')?.start_ms).toBe(dayKeyMinusDays(Date.now(), 6)); // 10-4 (geklemmt)
+	});
+
+	it('steckling: acclimation_days=0 → direkt Veg (keine Clone-Phase)', () => {
+		const grow = { ...makeGrow(todayMinusDays(5)), propagation: 'steckling', acclimation_days: 0 } as Grow;
+		const b = phaseBoundaries(grow, []);
+		expect(b[0].phase).toBe('Veg');
+		expect(b[0].start_ms).toBe(dayKeyMinusDays(Date.now(), 5));
 	});
 
 	it('Check-ins gewinnen weiterhin über den Plan', () => {

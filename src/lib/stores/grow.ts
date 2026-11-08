@@ -55,11 +55,13 @@ export interface Grow {
 	coco_perlite_ratio?: number;        // % Kokos (0-100), Rest = Perlite. Default 70.
 	/**
 	 * Vermehrungsart (v1.4.30). Seedling → Keimtage am Anfang (Vorphase ohne Dünger);
-	 * Steckling → sanfte Eingewöhnung über die Klon-Phase der Line vor Veg. Lokal-only.
+	 * Steckling → bewurzelter Steckling direkt in den Zieltopf, nur kurze Eingewöhnung (Klon-Schema) vor Veg. Lokal-only.
 	 */
 	propagation?: 'seedling' | 'steckling';
 	/** Keimtage am Anfang (nur seedling) — Vorphase „Keimung" ohne Dünger. Default 5. */
 	germination_days?: number;
+	/** Eingewöhnung bewurzelter Steckling in Tagen (nur steckling) — kurzes Klon-Schema, dann Veg. Default 4, max 4. */
+	acclimation_days?: number;
 	/** Geplante Veg-Dauer in Wochen (grow-weit). Default = Veg-schema_wochen der Line. */
 	veg_weeks?: number;
 	/** Eintopf-Datum (AutoPot/Reservoir-Systeme) — Air Domes +5 T, Tankbetrieb +8 T. ISO-Datum. */

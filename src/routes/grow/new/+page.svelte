@@ -51,6 +51,7 @@
 	// v1.4.30: Vermehrung + geplante Veg-Zeit + AutoPot-Eintopfdatum
 	let propagation = $state<'seedling' | 'steckling'>('seedling');
 	let germinationDays = $state(5);
+	let acclimationDays = $state(4);
 	let vegWeeks = $state(4);
 	let pottedDate = $state('');
 	let vegMax = $derived(getFeedLine(feedlineId)?.phasen.find((p) => p.name === 'Veg')?.max_wochen ?? 8);
@@ -107,6 +108,7 @@
 			coco_perlite_ratio: medium === 'coco' ? cocoPerliteRatio : undefined,
 			propagation,
 			germination_days: propagation === 'seedling' ? germinationDays : undefined,
+			acclimation_days: propagation === 'steckling' ? acclimationDays : undefined,
 			veg_weeks: vegWeeks,
 			potted_at: system !== 'topf' && pottedDate ? new Date(pottedDate).toISOString() : undefined,
 		});
@@ -175,7 +177,12 @@
 				<span class="text-[11px] text-gb-text-muted">düngerfreie Keim-Vorphase vor Veg</span>
 			</div>
 		{:else}
-			<p class="text-[11px] text-gb-text-muted mt-2">Sanfte Eingewöhnung über die Klon-Phase der Linie vor Veg.</p>
+			<div class="flex items-center gap-2 mt-2">
+				<label for="grow-acc" class="text-xs text-gb-text-muted">Eingewöhnung</label>
+				<input id="grow-acc" type="number" bind:value={acclimationDays} min="0" max="4" step="1"
+					class="w-16 bg-gb-surface border border-gb-border rounded-lg px-2 py-2 text-sm text-center" />
+				<span class="text-[11px] text-gb-text-muted">Tage Klon-Schema (bewurzelter Steckling), dann Veg</span>
+			</div>
 		{/if}
 	</div>
 

@@ -90,10 +90,13 @@ function planBoundaries(grow: Grow): PhaseBoundary[] {
 		out.push({ phase: 'Keimung', start_ms: startMs });
 		vegStartMs = plusDays(startMs, grow.germination_days!);
 	} else if (grow.propagation === 'steckling') {
+		// Bewurzelter Steckling direkt im Zieltopf: nur kurze Eingewöhnung über das Klon-Schema
+		// (Default 4 Tage, max 4), danach Veg. Keine volle Klon-/Propagationsphase.
+		const accDays = Math.max(0, Math.min(grow.acclimation_days ?? 4, 4));
 		const clone = getFeedLine(grow.feedline_id)?.phasen.find((p) => p.name === 'Clone');
-		if (clone) {
+		if (clone && accDays > 0) {
 			out.push({ phase: 'Clone', start_ms: startMs });
-			vegStartMs = plusDays(startMs, clone.schema_wochen * 7);
+			vegStartMs = plusDays(startMs, accDays);
 		}
 	}
 

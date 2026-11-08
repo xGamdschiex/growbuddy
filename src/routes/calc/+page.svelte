@@ -131,6 +131,23 @@
 		};
 	});
 
+	// Klon-Info: bewurzelter Steckling → kurze Eingewöhnung (Tage) ab Eintopfen, dann Veg.
+	let cloneInfo = $derived.by(() => {
+		if (calcState.phase !== 'Clone') return null;
+		const clone = getFeedLine(calcState.feedline_id)?.phasen.find((p) => p.name === 'Clone');
+		if (!clone) return null;
+		const grow = activeGrows[0];
+		const isSteckling = grow?.propagation === 'steckling';
+		const days = isSteckling ? Math.max(0, Math.min(grow.acclimation_days ?? 4, 4)) : 4;
+		let daysLeft: number | null = null;
+		if (isSteckling && grow.started_at && days > 0) {
+			const vegStart = dayKeyMinusDays(dayKey(new Date(grow.started_at).getTime()), -days);
+			const today = dayKey(Date.now());
+			if (today < vegStart) daysLeft = daysBetween(today, vegStart);
+		}
+		return { days, daysLeft };
+	});
+
 	let showApply = $state(false);
 	let applyGrowId = $state<string>('');
 
@@ -343,6 +360,13 @@
 	{#if tankHint}
 		<div class="bg-gb-water/10 border border-gb-water/20 rounded-xl p-3 text-xs text-gb-water">
 			🚰 Tankbetrieb ab {tankHint.date} (in {tankHint.daysLeft} T) — bis dahin von Hand gießen.
+		</div>
+	{/if}
+
+	<!-- Klon-Info: Dauer Klon-Schema + Resttage bis Veg -->
+	{#if cloneInfo}
+		<div class="bg-gb-accent/10 border border-gb-accent/20 rounded-xl p-3 text-xs text-gb-accent">
+			✂️ Bewurzelter Steckling: {cloneInfo.days} Tage Eingewöhnung (Klon-Schema) ab dem Eintopfen, danach automatisch Veg.{#if cloneInfo.daysLeft != null} Noch {cloneInfo.daysLeft} T bis Veg.{/if}
 		</div>
 	{/if}
 

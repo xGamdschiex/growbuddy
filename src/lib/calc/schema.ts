@@ -47,11 +47,11 @@ export interface WasserProfil {
 }
 
 export const WASSER_PROFILE: WasserProfil[] = [
-  { name: 'Mainz Petersaue',            ca: 103,  mg: 18,  ec: 0.64, ph: 7.6, na: 18,  hco3: 235, quelle: 'Mainzer Netze 2024 offiziell',          status: 'bestaetigt' },
-  { name: 'Freisen',                     ca: 17,   mg: 8,   ec: 0.19, ph: 7.4, na: 5,   hco3: 45,  quelle: 'WVG3 Wuerzbachtal (energis Lab 09/2025)', status: 'bestaetigt' },
+  { name: 'Mainz Petersaue',            ca: 71,   mg: 12,  ec: 0.55, ph: 7.5, na: 22,  hco3: 209, quelle: 'Mainzer Netze, Stand 06.03.2026 (WW Petersaue)', status: 'bestaetigt' },
+  { name: 'Freisen',                     ca: 23.9, mg: 7,   ec: 0.19, ph: 8.2, na: 5,   hco3: 45,  quelle: 'WVW Gem. Freisen, Stand 04/2023 (WVG3 Wuerzbachtal)', status: 'bestaetigt' },
   { name: 'Ockenheim b.Mainz',          ca: 88,   mg: 15,  ec: 0.68, ph: 7.5, na: 14,  hco3: 190, quelle: 'WVR VG Gau-Algesheim Zone',             status: 'EC bestaetigt' },
   { name: 'Klein-Winternheim/Ober-Olm', ca: 100,  mg: 17,  ec: 0.84, ph: 7.3, na: 18,  hco3: 220, quelle: 'WVR HB Ober-Olm (03/2025)',             status: 'EC bestaetigt' },
-  { name: 'Theley (Saarland)',           ca: 17,   mg: 8,   ec: 0.19, ph: 7.4, na: 4,   hco3: 40,  quelle: 'WVG3 Wuerzbachtal',                     status: 'bestaetigt' },
+  { name: 'Theley (Saarland)',           ca: 23.9, mg: 7,   ec: 0.19, ph: 8.2, na: 4,   hco3: 40,  quelle: 'WVW Freisen-Zone (WVG3 Wuerzbachtal, 04/2023)',                     status: 'bestaetigt' },
   { name: 'St. Wendel (Saarland)',       ca: 25,   mg: 8,   ec: 0.25, ph: 7.5, na: 6,   hco3: 58,  quelle: 'WVW WVG1 Wurzelbach',                   status: 'EC bestaetigt' },
   { name: 'RO / Destilliert',            ca: 0.5,  mg: 0.2, ec: 0.01, ph: 6.5, na: 0.1, hco3: 1,   quelle: 'Theoretisch',                           status: 'Referenz' },
 ];
