@@ -95,7 +95,7 @@
 			phase: 'Veg', week: 1, day: 1, weekDayManual: false,
 			temp: last?.temp ?? null, rh: last?.rh ?? null,
 			ec: last ? convEc(last.ec_measured) : null, ph: last?.ph_measured ?? null,
-			watered: false, nutrients: false, waterMl: null as number | null, nutrientMl: null as number | null,
+			watered: false, nutrients: false, waterMl: last?.water_ml ?? null, nutrientMl: last?.nutrient_ml ?? null,
 			// water_mode vom letzten Check-in übernehmen (AutoPot-Grower bleiben bei 'reservoir')
 			waterMode: (last?.water_mode ?? 'hand') as 'hand' | 'reservoir', dryback: false,
 			training: [] as string[], notes: '', photos: [] as string[],
@@ -458,7 +458,7 @@
 				</div>
 				<div class="ci-grid2">
 					<label class="ci-field">
-						<span class="ci-field-label">EC</span>
+						<span class="ci-field-label">EC ({CI_EC_OPTS.find((o) => o.v === ciEcUnit)?.l ?? ciEcUnit})</span>
 						<input class="ci-input" type="number" step={ciEcStep} min="0" placeholder={ciEcPlaceholder} bind:value={ciEc} />
 					</label>
 					<label class="ci-field">
