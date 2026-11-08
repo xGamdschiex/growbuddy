@@ -220,17 +220,16 @@ describe('CalcResult — ec_budget_ok + ec_budget_warnung', () => {
 		expect(r.ec_budget_ok).toBe(true);
 		expect(r.ec_budget_warnung).toBe('');
 	});
-	it('mit extrem hohem LW-EC (Berlin Charlottenburg) → ec_budget_warnung', () => {
-		// Wir setzen ein Custom-Profil mit absurd hohem EC
+	it('mit extrem hohem LW-EC (hartes Wasser, kein RO) → ec_budget_warnung gesetzt', () => {
 		const r = calculate({
 			...BASE,
 			hat_ro: false,
 			wasserprofil: 'Benutzerdefiniert',
-			custom_wasser: { ca: 200, mg: 50, ec: 2.5, ph: 7.5 }, // EC-Budget für Veg (3.0) > 80% verbraucht
+			custom_wasser: { ca: 200, mg: 50, ec: 2.5, ph: 7.5 }, // LW-EC 2.5 ≈ 83% der Veg-Ziel-EC (3.0)
 			phase: 'Veg', woche: 1, tag: 1,
 		});
-		// dosierfaktor sollte stark reduziert sein
-		expect(r.faktor_aktiv).toBeLessThan(50);
+		// Audit B3: Nährstoffe werden NICHT mehr still gekürzt — stattdessen Warnung (RO / Faktor senken).
+		expect(r.ec_budget_warnung).not.toBe('');
 	});
 });
 
@@ -250,10 +249,11 @@ describe('CalcResult — stretch_info', () => {
 		const r = calculate({ ...BASE, woche: 4 });
 		expect(r.stretch_info).toBeNull();
 	});
-	it('außerhalb Schema (W10) ohne total_weeks → strategy = "repeat_peak"', () => {
+	it('außerhalb Schema (W10) ohne total_weeks → Fade-Woche → strategy = "fade_shifted"', () => {
+		// v1.4.24: W10 mappt auf die letzte Fade-Woche (W9). v1.4.27: Label korrekt = fade_shifted.
 		const r = calculate({ ...BASE, woche: 10 });
 		expect(r.stretch_info).not.toBeNull();
-		expect(r.stretch_info?.strategy).toBe('repeat_peak');
+		expect(r.stretch_info?.strategy).toBe('fade_shifted');
 	});
 	it('mit total_weeks=12 Peak-Bereich → strategy = "peak_held"', () => {
 		const r = calculate({ ...BASE, woche: 9, total_weeks: 12 });

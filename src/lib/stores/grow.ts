@@ -22,6 +22,14 @@ export interface GrowStrainEntry {
 	plant_count: number;
 	/** Blütezeit in Wochen — pro Strain wegen unterschiedlicher Sorten. Default: 9 (photo) / 5 (auto). */
 	flowering_weeks?: number;
+	/**
+	 * Teilernte (v1.4.29): ISO-Datum wenn dieser Strain bereits geerntet wurde.
+	 * Geerntete Strains fließen NICHT mehr in die Düngerrechner-Blütezeit ein.
+	 * Lokal-only Feld (kein Cloud-Sync — Multi-Strain-Daten liegen ohnehin lokal).
+	 */
+	harvested_at?: string;
+	/** Ertrag dieses Strains in g (bei Teilernte). */
+	yield_g?: number;
 }
 
 export interface Grow {
@@ -45,6 +53,17 @@ export interface Grow {
 	// Neu: Anbausystem + Substratverhältnis
 	system?: GrowSystem;                // default 'topf'
 	coco_perlite_ratio?: number;        // % Kokos (0-100), Rest = Perlite. Default 70.
+	/**
+	 * Vermehrungsart (v1.4.30). Seedling → Keimtage am Anfang (Vorphase ohne Dünger);
+	 * Steckling → sanfte Eingewöhnung über die Klon-Phase der Line vor Veg. Lokal-only.
+	 */
+	propagation?: 'seedling' | 'steckling';
+	/** Keimtage am Anfang (nur seedling) — Vorphase „Keimung" ohne Dünger. Default 5. */
+	germination_days?: number;
+	/** Geplante Veg-Dauer in Wochen (grow-weit). Default = Veg-schema_wochen der Line. */
+	veg_weeks?: number;
+	/** Eintopf-Datum (AutoPot/Reservoir-Systeme) — Air Domes +5 T, Tankbetrieb +8 T. ISO-Datum. */
+	potted_at?: string;
 	/** Public im Community-Feed sichtbar (Phase 2) */
 	is_public?: boolean;
 	/** Last-Write-Wins Merge-Key für Sync */
@@ -72,6 +91,15 @@ export interface CheckIn {
 	nutrients_given: boolean;
 	water_ml: number | null;     // Wassermenge in mL (optional)
 	nutrient_ml: number | null;  // Düngermenge in mL (optional, Gesamt)
+	/**
+	 * AutoPot-Kontext (v1.4.25, lokal): Bewässerungs-Art dieses Check-ins.
+	 * - 'hand' (Default): manuell gegossen → `water_ml` = gegossene mL
+	 * - 'reservoir': Tank angesetzt/gewechselt → `water_ml` = Reservoir-Menge in mL (Liter×1000)
+	 * Lokal-only Feld (kein Cloud-Sync), wird im Merge bei Cloud-Sieg bewahrt.
+	 */
+	water_mode?: 'hand' | 'reservoir';
+	/** AutoPot Dry-Back eingeleitet (Ventil zu / Tablett leerziehen). Lokal-only. */
+	dryback?: boolean;
 	is_public?: boolean;         // Public im Community-Feed sichtbar (Phase 2)
 	training: string | null;     // 'lst', 'topping', etc.
 	notes: string;
@@ -235,6 +263,36 @@ function createGrowStore() {
 					updated_at: now,
 				} : g),
 			}));
+		},
+
+		/**
+		 * Teilernte (v1.4.29): Erntet EINEN Strain eines Multi-Strain-Grows.
+		 * Markiert ihn mit harvested_at + yield_g; die übrigen Strains laufen weiter
+		 * (Düngerrechner berücksichtigt nur noch die aktiven). Sind danach ALLE Strains
+		 * geerntet, wird der ganze Grow auf 'harvested' gesetzt (yield_g = Σ Strain-Erträge).
+		 */
+		harvestStrain(growId: string, strainIndex: number, yield_g: number): void {
+			const now = new Date().toISOString();
+			update(s => {
+				const grow = s.grows.find(g => g.id === growId);
+				if (!grow?.strains || !grow.strains[strainIndex]) return s;
+				const newStrains = grow.strains.map((st, i) =>
+					i === strainIndex ? { ...st, harvested_at: now, yield_g } : st
+				);
+				const allHarvested = newStrains.every(st => !!st.harvested_at);
+				const totalYield = newStrains.reduce((sum, st) => sum + (st.yield_g ?? 0), 0);
+				return {
+					...s,
+					grows: s.grows.map(g => g.id === growId ? {
+						...g,
+						strains: newStrains,
+						updated_at: now,
+						...(allHarvested
+							? { status: 'harvested' as GrowStatus, harvested_at: now, yield_g: totalYield }
+							: {}),
+					} : g),
+				};
+			});
 		},
 
 		abandonGrow(id: string): void {

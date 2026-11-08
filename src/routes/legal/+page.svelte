@@ -90,8 +90,8 @@
 				<p class="font-semibold">1. Datenspeicherung</p>
 				<p class="text-gb-text-muted mt-1">
 					GrowBuddy speichert alle Daten <strong>ausschließlich lokal</strong> auf deinem Gerät
-					(localStorage). Es werden keine Daten an Server übertragen, solange du keinen
-					Cloud-Sync aktivierst.
+					(localStorage + IndexedDB). Es werden <strong>keine Daten an Server übertragen</strong> —
+					die App läuft vollständig lokal, ohne Account und ohne Cloud.
 				</p>
 			</div>
 
@@ -109,33 +109,13 @@
 				<p class="font-semibold">3. Fotos</p>
 				<p class="text-gb-text-muted mt-1">
 					Fotos werden als kleines Anzeige-Bild und im Original lokal in der IndexedDB
-					deines Geräts gespeichert. <strong>Sie verlassen das Gerät nie</strong> — kein
-					Cloud-Upload. Einzige Ausnahme: der AI-Pflanzen-Doktor (Punkt 5), wenn du ihn nutzt.
+					deines Geräts gespeichert. <strong>Sie verlassen das Gerät nie</strong> —
+					kein Upload, keine Weitergabe an Dritte.
 				</p>
 			</div>
 
 			<div>
-				<p class="font-semibold">4. Cloud-Sync (optional, nach Login)</p>
-				<p class="text-gb-text-muted mt-1">
-					Wenn du dich einloggst und „Nur lokal" nicht aktiv ist, werden nur die
-					<strong>Textdaten</strong> deiner Grows + Check-ins (Messwerte, Notizen — <strong>keine
-					Fotos</strong>) auf Servern in der EU (Supabase, Frankfurt) gespeichert.
-					Du kannst den Sync jederzeit über „Nur lokal" abschalten und deine Cloud-Daten löschen.
-				</p>
-			</div>
-
-			<div>
-				<p class="font-semibold">5. AI Plant Doctor (optional, Pro-Feature)</p>
-				<p class="text-gb-text-muted mt-1">
-					Wenn du den AI Plant Doctor nutzt, wird das Foto + optional Grow-Kontext
-					(Phase, Klima, letzter Check-in) an Google Gemini 2.0 API gesendet, um
-					die Diagnose zu erstellen. Google verarbeitet die Daten gemäß Google AI
-					Datenschutzbestimmungen. Nutze das Feature nur, wenn du damit einverstanden bist.
-				</p>
-			</div>
-
-			<div>
-				<p class="font-semibold">6. Push-Benachrichtigungen</p>
+				<p class="font-semibold">4. Push-Benachrichtigungen</p>
 				<p class="text-gb-text-muted mt-1">
 					Optional kannst du tägliche Check-in-Reminder aktivieren. Die Zeitplanung
 					erfolgt lokal auf deinem Gerät (Service Worker / Capacitor Local Notifications).
@@ -144,24 +124,7 @@
 			</div>
 
 			<div>
-				<p class="font-semibold">7. Authentifizierung</p>
-				<p class="text-gb-text-muted mt-1">
-					Login erfolgt via Magic-Link (E-Mail) oder Google OAuth über Supabase Auth.
-					Deine E-Mail-Adresse wird ausschließlich für Authentifizierung genutzt,
-					nicht für Marketing oder Tracking.
-				</p>
-			</div>
-
-			<div>
-				<p class="font-semibold">8. Zahlungen (Pro-Abo)</p>
-				<p class="text-gb-text-muted mt-1">
-					Pro-Abonnements werden über Stripe abgewickelt. Wir speichern keine
-					Zahlungsdaten. Details unter stripe.com/privacy.
-				</p>
-			</div>
-
-			<div>
-				<p class="font-semibold">9. Analytics</p>
+				<p class="font-semibold">5. Analytics &amp; Tracking</p>
 				<p class="text-gb-text-muted mt-1">
 					Wir verwenden keine Tracking-Tools, Cookies oder Analytics-Dienste.
 					Es werden keine Nutzungsdaten an Dritte weitergegeben.
@@ -169,23 +132,23 @@
 			</div>
 
 			<div>
-				<p class="font-semibold">10. Deine Rechte (DSGVO)</p>
+				<p class="font-semibold">6. Deine Rechte (DSGVO)</p>
 				<p class="text-gb-text-muted mt-1">
-					Du hast das Recht auf Auskunft, Berichtigung, Löschung und Datenübertragbarkeit.
-					Lokal: App oder Browser-Cache löschen entfernt alle Daten.
-					Cloud-Sync: Nutze "Export" in Einstellungen zum Download, oder kontaktiere uns
-					für Komplett-Löschung.
+					Da keine Daten an uns übertragen werden, speichern wir nichts über dich.
+					Du hast volle Kontrolle direkt in der App: Einsicht, Bearbeitung, Export
+					(Einstellungen → Daten → Export) und vollständige Löschung
+					(Einstellungen → Danger Zone → Alles löschen).
 				</p>
 			</div>
 
 			<div>
-				<p class="font-semibold">11. Kontakt</p>
+				<p class="font-semibold">7. Kontakt</p>
 				<p class="text-gb-text-muted mt-1">
 					Bei Fragen zum Datenschutz: kontakt@growbuddy.app
 				</p>
 			</div>
 
-			<p class="text-xs text-gb-text-muted">Stand: Mai 2026</p>
+			<p class="text-xs text-gb-text-muted">Stand: November 2026</p>
 		</div>
 	{:else}
 		<!-- Cannabis-Recht (DE KCanG) — vereinfachte Zusammenfassung, keine Rechtsberatung -->

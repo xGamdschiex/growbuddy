@@ -19,6 +19,7 @@
  */
 
 import type { CheckIn, Grow } from '$lib/stores/grow';
+import { getActiveStrainEntries } from '$lib/utils/grow-strains';
 import { getFeedLine } from '$lib/calc/feedlines/registry';
 import { applyRowOverride } from '$lib/stores/feedline-overrides';
 import {
@@ -143,8 +144,9 @@ export function calcNutrientUsage(grow: Grow, allCheckins: CheckIn[]): NutrientU
 	if (!feedline) return EMPTY;
 
 	// Bloom-Wochen für total_weeks-Skalierung: gewichteter Durchschnitt aus strains[].flowering_weeks
+	// v1.4.29: nur aktive (nicht geerntete) Strains — nach Teilernte zählt die Restdauer.
 	let totalBloomWeeks: number | undefined;
-	const strains = grow.strains ?? [];
+	const strains = getActiveStrainEntries(grow);
 	if (strains.length > 0) {
 		const total = strains.reduce((s, e) => s + (e.plant_count || 0), 0);
 		if (total > 0) {

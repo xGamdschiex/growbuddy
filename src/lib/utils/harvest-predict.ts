@@ -35,6 +35,8 @@ export interface HarvestPredictInput {
 	currentGrowDays: number;
 	/** Wenn gesetzt: Bloom-Wochen für DIESEN Strain (User-Override). Default je nach strainType. */
 	floweringWeeks?: number;
+	/** Wenn gesetzt: geplante Veg-Dauer des Grows in Wochen (grow-weit). Default je nach strainType. */
+	vegWeeks?: number;
 	/**
 	 * Tag im Grow, an dem die Bloom-Phase begann (aus check-ins ableiten).
 	 * Wenn null/undefined: Grow ist noch nicht in Bloom (Veg/Seedling).
@@ -84,7 +86,8 @@ export function predictHarvest(input: HarvestPredictInput): HarvestPredictResult
 	if (typeof bloomStartDay === 'number' && bloomStartDay >= 0) {
 		harvestDay = bloomStartDay + floweringDays;
 	} else {
-		harvestDay = defaults.vegWeeks * 7 + floweringDays;
+		const vegWeeks = input.vegWeeks && input.vegWeeks > 0 ? input.vegWeeks : defaults.vegWeeks;
+		harvestDay = vegWeeks * 7 + floweringDays;
 	}
 	const totalDaysExpected = harvestDay;
 	const daysUntilHarvest = Math.max(0, harvestDay - currentGrowDays);

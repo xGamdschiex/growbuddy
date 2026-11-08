@@ -1,8 +1,6 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { onboardingStore } from '$lib/stores/onboarding';
-	import { authStore } from '$lib/stores/auth';
-	import { toastStore } from '$lib/stores/toast';
 	import { t } from '$lib/i18n';
 	import { onMount } from 'svelte';
 	import { logger } from '$lib/utils/logger';
@@ -11,94 +9,11 @@
 	let step = $state(0);
 	let experience = $state<'beginner' | 'intermediate' | 'advanced' | null>(null);
 	let goal = $state<'first_grow' | 'improve' | 'document' | null>(null);
-	let loginEmail = $state('');
-	let loginLoading = $state(false);
-	let loginMessage = $state('');
-	let oauthPending = $state(false);
-	let finishing = $state(false);
-	// Reaktive Auth-Subscription
-	let auth = $state<any>({ user: null, loading: true });
-	let preLoginUserId = $state<string | null>(null);
 	onMount(() => {
-		const subs = [authStore.subscribe(v => auth = v), t.subscribe(v => tr = v)];
-		return () => subs.forEach((u) => u());
+		const sub = t.subscribe(v => tr = v);
+		return () => sub();
 	});
 
-	const CLOUD_STEP = 6; // nach slides(4) + exp(1) + goal(1)
-
-	// Beim Empfang einer Session NACH explizitem Login-Versuch (oauthPending) Onboarding finishen
-	// Race-Fix: nur dann, wenn die User-ID NACH dem Click anders ist als VORHER
-	// (User war evtl. schon eingeloggt nach Onboarding-Reset)
-	$effect(() => {
-		if (!auth.user || !oauthPending || finishing) return;
-		if (preLoginUserId === auth.user.id) {
-			// User war schon eingeloggt mit dieser ID — kein neuer Login → ignorieren
-			return;
-		}
-		logger.info('[onboarding] auth changed → finish', { was: preLoginUserId, now: auth.user.id });
-		finishing = true;
-		oauthPending = false;
-		toastStore.success('Eingeloggt — Daten werden synchronisiert');
-		finish();
-	});
-
-	function goToCloud() { step = CLOUD_STEP; }
-
-	async function cloudGoogle() {
-		// Wenn bereits eingeloggt → direkt finish (kein OAuth-Flow nötig)
-		if (auth.user && !finishing) {
-			logger.info('[onboarding] already logged in → direct finish');
-			finishing = true;
-			toastStore.success('Bereits eingeloggt — App wird vorbereitet');
-			finish();
-			return;
-		}
-		logger.info('[onboarding] cloudGoogle clicked', { user: auth.user?.id ?? null });
-		preLoginUserId = auth.user?.id ?? null;
-		oauthPending = true;
-		const { error } = await authStore.loginWithGoogle();
-		if (error) {
-			console.warn('[onboarding] cloudGoogle error', error);
-			oauthPending = false;
-			toastStore.warning(error);
-		}
-	}
-
-	// Safety-Net: Wenn 30s nach OAuth-Klick nichts passiert, Reset
-	$effect(() => {
-		if (!oauthPending) return;
-		const t = setTimeout(() => {
-			if (oauthPending && !auth.user) {
-				console.warn('[onboarding] OAuth timeout — reset oauthPending');
-				oauthPending = false;
-				toastStore.warning('Login-Versuch abgebrochen — bitte erneut versuchen');
-			}
-		}, 30000);
-		return () => clearTimeout(t);
-	});
-
-	async function cloudEmail() {
-		if (!loginEmail.trim()) return;
-		// Wenn bereits eingeloggt → direkt finish
-		if (auth.user && !finishing) {
-			logger.info('[onboarding] already logged in → direct finish (email path)');
-			finishing = true;
-			finish();
-			return;
-		}
-		preLoginUserId = auth.user?.id ?? null;
-		loginLoading = true;
-		const { error } = await authStore.loginWithEmail(loginEmail.trim());
-		loginLoading = false;
-		if (error) {
-			loginMessage = error;
-		} else {
-			loginMessage = tr('auth.link_sent');
-			toastStore.success(tr('auth.link_sent'));
-			// User kann jetzt aufs Mail klicken — wir schließen Onboarding trotzdem
-			setTimeout(() => finish(), 1500);
-		}
-	}
 
 	let slides = $derived([
 		{
@@ -148,10 +63,6 @@
 		logger.info('[onboarding] skip');
 		onboardingStore.complete(null, null);
 		goto('/', { replaceState: true });
-	}
-
-	function continueFree() {
-		goToCloud();
 	}
 
 	let experienceOptions = $derived([
@@ -250,93 +161,11 @@
 
 			{#if goal}
 				<div class="space-y-3 pt-2">
-					<button onclick={continueFree}
+					<button onclick={finish}
 						class="w-full bg-gb-green text-gb-bg font-semibold py-3.5 rounded-xl text-sm hover:bg-gb-green/80 transition-colors">
 						{tr('onboarding.free_btn')}
 					</button>
 				</div>
-			{/if}
-		</div>
-
-	{:else if step === CLOUD_STEP}
-		<!-- Cloud-Sync (Optional) -->
-		<div class="w-full space-y-6 animate-[fadeIn_0.4s_ease-out]">
-			<div class="text-center">
-				<span class="text-5xl block mb-2">☁️</span>
-				<h1 class="text-2xl font-bold">{tr('onboarding.cloud_title')}</h1>
-				<p class="text-gb-text-muted text-sm mt-2 leading-relaxed">{tr('onboarding.cloud_desc')}</p>
-			</div>
-
-			{#if oauthPending || finishing}
-				<!-- Loading-State während OAuth läuft -->
-				<div class="bg-gb-surface rounded-xl p-6 text-center space-y-3">
-					<div class="w-10 h-10 border-3 border-gb-green border-t-transparent rounded-full animate-spin mx-auto"></div>
-					<p class="text-sm font-medium">
-						{finishing ? 'Eingeloggt — bereite App vor…' : 'Warte auf Google-Login…'}
-					</p>
-					<p class="text-xs text-gb-text-muted">Du wirst gleich weitergeleitet.</p>
-				</div>
-			{:else if auth.user}
-				<!-- v1.4.0: User schon eingeloggt (z.B. nach Onboarding-Reset) → Shortcut statt OAuth-Wiederholung -->
-				<div class="bg-gb-green/10 border border-gb-green/30 rounded-xl p-5 text-center space-y-3">
-					<span class="text-3xl block">✓</span>
-					<div>
-						<p class="font-semibold text-sm">Schon eingeloggt</p>
-						<p class="text-xs text-gb-text-muted mt-1">{auth.user.email}</p>
-					</div>
-					<button onclick={finish}
-						class="w-full bg-gb-green text-gb-bg font-semibold py-3.5 rounded-xl text-sm hover:bg-gb-green/80 transition-colors"
-						style="min-height:48px">
-						Loslegen →
-					</button>
-				</div>
-			{:else}
-				<div class="space-y-3">
-					<!-- Google -->
-					<button onclick={cloudGoogle}
-						class="w-full flex items-center justify-center gap-2 bg-white text-gray-700 font-semibold text-sm py-3.5 rounded-xl border border-gray-300 hover:bg-gray-50 transition-colors"
-						style="min-height:48px">
-						<svg class="w-5 h-5" viewBox="0 0 24 24"><path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 01-2.2 3.32v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.1z" fill="#4285F4"/><path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/><path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" fill="#FBBC05"/><path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335"/></svg>
-						{tr('auth.google')}
-					</button>
-
-					<div class="flex items-center gap-3">
-						<div class="flex-1 h-px bg-gb-border"></div>
-						<span class="text-xs text-gb-text-muted">{tr('auth.or')}</span>
-						<div class="flex-1 h-px bg-gb-border"></div>
-					</div>
-
-					<!-- Magic Link -->
-					<div class="space-y-2">
-						<input type="email" bind:value={loginEmail} placeholder={tr('auth.email_placeholder')}
-							autocomplete="email" inputmode="email"
-							onkeydown={(e) => { if (e.key === 'Enter') cloudEmail(); }}
-							class="w-full bg-gb-surface border border-gb-border rounded-xl px-3 py-3 text-sm" style="min-height:48px" />
-						<button onclick={cloudEmail}
-							disabled={loginLoading || !loginEmail.trim()}
-							class="w-full bg-gb-green text-gb-bg font-semibold py-3 rounded-xl text-sm hover:bg-gb-green/80 transition-colors disabled:opacity-50"
-							style="min-height:48px">
-							{#if loginLoading}
-								<span class="inline-flex items-center gap-2">
-									<span class="w-4 h-4 border-2 border-black border-t-transparent rounded-full animate-spin"></span>
-									Sende Link…
-								</span>
-							{:else}
-								{tr('auth.send_link')}
-							{/if}
-						</button>
-					</div>
-
-					{#if loginMessage}
-						<p class="text-xs text-center text-gb-green">{loginMessage}</p>
-					{/if}
-				</div>
-
-				<button onclick={finish}
-					class="w-full bg-gb-surface border border-gb-border text-gb-text-muted text-sm py-2.5 rounded-xl hover:text-gb-text transition-colors"
-					style="min-height:44px">
-					{tr('onboarding.cloud_later')}
-				</button>
 			{/if}
 		</div>
 	{/if}

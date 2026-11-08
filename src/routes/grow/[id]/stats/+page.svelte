@@ -18,6 +18,7 @@
 		type MetricStats,
 	} from '$lib/utils/grow-stats';
 	import MiniChart from '$lib/components/MiniChart.svelte';
+	import CountUp from '$lib/components/CountUp.svelte';
 	import MultiSeriesChart, { type ChartSeries } from '$lib/components/MultiSeriesChart.svelte';
 	import HealthCard from '$lib/components/HealthCard.svelte';
 	import Lightbox from '$lib/components/Lightbox.svelte';
@@ -26,6 +27,8 @@
 	import { calcNutrientUsage, productSeries, productSeriesCumulative, calcUsageForecast, type ProductUsage } from '$lib/utils/nutrient-usage';
 	import { getFeedLine } from '$lib/calc/feedlines/registry';
 	import { currentPhasePosition } from '$lib/utils/phase';
+	import { displayPrefs } from '$lib/stores/display-prefs';
+	import { fromMsPerCm, type ECEinheit } from '$lib/calc/units';
 	import { onMount } from 'svelte';
 
 	let growId = $derived($page.params.id);
@@ -33,10 +36,14 @@
 	let grow = $derived(growState?.grows?.find((g: any) => g.id === growId));
 	let userIsPro = $state(false);
 
+	let ecEinheit = $state<ECEinheit>('mS/cm');
+	let ecUnitLabel = $derived(ecEinheit === 'mS/cm' ? ' mS' : ` ${ecEinheit}`);
+
 	onMount(() => {
 		const subs = [
 			growStore.subscribe(v => growState = v),
 			isPro.subscribe(v => userIsPro = v),
+			displayPrefs.subscribe(v => ecEinheit = v.ec_einheit),
 		];
 		return () => subs.forEach(u => u());
 	});
@@ -137,7 +144,14 @@
 	let tempPhaseTargets = $derived(phaseTargetSegments('temp', chronCheckins, tempSeries.days, dayOf));
 	let rhPhaseTargets = $derived(phaseTargetSegments('rh', chronCheckins, rhSeries.days, dayOf));
 	let vpdPhaseTargets = $derived(phaseTargetSegments('vpd', chronCheckins, vpdSeries.days, dayOf));
-	let ecPhaseTargets = $derived(phaseTargetSegments('ec', chronCheckins, ecSeries.days, dayOf));
+	let ecPhaseTargets = $derived(
+		phaseTargetSegments('ec', chronCheckins, ecSeries.days, dayOf).map((s) => ({
+			...s,
+			min: fromMsPerCm(s.min, ecEinheit),
+			max: fromMsPerCm(s.max, ecEinheit),
+		}))
+	);
+	let ecValuesConverted = $derived(ecSeries.values.map((v: number) => fromMsPerCm(v, ecEinheit)));
 	let phPhaseTargets = $derived(phaseTargetSegments('ph', chronCheckins, phSeries.days, dayOf));
 
 	// MultiSeriesChart: alle 7 Metriken zur Auswahl. phaseTargets wird nur sichtbar
@@ -146,7 +160,7 @@
 		{ key: 'temp', label: 'Temp', color: CHART_COLORS.temp, unit: '°C', values: tempSeries.values, days: tempSeries.days, phaseTargets: tempPhaseTargets },
 		{ key: 'rh', label: 'RH', color: CHART_COLORS.rh, unit: '%', values: rhSeries.values, days: rhSeries.days, phaseTargets: rhPhaseTargets },
 		{ key: 'vpd', label: 'VPD', color: CHART_COLORS.vpd, unit: ' kPa', values: vpdSeries.values, days: vpdSeries.days, phaseTargets: vpdPhaseTargets },
-		{ key: 'ec', label: 'EC', color: CHART_COLORS.ec, unit: '', values: ecSeries.values, days: ecSeries.days, phaseTargets: ecPhaseTargets },
+		{ key: 'ec', label: 'EC', color: CHART_COLORS.ec, unit: ecUnitLabel, values: ecValuesConverted, days: ecSeries.days, phaseTargets: ecPhaseTargets },
 		{ key: 'ph', label: 'pH', color: CHART_COLORS.ph, unit: '', values: phSeries.values, days: phSeries.days, phaseTargets: phPhaseTargets },
 		{ key: 'water', label: 'Wasser', color: CHART_COLORS.water, unit: ' L', values: waterSeries.values, days: waterSeries.days },
 		{ key: 'nutrient', label: 'Dünger', color: CHART_COLORS.nutrient, unit: ' mL', values: nutrientSeries.values, days: nutrientSeries.days },
@@ -540,7 +554,7 @@
 
 <svelte:head><title>Analyse · {grow?.name ?? 'Grow'}</title></svelte:head>
 
-<div class="px-4 pt-6 max-w-lg mx-auto pb-24 space-y-5">
+<div class="px-4 pt-6 max-w-lg mx-auto pb-24 space-y-5 stagger-children">
 	{#if !grow}
 		<a href="/grow" class="text-gb-text-muted text-sm">&larr; Grows</a>
 		<p class="text-gb-text-muted text-sm bg-gb-surface rounded-xl p-4 text-center">
@@ -571,7 +585,7 @@
 					</div>
 					<div class="text-right shrink-0">
 						<p class="text-[10px] text-gb-text-muted uppercase tracking-wide">Grow-Tag</p>
-						<p class="text-lg font-bold tabular-nums">{growTotalDays}</p>
+						<p class="text-lg font-bold tabular-nums"><CountUp value={growTotalDays} /></p>
 					</div>
 				</div>
 
@@ -586,7 +600,7 @@
 							</span>
 						</div>
 						<div class="h-1.5 bg-gb-bg/60 rounded-full overflow-hidden">
-							<div class="h-full phase-progress-fill {phaseProgress.over ? 'bg-gb-warning' : 'bg-gb-green'}"
+							<div class="h-full phase-progress-fill bar-grow {phaseProgress.over ? 'bg-gb-warning' : 'bg-gb-green'}"
 								style="width: {phaseProgress.pct}%"></div>
 						</div>
 					</div>

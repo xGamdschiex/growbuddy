@@ -2,29 +2,39 @@
 	import { reminderStore } from '$lib/stores/reminders';
 	import { t, locale } from '$lib/i18n';
 	import type { Locale } from '$lib/i18n';
+	import { displayPrefs, SYSTEM_FAKTOR_DEFAULTS, type SystemTyp } from '$lib/stores/display-prefs';
+	import { EC_EINHEITEN, type ECEinheit } from '$lib/calc/units';
 	import { downloadBackup, importBackup, readFileAsText } from '$lib/utils/backup';
 	import { toastStore } from '$lib/stores/toast';
-	import { authStore, isLoggedIn } from '$lib/stores/auth';
 	import { xpStore } from '$lib/stores/xp';
 	import { streakStore } from '$lib/stores/streak';
 	import { growStore } from '$lib/stores/grow';
 	import { householdStore, complianceStatus } from '$lib/stores/household';
-	import { privacyStore } from '$lib/stores/privacy';
 	import { estimateStorageQuota } from '$lib/utils/storage-safe';
 	import { onboardingStore } from '$lib/stores/onboarding';
-	import { supabase } from '$lib/supabase';
 	import { goto } from '$app/navigation';
 	import { onMount } from 'svelte';
 
 	let tr = $state<(key: string, params?: Record<string, string | number>) => string>((k) => k);
 	let reminder = $state<any>({ enabled: false, time: '19:00', permission: 'default', streak_alerts: true });
 	let currentLocale = $state<Locale>('de');
-	let loggedIn = $state(false);
-	let auth = $state<any>({ user: null });
 	let household = $state<{ adults: number }>({ adults: 1 });
 	let compliance = $state<{ adults: number; limit: number; current: number; over: boolean; remaining: number }>({ adults: 1, limit: 3, current: 0, over: false, remaining: 3 });
-	let privacy = $state<{ localOnly: boolean }>({ localOnly: false });
 	let storage = $state<{ used: number; quota: number; percent: number } | null>(null);
+	let prefs = $state<{ ec_einheit: ECEinheit; system_faktor: Partial<Record<SystemTyp, number>> }>({ ec_einheit: 'mS/cm', system_faktor: {} });
+	const SYSTEMS: { key: SystemTyp; label: string }[] = [
+		{ key: 'topf', label: 'Topf' },
+		{ key: 'autopot', label: 'AutoPot' },
+		{ key: 'dwc', label: 'DWC' },
+		{ key: 'rdwc', label: 'RDWC' },
+	];
+	function sysVal(s: SystemTyp): number {
+		return prefs.system_faktor[s] ?? SYSTEM_FAKTOR_DEFAULTS[s];
+	}
+	function setSysVal(s: SystemTyp, raw: string) {
+		const n = Number(raw);
+		displayPrefs.setSystemFaktor(s, isNaN(n) ? null : n);
+	}
 
 	function fmtMB(bytes: number): string {
 		return (bytes / 1048576).toFixed(bytes < 10485760 ? 1 : 0);
@@ -35,20 +45,15 @@
 			t.subscribe(v => tr = v),
 			reminderStore.subscribe(v => reminder = v),
 			locale.subscribe(v => currentLocale = v),
-			isLoggedIn.subscribe(v => loggedIn = v),
-			authStore.subscribe(v => auth = v),
 			householdStore.subscribe(v => household = v),
 			complianceStatus.subscribe(v => compliance = v),
-			privacyStore.subscribe(v => privacy = v),
+			displayPrefs.subscribe(v => prefs = v),
 		];
 		estimateStorageQuota().then(s => storage = s);
 		return () => subs.forEach(u => u());
 	});
 
 	let showDangerZone = $state(false);
-	let showDeleteAccount = $state(false);
-	let deleteConfirmText = $state('');
-	let deletingAccount = $state(false);
 
 	// v1.4.0: Custom-Confirm-Sheet statt nativer confirm() — dark-themed, konsistent zum Rest der App
 	type Confirm = {
@@ -70,11 +75,6 @@
 		const fn = pendingConfirm.onConfirm;
 		closeConfirm();
 		await fn();
-	}
-
-	async function logout() {
-		await authStore.logout();
-		toastStore.info('Abgemeldet');
 	}
 
 	function resetXP() {
@@ -123,69 +123,14 @@
 		};
 	}
 
-	async function deleteAccount() {
-		const userId = auth.user?.id;
-		if (!userId) return;
-		deletingAccount = true;
-		try {
-			// Cloud-Daten löschen (RLS sorgt für Eigentümer-Match)
-			await supabase.from('checkins').delete().eq('user_id', userId);
-			await supabase.from('grows').delete().eq('user_id', userId);
-			// Storage-Fotos im User-Folder
-			try {
-				const { data: list } = await supabase.storage.from('checkin-photos').list(userId);
-				if (list?.length) {
-					await supabase.storage.from('checkin-photos').remove(list.map(f => `${userId}/${f.name}`));
-				}
-			} catch {}
-			// RPC zum Auth-Eintrag löschen (falls in Supabase definiert) — fail-soft
-			try { await supabase.rpc('delete_my_account'); } catch {}
-			await supabase.auth.signOut();
-
-			// Lokal alles weg
-			xpStore.reset();
-			streakStore.reset();
-			growStore.replaceState({ grows: [], checkins: [] });
-			localStorage.removeItem('growbuddy_reminders');
-			localStorage.removeItem('growbuddy_sync');
-			toastStore.success('Konto und Daten gelöscht');
-			setTimeout(() => window.location.reload(), 1500);
-		} catch (e: any) {
-			toastStore.add({ message: 'Löschung fehlgeschlagen: ' + (e?.message ?? 'unbekannter Fehler'), type: 'warning', icon: '⚠️' });
-		} finally {
-			deletingAccount = false;
-			showDeleteAccount = false;
-			deleteConfirmText = '';
-		}
-	}
 </script>
 
-<div class="px-4 pt-6 max-w-lg mx-auto space-y-5 pb-24">
+<div class="px-4 pt-6 max-w-lg mx-auto space-y-5 pb-24 stagger-children">
 	<div>
 		<a href="/profile" class="text-gb-text-muted text-sm hover:text-gb-text">&larr; Profil</a>
 		<h1 class="text-xl font-bold mt-2">Einstellungen</h1>
 	</div>
 
-	<!-- Account -->
-	{#if loggedIn}
-		<div class="bg-gb-surface rounded-xl p-4">
-			<div class="flex items-center justify-between">
-				<div>
-					<p class="font-medium text-sm">Account</p>
-					<p class="text-xs text-gb-text-muted">{auth.user?.email ?? ''}</p>
-				</div>
-				<button onclick={logout}
-					class="text-xs text-gb-danger bg-gb-danger/10 px-3 py-1.5 rounded-lg font-medium">
-					Abmelden
-				</button>
-			</div>
-		</div>
-	{:else}
-		<a href="/profile" class="block bg-gb-surface rounded-xl p-4 hover:bg-gb-surface-2 transition-colors">
-			<p class="font-medium text-sm">Anmelden für Cloud-Sync</p>
-			<p class="text-xs text-gb-text-muted">Grows + Check-ins geräteübergreifend synchronisieren</p>
-		</a>
-	{/if}
 
 	<!-- Erinnerungen -->
 	<div class="space-y-3">
@@ -268,6 +213,58 @@
 		</div>
 	</div>
 
+	<!-- Einheiten -->
+	<div class="space-y-3">
+		<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">Einheiten</h2>
+		<div class="bg-gb-surface rounded-xl p-4 space-y-3">
+			<div>
+				<p class="font-medium text-sm mb-2">EC-Anzeige</p>
+				<p class="text-xs text-gb-text-muted mb-3">Gilt für Check-in, Feed, Stats und Düngerrechner.</p>
+				<div class="grid grid-cols-2 gap-1.5">
+					{#each EC_EINHEITEN as u}
+						<button onclick={() => displayPrefs.setEcEinheit(u)}
+							class="px-3 py-2 rounded-lg text-xs font-medium transition-colors
+								{prefs.ec_einheit === u ? 'bg-gb-green text-gb-bg' : 'bg-gb-bg text-gb-text-muted border border-gb-border'}">
+							{u}
+						</button>
+					{/each}
+				</div>
+			</div>
+		</div>
+	</div>
+
+	<!-- System-Faktor -->
+	<div class="space-y-3">
+		<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">System-Faktor</h2>
+		<div class="bg-gb-surface rounded-xl p-4 space-y-3">
+			<p class="text-xs text-gb-text-muted">
+				Multiplikator auf die Dünger-Dosierung pro Anbausystem. Wissenschaftliche Defaults — nur ändern,
+				wenn dein Setup nachweislich abweicht.
+			</p>
+			{#each SYSTEMS as sys}
+				{@const isOverride = prefs.system_faktor[sys.key] !== undefined}
+				<div class="flex items-center justify-between gap-3 border-t border-gb-border pt-3 first:border-t-0 first:pt-0">
+					<div class="min-w-0">
+						<p class="font-medium text-sm">{sys.label}</p>
+						<p class="text-xs text-gb-text-muted">
+							Default {SYSTEM_FAKTOR_DEFAULTS[sys.key].toFixed(2)}{isOverride ? ' · überschrieben' : ''}
+						</p>
+					</div>
+					<div class="flex items-center gap-2 shrink-0">
+						<input type="number" step="0.01" min="0.3" max="1.2"
+							value={sysVal(sys.key).toFixed(2)}
+							onchange={(e) => setSysVal(sys.key, (e.target as HTMLInputElement).value)}
+							class="w-20 bg-gb-bg border border-gb-border rounded-lg px-2 py-1.5 text-sm text-right" />
+						{#if isOverride}
+							<button onclick={() => displayPrefs.resetSystemFaktor(sys.key)}
+								class="text-xs text-gb-text-muted underline">Reset</button>
+						{/if}
+					</div>
+				</div>
+			{/each}
+		</div>
+	</div>
+
 	<!-- Anbau & Recht -->
 	<div class="space-y-3">
 		<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">Anbau &amp; Recht</h2>
@@ -318,33 +315,12 @@
 		</div>
 	</div>
 
-	<!-- Cloud & Privatsphäre -->
+	<!-- Speicher -->
 	<div class="space-y-3">
-		<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">Cloud &amp; Privatsphäre</h2>
+		<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">Speicher</h2>
 		<div class="bg-gb-surface rounded-xl p-4 space-y-3">
-			<div class="flex items-center justify-between gap-3">
-				<div class="min-w-0">
-					<p class="font-medium text-sm">Nur lokal (Cloud aus)</p>
-					<p class="text-xs text-gb-text-muted">Synchronisiert nichts — alle Daten &amp; Fotos bleiben auf diesem Gerät.</p>
-				</div>
-				<button
-					onclick={() => privacyStore.setLocalOnly(!privacy.localOnly)}
-					aria-label="Nur-lokal-Modus umschalten"
-					class="w-12 h-7 rounded-full transition-colors relative shrink-0
-						{privacy.localOnly ? 'bg-gb-green' : 'bg-gb-border'}">
-					<div class="absolute top-0.5 w-6 h-6 rounded-full bg-white shadow transition-transform
-						{privacy.localOnly ? 'translate-x-5' : 'translate-x-0.5'}"></div>
-				</button>
-			</div>
-
-			{#if privacy.localOnly && loggedIn}
-				<div class="bg-gb-info/10 border border-gb-info/20 rounded-lg p-2.5">
-					<p class="text-xs text-gb-text-muted">☁️ Cloud-Sync pausiert — du bleibst eingeloggt. Schalter aus = Sync wieder an.</p>
-				</div>
-			{/if}
-
 			{#if storage}
-				<div class="pt-2 border-t border-gb-border space-y-1.5">
+				<div class="space-y-1.5">
 					<div class="flex items-center justify-between text-xs">
 						<span class="text-gb-text-muted">Lokaler Speicher</span>
 						<span class="font-medium">{fmtMB(storage.used)} MB{storage.quota ? ` / ${fmtMB(storage.quota)} MB` : ''}</span>
@@ -424,13 +400,6 @@
 					style="min-height:44px">
 					🗑️ Alles löschen (lokal)
 				</button>
-				{#if loggedIn}
-					<button onclick={() => showDeleteAccount = true}
-						class="w-full bg-gb-danger text-white font-medium text-sm py-2 rounded-lg hover:bg-gb-danger/80 transition-colors"
-						style="min-height:44px">
-						⚠️ Konto + Cloud-Daten löschen
-					</button>
-				{/if}
 			</div>
 		{/if}
 	</div>
@@ -475,41 +444,6 @@
 		</div>
 	{/if}
 
-	{#if showDeleteAccount}
-		<div class="fixed inset-0 bg-black/60 z-50 flex items-end sm:items-center justify-center p-4"
-			onclick={() => { if (!deletingAccount) { showDeleteAccount = false; deleteConfirmText = ''; } }}
-			onkeydown={(e) => { if (e.key === 'Escape' && !deletingAccount) { showDeleteAccount = false; deleteConfirmText = ''; } }}
-			role="presentation">
-			<div class="bg-gb-surface w-full max-w-sm rounded-2xl p-5 space-y-4"
-				onclick={(e) => e.stopPropagation()}
-				onkeydown={(e) => e.stopPropagation()}
-				role="dialog" aria-modal="true" tabindex="-1">
-				<div>
-					<p class="font-semibold text-base">Konto endgültig löschen?</p>
-					<p class="text-sm text-gb-text-muted mt-2">Cloud-Daten (Grows, Check-ins, Fotos), lokale Daten und Login werden entfernt. Dieser Vorgang ist <span class="text-gb-danger font-medium">unwiderruflich</span>.</p>
-				</div>
-				<div>
-					<label for="delete-confirm" class="text-xs text-gb-text-muted">Tippe <span class="font-mono text-gb-danger">LÖSCHEN</span> zur Bestätigung:</label>
-					<input id="delete-confirm" type="text" bind:value={deleteConfirmText} disabled={deletingAccount}
-						class="w-full bg-gb-bg border border-gb-border rounded-lg px-3 mt-1 text-sm"
-						style="min-height:44px"
-						placeholder="LÖSCHEN" autocapitalize="characters" />
-				</div>
-				<div class="flex gap-3 pt-1">
-					<button onclick={() => { showDeleteAccount = false; deleteConfirmText = ''; }} disabled={deletingAccount}
-						class="flex-1 bg-gb-bg border border-gb-border text-gb-text font-medium rounded-xl"
-						style="min-height:48px">
-						Abbrechen
-					</button>
-					<button onclick={deleteAccount} disabled={deleteConfirmText !== 'LÖSCHEN' || deletingAccount}
-						class="flex-1 bg-gb-danger text-white font-medium rounded-xl disabled:opacity-50"
-						style="min-height:48px">
-						{deletingAccount ? '…' : 'Löschen'}
-					</button>
-				</div>
-			</div>
-		</div>
-	{/if}
 
 	<!-- Footer -->
 	<div class="flex justify-center gap-4 text-xs text-gb-text-muted pt-4">

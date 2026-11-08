@@ -3,14 +3,17 @@
  * Bidirectional conversion between mS/cm, ppm500, ppm700
  */
 
-export type ECEinheit = 'mS/cm' | 'ppm500' | 'ppm700';
+export type ECEinheit = 'mS/cm' | 'µS/cm' | 'ppm500' | 'ppm700';
 
 /** Multiplication factor to convert FROM mS/cm TO the given unit */
 const UNIT_FACTORS: Record<ECEinheit, number> = {
   'mS/cm': 1,
+  'µS/cm': 1000,
   'ppm500': 500,
   'ppm700': 700,
 };
+
+export const EC_EINHEITEN: ECEinheit[] = ['mS/cm', 'µS/cm', 'ppm500', 'ppm700'];
 
 /** Convert an EC value from mS/cm to the target unit */
 export function fromMsPerCm(ec_ms: number, target: ECEinheit): number {
@@ -39,6 +42,26 @@ export function formatEC(value: number, unit: ECEinheit): string {
     return `${round(value, 2)} mS/cm`;
   }
   return `${Math.round(value)} ${unit}`;
+}
+
+/** Vernünftiger Step für Number-Inputs in der gegebenen Einheit */
+export function ecStep(unit: ECEinheit): number {
+  switch (unit) {
+    case 'mS/cm': return 0.1;
+    case 'µS/cm': return 50;
+    case 'ppm500': return 10;
+    case 'ppm700': return 10;
+  }
+}
+
+/** Placeholder/Default in der gegebenen Einheit (≈ 1.5 mS/cm Referenz) */
+export function ecPlaceholder(unit: ECEinheit): string {
+  switch (unit) {
+    case 'mS/cm': return '1.5';
+    case 'µS/cm': return '1500';
+    case 'ppm500': return '750';
+    case 'ppm700': return '1050';
+  }
 }
 
 function round(n: number, decimals: number): number {

@@ -6,6 +6,7 @@
 	import { totalGrowDays, currentPhasePosition } from '$lib/utils/phase';
 	import { phaseStyle } from '$lib/utils/phase-colors';
 	import { summarizeStrains, totalPlantCount } from '$lib/utils/grow-strains';
+	import { phaseHex, growProgressPct } from '$lib/utils/grow-progress';
 
 	let tr = $state<(key: string, params?: Record<string, string | number>) => string>((k) => k);
 	let active: Grow[] = $state([]);
@@ -75,12 +76,13 @@
 	{:else}
 		<!-- Aktive Grows -->
 		{#if active.length > 0}
-			<div class="space-y-3">
+			<div class="space-y-3 stagger-children">
 				<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">{tr('grow.active')}</h2>
 				{#each active as grow}
 					{@const photo = latestPhoto(grow)}
 					{@const phase = currentPhase(grow)}
 					{@const ps = phaseStyle(phase)}
+					{@const prog = growProgressPct(grow, growDays(grow))}
 					<a href="/grow/{grow.id}" class="block bg-gb-surface rounded-xl overflow-hidden hover:bg-gb-surface-2 transition-colors">
 						<div class="flex gap-3 p-3">
 							<!-- Hero-Thumbnail -->
@@ -107,6 +109,9 @@
 								</div>
 							</div>
 						</div>
+						<div class="h-1 bg-gb-bg/60">
+							<div class="h-full bar-grow" style="width:{prog}%;background:{phaseHex(phase)}"></div>
+						</div>
 					</a>
 				{/each}
 			</div>
@@ -114,7 +119,7 @@
 
 		<!-- Geerntete Grows -->
 		{#if harvested.length > 0}
-			<div class="space-y-3">
+			<div class="space-y-3 stagger-children">
 				<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">{tr('grow.harvested')}</h2>
 				{#each harvested as grow}
 					{@const photo = latestPhoto(grow)}

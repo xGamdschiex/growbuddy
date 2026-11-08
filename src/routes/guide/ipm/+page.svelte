@@ -45,7 +45,7 @@
 	}
 </script>
 
-<div class="px-4 pt-6 pb-12 max-w-lg mx-auto space-y-5">
+<div class="px-4 pt-6 pb-12 max-w-lg mx-auto space-y-5 stagger-children">
 	<!-- Header -->
 	<div>
 		<a href="/tools" class="text-gb-text-muted text-sm hover:text-gb-text">&larr; Tools</a>

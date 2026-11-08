@@ -29,6 +29,21 @@ export function getStrainEntries(grow: Pick<Grow, 'strain' | 'plant_count' | 'st
 	return [{ strain: grow.strain, plant_count: Math.max(1, grow.plant_count ?? 1) }];
 }
 
+/**
+ * Liefert nur die NOCH NICHT geernteten Strains (für Düngerrechner + Harvest-Prognose).
+ * v1.4.29: Bei Teilernte (einzelne Strains bereits geerntet) berücksichtigt der Rechner
+ * nur die verbleibenden Sorten — die Blütezeit verschiebt sich auf die längste Restdauer.
+ */
+export function getActiveStrainEntries(grow: Pick<Grow, 'strain' | 'plant_count' | 'strains'>): GrowStrainEntry[] {
+	return getStrainEntries(grow).filter(s => !s.harvested_at);
+}
+
+/** True wenn alle Strains des Grows geerntet sind (→ Grow gilt als komplett geerntet). */
+export function isFullyHarvested(grow: Pick<Grow, 'strain' | 'plant_count' | 'strains'>): boolean {
+	const entries = getStrainEntries(grow);
+	return entries.length > 0 && entries.every(s => !!s.harvested_at);
+}
+
 /** Liefert flowering_weeks für einen Strain (mit Fallback auf Default). */
 export function getFloweringWeeks(entry: GrowStrainEntry, strainType: 'auto' | 'photo'): number {
 	if (typeof entry.flowering_weeks === 'number' && entry.flowering_weeks > 0) {

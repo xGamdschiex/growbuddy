@@ -3,6 +3,7 @@
 	import { xpStore } from '$lib/stores/xp';
 	import { t } from '$lib/i18n';
 	import { onMount } from 'svelte';
+	import RangeMeter from '$lib/components/RangeMeter.svelte';
 
 	let tr: (k: string, opts?: Record<string, string | number>) => string = $state((k: string) => k);
 
@@ -33,7 +34,7 @@
 	]);
 </script>
 
-<div class="px-4 pt-6 max-w-lg mx-auto space-y-6">
+<div class="px-4 pt-6 max-w-lg mx-auto space-y-6 stagger-children">
 	<div>
 		<h1 class="text-xl font-bold">{tr('dli.title')}</h1>
 		<p class="text-gb-text-muted text-sm">{tr('dli.subtitle')}</p>
@@ -44,7 +45,7 @@
 		<p class="text-5xl font-bold {dliStatus(dli, target)}">{dli.toFixed(1)}</p>
 		<p class="text-sm text-gb-text-muted mt-1">mol/m²/Tag</p>
 		{#if target}
-			<p class="text-xs text-gb-text-muted mt-2">{tr('dli.target', { min: target.dli_min, max: target.dli_max })}</p>
+			<RangeMeter value={dli} min={0} max={65} zoneMin={target.dli_min} zoneMax={target.dli_max} decimals={0} />
 		{/if}
 	</div>
 

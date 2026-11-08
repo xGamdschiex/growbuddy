@@ -5,32 +5,35 @@
 
 	onMount(() => t.subscribe(v => tr = v));
 
-	// v1.4.0: Gruppierung nach Use-Case statt flat list — Rechner oben (täglich), KI-Pro, Wissen unten
-	type Tool = { href: string; icon: string; key: string; descKey: string; pro?: boolean };
+	// v1.4.0: Gruppierung nach Use-Case. v1.4.30: farbige Icon-Kacheln (grafischer).
+	type Tool = { href: string; icon: string; key: string; descKey: string; color: string; pro?: boolean };
 	const groups: { title: string; tools: Tool[] }[] = [
 		{
 			title: 'Rechner',
 			tools: [
-				{ href: '/calc', icon: '🧪', key: 'tools.calc', descKey: 'tools.calc_desc' },
-				{ href: '/tools/vpd', icon: '🌡️', key: 'tools.vpd', descKey: 'tools.vpd_desc' },
-				{ href: '/tools/dli', icon: '☀️', key: 'tools.dli', descKey: 'tools.dli_desc' },
-				{ href: '/tools/dry', icon: '🌿', key: 'tools.dry', descKey: 'tools.dry_desc' },
-			],
-		},
-		{
-			title: 'KI · Pro',
-			tools: [
-				{ href: '/tools/doctor', icon: '🤖', key: 'tools.doctor', descKey: 'tools.doctor_desc', pro: true },
+				{ href: '/calc', icon: '🧪', key: 'tools.calc', descKey: 'tools.calc_desc', color: 'accent' },
+				{ href: '/tools/vpd', icon: '🌡️', key: 'tools.vpd', descKey: 'tools.vpd_desc', color: 'info' },
+				{ href: '/tools/dli', icon: '☀️', key: 'tools.dli', descKey: 'tools.dli_desc', color: 'warning' },
+				{ href: '/tools/dry', icon: '🌿', key: 'tools.dry', descKey: 'tools.dry_desc', color: 'green' },
 			],
 		},
 		{
 			title: 'Wissen',
 			tools: [
-				{ href: '/guide/ipm', icon: '🐛', key: 'tools.ipm', descKey: 'tools.ipm_desc' },
-				{ href: '/guide/training', icon: '✂️', key: 'tools.training', descKey: 'tools.training_desc' },
+				{ href: '/guide/ipm', icon: '🐛', key: 'tools.ipm', descKey: 'tools.ipm_desc', color: 'danger' },
+				{ href: '/guide/training', icon: '✂️', key: 'tools.training', descKey: 'tools.training_desc', color: 'green' },
 			],
 		},
 	];
+
+	// Statische Klassen-Map (Tailwind kann dynamische `bg-gb-${x}` nicht tree-shaken).
+	const ICON_TINT: Record<string, string> = {
+		green: 'bg-gb-green/15 text-gb-green',
+		accent: 'bg-gb-accent/15 text-gb-accent',
+		info: 'bg-gb-info/15 text-gb-info',
+		warning: 'bg-gb-warning/15 text-gb-warning',
+		danger: 'bg-gb-danger/15 text-gb-danger',
+	};
 </script>
 
 <div class="px-4 pt-6 max-w-lg mx-auto space-y-6 pb-24">
@@ -41,10 +44,10 @@
 	{#each groups as group}
 		<div class="space-y-2">
 			<h2 class="text-xs font-semibold text-gb-text-muted uppercase tracking-wide px-1">{group.title}</h2>
-			<div class="space-y-2">
+			<div class="space-y-2 stagger-children">
 				{#each group.tools as tool}
 					<a href={tool.href} class="flex items-center gap-4 bg-gb-surface rounded-xl p-4 hover:bg-gb-surface-2 transition-colors">
-						<span class="text-2xl">{tool.icon}</span>
+						<span class="w-11 h-11 rounded-xl flex items-center justify-center text-2xl shrink-0 {ICON_TINT[tool.color] ?? ICON_TINT.green}">{tool.icon}</span>
 						<div class="min-w-0 flex-1">
 							<p class="font-medium">
 								{tr(tool.key)}

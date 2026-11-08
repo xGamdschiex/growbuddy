@@ -41,7 +41,7 @@
 	});
 </script>
 
-<div class="px-4 pt-6 max-w-lg mx-auto space-y-5">
+<div class="px-4 pt-6 max-w-lg mx-auto space-y-5 stagger-children">
 	<div>
 		<a href="/tools" class="text-gb-text-muted text-sm hover:text-gb-text">&larr; {tr('nav.tools')}</a>
 		<h1 class="text-xl font-bold mt-2">{tr('dry.title')}</h1>

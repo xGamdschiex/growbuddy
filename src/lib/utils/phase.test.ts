@@ -17,10 +17,9 @@ import {
 	totalGrowDays,
 	currentPhasePosition,
 	dayKey,
+	dayKeyMinusDays,
 } from './phase';
 import type { Grow, CheckIn } from '$lib/stores/grow';
-
-const DAY = 86400000;
 
 function makeGrow(started_at: string, id = 'g1'): Grow {
 	return {
@@ -55,9 +54,9 @@ function makeCheckin(grow_id: string, created_at: string, phase: string, week: n
 	} as CheckIn;
 }
 
-/** Tage zurück von heute (lokal Mitternacht) als ISO-String */
+/** Tage zurück von heute (lokal Mitternacht) als ISO-String — DST-sicher (Kalender). */
 function todayMinusDays(d: number): string {
-	return new Date(dayKey(Date.now()) - d * DAY).toISOString();
+	return new Date(dayKeyMinusDays(Date.now(), d)).toISOString();
 }
 
 describe('daysInPhase', () => {
@@ -74,13 +73,13 @@ describe('phaseStartFromCheckin', () => {
 	it('W1T1 heute → phase_start = gestern', () => {
 		const today = dayKey(Date.now());
 		const c = makeCheckin('g1', new Date(today).toISOString(), 'Veg', 1, 1);
-		expect(phaseStartFromCheckin(c)).toBe(today - DAY);
+		expect(phaseStartFromCheckin(c)).toBe(dayKeyMinusDays(Date.now(), 1));
 	});
 
 	it('W3T4 heute → phase_start = vor 18 Tagen', () => {
 		const today = dayKey(Date.now());
 		const c = makeCheckin('g1', new Date(today).toISOString(), 'Veg', 3, 4);
-		expect(phaseStartFromCheckin(c)).toBe(today - 18 * DAY);
+		expect(phaseStartFromCheckin(c)).toBe(dayKeyMinusDays(Date.now(), 18));
 	});
 });
 
@@ -90,7 +89,7 @@ describe('phaseBoundaries', () => {
 		const result = phaseBoundaries(grow, []);
 		expect(result).toHaveLength(1);
 		expect(result[0].phase).toBe('Veg');
-		expect(result[0].start_ms).toBe(dayKey(Date.now()) - 5 * DAY);
+		expect(result[0].start_ms).toBe(dayKeyMinusDays(Date.now(), 5));
 	});
 
 	it('ein Bloom-CI W1T1 heute → Bloom als erste Phase, Start = gestern', () => {
@@ -99,7 +98,7 @@ describe('phaseBoundaries', () => {
 		const result = phaseBoundaries(grow, [ci]);
 		expect(result).toHaveLength(1);
 		expect(result[0].phase).toBe('Bloom');
-		expect(result[0].start_ms).toBe(dayKey(Date.now()) - 1 * DAY);
+		expect(result[0].start_ms).toBe(dayKeyMinusDays(Date.now(), 1));
 	});
 
 	it('User-Bug-Reproduktion v1.3.34 (Bug-fix v1.3.35)', () => {
@@ -112,7 +111,7 @@ describe('phaseBoundaries', () => {
 		expect(result).toHaveLength(1);
 		expect(result[0].phase).toBe('Bloom');
 		// Jüngster CI (newCI) gewinnt → Bloom-Start = gestern
-		expect(result[0].start_ms).toBe(dayKey(Date.now()) - 1 * DAY);
+		expect(result[0].start_ms).toBe(dayKeyMinusDays(Date.now(), 1));
 	});
 
 	it('Veg + Bloom mit Phase-Wechsel', () => {
@@ -123,10 +122,10 @@ describe('phaseBoundaries', () => {
 		expect(result).toHaveLength(2);
 		expect(result[0].phase).toBe('Veg');
 		// Veg-Start = vegCI_date - 5d = vor 20 Tagen
-		expect(result[0].start_ms).toBe(dayKey(Date.now()) - 20 * DAY);
+		expect(result[0].start_ms).toBe(dayKeyMinusDays(Date.now(), 20));
 		expect(result[1].phase).toBe('Bloom');
 		// Bloom-Start = bloomCI_date - 1d = vor 6 Tagen
-		expect(result[1].start_ms).toBe(dayKey(Date.now()) - 6 * DAY);
+		expect(result[1].start_ms).toBe(dayKeyMinusDays(Date.now(), 6));
 	});
 });
 
@@ -194,5 +193,46 @@ describe('currentPhasePosition', () => {
 		expect(pos.phase).toBe('Bloom');
 		expect(pos.week).toBe(2);
 		expect(pos.day).toBe(4);
+	});
+});
+
+describe('planBoundaries (v1.4.30) — geplante Timeline ohne Check-ins', () => {
+	it('seedling: Keimung → Veg (Veg-Start = started_at + germination_days)', () => {
+		const grow = { ...makeGrow(todayMinusDays(10)), propagation: 'seedling', germination_days: 5 } as Grow;
+		const b = phaseBoundaries(grow, []);
+		expect(b.map((x) => x.phase)).toEqual(['Keimung', 'Veg']);
+		expect(b[0].start_ms).toBe(dayKeyMinusDays(Date.now(), 10));
+		expect(b[1].start_ms).toBe(dayKeyMinusDays(Date.now(), 5));
+	});
+
+	it('seedling + veg_weeks: Bloom-Grenze bei Veg-Start + veg_weeks*7 → Auto-Roll in Bloom', () => {
+		const grow = { ...makeGrow(todayMinusDays(40)), propagation: 'seedling', germination_days: 5, veg_weeks: 4 } as Grow;
+		const b = phaseBoundaries(grow, []);
+		expect(b.map((x) => x.phase)).toEqual(['Keimung', 'Veg', 'Bloom']);
+		// Veg-Start = -35, Bloom = -35 + 28 = -7
+		expect(b[2].start_ms).toBe(dayKeyMinusDays(Date.now(), 7));
+		expect(currentPhasePosition(grow, []).phase).toBe('Bloom');
+	});
+
+	it('steckling: Clone → Veg (Clone-Länge = Athena Clone schema_wochen=2 → 14 Tage)', () => {
+		const grow = { ...makeGrow(todayMinusDays(20)), propagation: 'steckling' } as Grow;
+		const b = phaseBoundaries(grow, []);
+		expect(b[0].phase).toBe('Clone');
+		expect(b[0].start_ms).toBe(dayKeyMinusDays(Date.now(), 20));
+		expect(b.find((x) => x.phase === 'Veg')?.start_ms).toBe(dayKeyMinusDays(Date.now(), 6)); // 20-14
+	});
+
+	it('Check-ins gewinnen weiterhin über den Plan', () => {
+		const grow = { ...makeGrow(todayMinusDays(30)), propagation: 'seedling', germination_days: 5, veg_weeks: 4 } as Grow;
+		const ci = makeCheckin('g1', new Date(dayKey(Date.now())).toISOString(), 'Bloom', 1, 1);
+		const b = phaseBoundaries(grow, [ci]);
+		expect(b).toHaveLength(1);
+		expect(b[0].phase).toBe('Bloom');
+	});
+
+	it('Alt-Grow ohne neue Felder: unverändert [Veg @ started_at]', () => {
+		const b = phaseBoundaries(makeGrow(todayMinusDays(5)), []);
+		expect(b).toHaveLength(1);
+		expect(b[0].phase).toBe('Veg');
 	});
 });

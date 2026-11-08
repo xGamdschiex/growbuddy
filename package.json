@@ -1,7 +1,7 @@
 {
 	"name": "growbuddy",
 	"private": true,
-	"version": "1.4.22",
+	"version": "1.5.0",
 	"type": "module",
 	"scripts": {
 		"dev": "vite dev",
@@ -43,7 +43,6 @@
 		"@capacitor/haptics": "^8.0.2",
 		"@capacitor/local-notifications": "^8.0.2",
 		"@capacitor/splash-screen": "^8.0.1",
-		"@capacitor/status-bar": "^8.0.2",
-		"@supabase/supabase-js": "^2.103.0"
+		"@capacitor/status-bar": "^8.0.2"
 	}
 }

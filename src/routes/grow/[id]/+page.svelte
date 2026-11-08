@@ -2,8 +2,6 @@
 	import { page } from '$app/stores';
 	import { goto } from '$app/navigation';
 	import { growStore } from '$lib/stores/grow';
-	import { authStore } from '$lib/stores/auth';
-	import { syncStore } from '$lib/stores/sync';
 	import { xpStore } from '$lib/stores/xp';
 	import { isPro } from '$lib/stores/pro';
 	import { toastStore } from '$lib/stores/toast';
@@ -18,12 +16,15 @@
 	import HealthCard from '$lib/components/HealthCard.svelte';
 	import HarvestPredictModal from '$lib/components/HarvestPredictModal.svelte';
 	import { getFeedLine } from '$lib/calc/feedlines/registry';
-	import { phaseDaysSummary, totalGrowDays, currentPhasePosition } from '$lib/utils/phase';
+	import { phaseDaysSummary, totalGrowDays, currentPhasePosition, dayKey, dayKeyMinusDays, daysBetween } from '$lib/utils/phase';
 	import { phaseStyle } from '$lib/utils/phase-colors';
+	import CountUp from '$lib/components/CountUp.svelte';
 	import { phaseTargetSegments, PHASE_TARGETS as PHASE_TARGETS_ALL } from '$lib/utils/phase-targets';
 	import { predictHarvest, predictHarvestPerStrain, formatDaysUntil } from '$lib/utils/harvest-predict';
 	import { summarizeStrains, totalPlantCount, getStrainEntries } from '$lib/utils/grow-strains';
 	import { CHART_COLORS } from '$lib/utils/chart-colors';
+	import { displayPrefs } from '$lib/stores/display-prefs';
+	import { fromMsPerCm, type ECEinheit } from '$lib/calc/units';
 	const PHASE_TARGETS_VPD = PHASE_TARGETS_ALL.vpd;
 	import {
 		metricStats,
@@ -44,6 +45,7 @@
 			t.subscribe(v => tr = v),
 			growStore.subscribe(v => growState = v),
 			isPro.subscribe(v => userIsPro = v),
+			displayPrefs.subscribe(v => ecEinheit = v.ec_einheit),
 		];
 		return () => subs.forEach(u => u());
 	});
@@ -85,10 +87,12 @@
 	let rhSeries = $derived(seriesFrom('rh'));
 	let ecSeries = $derived(seriesFrom('ec_measured'));
 	let phSeries = $derived(seriesFrom('ph_measured'));
+	let ecEinheit = $state<ECEinheit>('mS/cm');
+	let ecUnitLabel = $derived(ecEinheit === 'mS/cm' ? ' mS' : ` ${ecEinheit}`);
 	let vpdData = $derived(vpdSeries.values);
 	let tempData = $derived(tempSeries.values);
 	let rhData = $derived(rhSeries.values);
-	let ecData = $derived(ecSeries.values);
+	let ecData = $derived(ecSeries.values.map((v: number) => fromMsPerCm(v, ecEinheit)));
 	let phData = $derived(phSeries.values);
 
 	// Wasser kumulativ in Liter (X = Tage, Y = gesamt L die in den Grow gingen)
@@ -136,7 +140,13 @@
 	let vpdPhaseTargets = $derived(phaseTargetSegments('vpd', chronCheckins, vpdSeries.days, dayOf));
 	let tempPhaseTargets = $derived(phaseTargetSegments('temp', chronCheckins, tempSeries.days, dayOf));
 	let rhPhaseTargets = $derived(phaseTargetSegments('rh', chronCheckins, rhSeries.days, dayOf));
-	let ecPhaseTargets = $derived(phaseTargetSegments('ec', chronCheckins, ecSeries.days, dayOf));
+	let ecPhaseTargets = $derived(
+		phaseTargetSegments('ec', chronCheckins, ecSeries.days, dayOf).map((s) => ({
+			...s,
+			min: fromMsPerCm(s.min, ecEinheit),
+			max: fromMsPerCm(s.max, ecEinheit),
+		}))
+	);
 	let phPhaseTargets = $derived(phaseTargetSegments('ph', chronCheckins, phSeries.days, dayOf));
 
 	// Aggregat-Statistiken
@@ -210,6 +220,7 @@
 			plantCount: totalPlants,
 			currentGrowDays: totalDays,
 			floweringWeeks: avgFlowerWeeks,
+			vegWeeks: grow.veg_weeks,
 			bloomStartDay,
 			checkins: harvestPredictCheckins,
 		});
@@ -223,6 +234,7 @@
 		return predictHarvestPerStrain(entries, {
 			strainType: grow.strain_type === 'auto' ? 'auto' : 'photo',
 			currentGrowDays: totalDays,
+			vegWeeks: grow.veg_weeks,
 			bloomStartDay,
 			checkins: harvestPredictCheckins,
 		});
@@ -250,6 +262,7 @@
 			strainType: grow.strain_type === 'auto' ? 'auto' : 'photo',
 			plantCount: totalPlants,
 			currentGrowDays: totalDays,
+			vegWeeks: grow.veg_weeks,
 			bloomStartDay,
 			checkins: harvestPredictCheckins,
 		});
@@ -369,7 +382,7 @@
 		<a href="/grow" class="text-gb-green text-sm">{tr('grow.back')}</a>
 	</div>
 {:else}
-	<div class="px-4 pt-6 max-w-lg mx-auto space-y-5">
+	<div class="px-4 pt-6 max-w-lg mx-auto space-y-5 stagger-children">
 		<!-- Header -->
 		<div>
 			<div class="flex items-center justify-between gap-3">
@@ -394,12 +407,37 @@
 			{@const ps2 = phaseStyle(pos.phase)}
 			<div class="bg-gradient-to-br {ps2.bgSoft} border {ps2.border} rounded-xl p-4">
 				<div class="flex items-baseline gap-2">
-					<span class="text-3xl font-bold {ps2.text}">W{pos.week}</span>
+					<span class="text-3xl font-bold {ps2.text}">W<CountUp value={pos.week} /></span>
 					<span class="text-xl font-semibold {ps2.text} opacity-70">·</span>
-					<span class="text-3xl font-bold {ps2.text}">T{pos.day}</span>
-					<span class="text-xs text-gb-text-muted ml-auto">{ps2.emoji} {pos.phase} · Tag {pos.daysIn}</span>
+					<span class="text-3xl font-bold {ps2.text}">T<CountUp value={pos.day} /></span>
+					<span class="text-xs text-gb-text-muted ml-auto">{ps2.emoji} {pos.phase} · Tag <CountUp value={pos.daysIn} /></span>
 				</div>
 				<p class="text-[11px] text-gb-text-muted mt-1">Heutige Position · für Calc + Check-in</p>
+			</div>
+		{/if}
+
+		<!-- AutoPot-Fahrplan (Eintopfen → +5 Air Domes → +8 Tankbetrieb) — Meilenstein-Hinweise -->
+		{#if grow.status === 'active' && grow.potted_at && (grow.system === 'autopot' || grow.system === 'dwc' || grow.system === 'rdwc')}
+			{@const pottedMs = dayKey(new Date(grow.potted_at).getTime())}
+			{@const today = dayKey(Date.now())}
+			{@const milestones = [
+				{ label: '🪴 Eingetopft', ms: pottedMs },
+				{ label: '💨 Air Domes', ms: dayKeyMinusDays(pottedMs, -5) },
+				{ label: '🚰 Tankbetrieb', ms: dayKeyMinusDays(pottedMs, -8) }
+			]}
+			<div class="bg-gb-surface rounded-xl p-4 border border-gb-border/30">
+				<p class="text-[10px] text-gb-text-muted uppercase tracking-wide font-semibold mb-2">🪣 AutoPot-Fahrplan</p>
+				<div class="space-y-1.5">
+					{#each milestones as m}
+						{@const diff = daysBetween(today, m.ms)}
+						<div class="flex items-center justify-between text-sm">
+							<span>{m.label}</span>
+							<span class="text-xs px-2 py-0.5 rounded-full {today >= m.ms ? 'bg-gb-green/20 text-gb-green' : 'bg-gb-info/15 text-gb-info'}">
+								{#if today > m.ms}erledigt{:else if today === m.ms}heute{:else}in {diff} T{/if}
+							</span>
+						</div>
+					{/each}
+				</div>
 			</div>
 		{/if}
 
@@ -413,7 +451,7 @@
 					<div>
 						<p class="text-[10px] text-gb-text-muted uppercase tracking-wide font-semibold">🌿 Harvest-Predict</p>
 						<div class="flex items-baseline gap-3 mt-1">
-							<span class="text-2xl font-bold text-gb-green">~{harvestPredict.yieldGrams}g</span>
+							<span class="text-2xl font-bold text-gb-green">~<CountUp value={harvestPredict.yieldGrams} />g</span>
 							<span class="text-gb-text-muted">·</span>
 							<span class="text-2xl font-bold">{formatDaysUntil(displayDays)}</span>
 						</div>
@@ -697,7 +735,7 @@
 					{#if ecData.length >= 2}
 						<MiniChart data={ecData} days={ecSeries.days} phaseMarkers={ecMarkers}
 							phaseTargets={ecPhaseTargets} showMinMax
-							color={CHART_COLORS.ec} label="EC" unit=" mS" />
+							color={CHART_COLORS.ec} label="EC" unit={ecUnitLabel} />
 					{/if}
 					{#if phData.length >= 2}
 						<MiniChart data={phData} days={phSeries.days} phaseMarkers={phMarkers}
@@ -722,7 +760,7 @@
 					{:else if ecData.length >= 2}
 						<MiniChart data={ecData} days={ecSeries.days} phaseMarkers={ecMarkers}
 							phaseTargets={ecPhaseTargets} showMinMax
-							color={CHART_COLORS.ec} label="EC" unit=" mS" />
+							color={CHART_COLORS.ec} label="EC" unit={ecUnitLabel} />
 					{/if}
 
 					<div class="bg-gradient-to-br from-gb-accent/15 to-gb-accent/5 border border-gb-accent/30 rounded-xl p-4">
@@ -784,7 +822,8 @@
 								<p class="text-xs text-gb-text-muted">{formatDate(ci.created_at)}</p>
 							</div>
 							<div class="flex items-center gap-2 text-xs">
-								{#if ci.watered}<span class="bg-gb-info/20 text-gb-info px-2 py-0.5 rounded">💧</span>{/if}
+								{#if ci.watered}<span class="bg-gb-info/20 text-gb-info px-2 py-0.5 rounded">{ci.water_mode === 'reservoir' ? '🪣' : '💧'}</span>{/if}
+								{#if ci.dryback}<span class="bg-gb-warning/20 text-gb-warning px-2 py-0.5 rounded" title="Dry-Back">🏜️</span>{/if}
 								{#if ci.nutrients_given}<span class="bg-gb-green/20 text-gb-green px-2 py-0.5 rounded">🧪</span>{/if}
 								{#if ci.training}{#each ci.training.split(',') as trg}<span class="bg-gb-accent/20 text-gb-accent px-2 py-0.5 rounded">{trg.trim()}</span>{/each}{/if}
 								{#if grow.status === 'active'}

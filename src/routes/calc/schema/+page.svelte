@@ -5,11 +5,11 @@
 	import { getAllFeedLines, getFeedLine } from '$lib/calc/feedlines/registry';
 	import { getSchemaForWeek } from '$lib/calc/feedlines/types';
 	import type { FeedLine, FeedSchemaRow } from '$lib/calc/feedlines/types';
-	import { applyRowOverride, feedlineOverrides } from '$lib/stores/feedline-overrides';
+	import { applyRowOverride, feedlineOverrides, getEffectiveFeedLine } from '$lib/stores/feedline-overrides';
 	import type { OverridesState } from '$lib/stores/feedline-overrides';
 
 	let tr = $state<(k: string) => string>((k) => k);
-	let overridesState = $state<OverridesState>({});
+	let overridesState = $state<OverridesState>({ cells: {}, structure: {} });
 
 	onMount(() => {
 		const subs = [
@@ -30,7 +30,11 @@
 		}
 	});
 
-	let line = $derived<FeedLine | undefined>(getFeedLine(selectedId));
+	let baseLine = $derived<FeedLine | undefined>(getFeedLine(selectedId));
+	// Effective Line inkl. Struktur-Overrides (custom products, added/removed rows)
+	let line = $derived<FeedLine | undefined>(
+		baseLine ? (void overridesState, getEffectiveFeedLine(baseLine)) : undefined
+	);
 
 	// Bloom-Dauer-Slider — initial = schema_wochen
 	let bloomWeeks = $state(0);
@@ -50,7 +54,7 @@
 	};
 
 	function rowHasOverride(lineId: string, schemaWoche: number, phase: string): boolean {
-		return overridesState[lineId]?.[phase]?.[schemaWoche] !== undefined;
+		return overridesState.cells[lineId]?.[phase]?.[schemaWoche] !== undefined;
 	}
 
 	function rowsForPhase(line: FeedLine, phase: string, totalWeeks: number | undefined): DisplayRow[] {

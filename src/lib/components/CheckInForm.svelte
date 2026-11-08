@@ -12,8 +12,6 @@
 	 * Persistenz + Sync passieren im Component (growStore + syncStore), danach `onDone()`.
 	 */
 	import { growStore } from '$lib/stores/grow';
-	import { authStore } from '$lib/stores/auth';
-	import { syncStore } from '$lib/stores/sync';
 	import { xpStore } from '$lib/stores/xp';
 	import { streakStore, currentStreak, streakMultiplier } from '$lib/stores/streak';
 	import { toastStore } from '$lib/stores/toast';
@@ -22,7 +20,8 @@
 	import { putOriginal } from '$lib/utils/photo-store';
 	import { calcVPD, getVPDStatus } from '$lib/data/science';
 	import { clampNumber, RANGES } from '$lib/utils/validation';
-	import { toMsPerCm, fromMsPerCm, type ECEinheit } from '$lib/calc/units';
+	import { toMsPerCm, fromMsPerCm, ecStep, ecPlaceholder, type ECEinheit } from '$lib/calc/units';
+	import { displayPrefs } from '$lib/stores/display-prefs';
 	import { getFeedLine } from '$lib/calc/feedlines/registry';
 	import { currentPhasePosition } from '$lib/utils/phase';
 	import { hapticSuccess } from '$lib/utils/haptic';
@@ -53,13 +52,15 @@
 		return () => subs.forEach((u) => u());
 	});
 
-	// EC-Einheit aus localStorage (Single Source of Truth, geteilt mit Calc/DailyCheckin)
-	let ciEcUnit: ECEinheit = $state(
-		(typeof localStorage !== 'undefined' ? (localStorage.getItem('growbuddy_ec_unit') as ECEinheit | null) : null) ?? 'mS/cm'
-	);
-	$effect(() => {
-		if (typeof localStorage !== 'undefined') localStorage.setItem('growbuddy_ec_unit', ciEcUnit);
+	// EC-Einheit aus zentralem displayPrefs-Store (Single Source of Truth quer durch die App)
+	let ciEcUnit: ECEinheit = $state('mS/cm');
+	onMount(() => {
+		const unsub = displayPrefs.subscribe((p) => (ciEcUnit = p.ec_einheit));
+		return () => unsub();
 	});
+	function setCiEcUnit(u: ECEinheit) {
+		displayPrefs.setEcEinheit(u);
+	}
 
 	/**
 	 * Init-Snapshot: editingCi → Felder aus Check-in laden; sonst → Prefill aus letztem
@@ -76,6 +77,7 @@
 				temp: ci.temp, rh: ci.rh, ec: convEc(ci.ec_measured), ph: ci.ph_measured,
 				watered: ci.watered, nutrients: ci.nutrients_given,
 				waterMl: ci.water_ml ?? null, nutrientMl: ci.nutrient_ml ?? null,
+				waterMode: (ci.water_mode ?? 'hand') as 'hand' | 'reservoir', dryback: ci.dryback ?? false,
 				// training: komma-getrennt gespeichert (Multi-Select) → Array
 				training: ci.training ? ci.training.split(',').map((s) => s.trim()).filter(Boolean) : [],
 				notes: ci.notes,
@@ -94,6 +96,8 @@
 			temp: last?.temp ?? null, rh: last?.rh ?? null,
 			ec: last ? convEc(last.ec_measured) : null, ph: last?.ph_measured ?? null,
 			watered: false, nutrients: false, waterMl: null as number | null, nutrientMl: null as number | null,
+			// water_mode vom letzten Check-in übernehmen (AutoPot-Grower bleiben bei 'reservoir')
+			waterMode: (last?.water_mode ?? 'hand') as 'hand' | 'reservoir', dryback: false,
 			training: [] as string[], notes: '', photos: [] as string[],
 			more: typeof localStorage !== 'undefined' && localStorage.getItem('growbuddy_ci_more') === '1',
 			prefilled: !!last && (last.temp !== null || last.rh !== null || last.ec_measured !== null || last.ph_measured !== null),
@@ -114,6 +118,10 @@
 	let ciNutrients = $state(init.nutrients);
 	let ciWaterMl = $state<number | null>(init.waterMl);
 	let ciNutrientMl = $state<number | null>(init.nutrientMl);
+	let ciWaterMode = $state<'hand' | 'reservoir'>(init.waterMode);
+	let ciDryback = $state(init.dryback);
+	// Reservoir-Systeme (AutoPot/DWC/RDWC) → Bewässerungs-Modus + Dry-Back anbieten
+	let isReservoirSystem = $derived(grow.system === 'autopot' || grow.system === 'dwc' || grow.system === 'rdwc');
 	let ciTrainings = $state<string[]>(init.training);
 	let ciNotes = $state(init.notes);
 	let ciPhotos = $state<string[]>(init.photos);
@@ -132,8 +140,8 @@
 		ciDay = pos.day;
 	});
 
-	let ciEcStep = $derived(ciEcUnit === 'mS/cm' ? '0.1' : '10');
-	let ciEcPlaceholder = $derived(ciEcUnit === 'mS/cm' ? '1.5' : ciEcUnit === 'ppm500' ? '750' : '1050');
+	let ciEcStep = $derived(String(ecStep(ciEcUnit)));
+	let ciEcPlaceholder = $derived(ecPlaceholder(ciEcUnit));
 
 	let ciVpd = $derived(ciTemp !== null && ciRh !== null ? calcVPD(ciTemp, ciRh) : null);
 	let ciVpdStatusVal = $derived(ciVpd !== null ? getVPDStatus(ciVpd, ciPhase === 'Bloom' || ciPhase === 'Flush' ? 'early_flower' : 'vegetative') : 'idle');
@@ -172,6 +180,7 @@
 	const CI_TRAININGS = ['LST', 'Topping', 'FIM', 'ScrOG', 'Defoliation'];
 	const CI_EC_OPTS: { v: ECEinheit; l: string }[] = [
 		{ v: 'mS/cm', l: 'mS/cm' },
+		{ v: 'µS/cm', l: 'µS/cm' },
 		{ v: 'ppm500', l: 'ppm·500' },
 		{ v: 'ppm700', l: 'ppm·700' },
 	];
@@ -266,6 +275,8 @@
 			nutrients_given: ciNutrients,
 			water_ml: ciWaterMl,
 			nutrient_ml: ciNutrientMl,
+			water_mode: ciWaterMode,
+			dryback: ciDryback || undefined,
 			training: ciTrainings.length > 0 ? ciTrainings.join(',') : null,
 			notes: ciNotes.trim(),
 		};
@@ -300,14 +311,6 @@
 
 		hapticSuccess();
 
-		// Auto-Sync wenn eingeloggt
-		let authState: any;
-		authStore.subscribe((a) => (authState = a))();
-		if (authState?.user) {
-			let snapshot: any;
-			growStore.subscribe((s) => (snapshot = s))();
-			syncStore.push(authState.user.id, snapshot).catch(() => {});
-		}
 
 		// v1.4.8: Success-Burst → 350ms ✓ einblenden, dann onDone
 		submitSuccess = true;
@@ -445,7 +448,7 @@
 						{#each CI_EC_OPTS as opt}
 							<button type="button" class:on={ciEcUnit === opt.v} onclick={() => {
 								if (ciEc !== null) ciEc = +fromMsPerCm(toMsPerCm(ciEc, ciEcUnit), opt.v).toFixed(opt.v === 'mS/cm' ? 2 : 0);
-								ciEcUnit = opt.v;
+								setCiEcUnit(opt.v);
 							}}>{opt.l}</button>
 						{/each}
 					</div>
@@ -475,6 +478,15 @@
 						<div class="ci-sw" class:on={ciNutrients}></div>
 					</button>
 				</div>
+				{#if isReservoirSystem}
+					{#if ciWatered}
+						<div class="ci-chip-row ci-mt10">
+							<button type="button" class="ci-chip" class:active={ciWaterMode === 'hand'} onclick={() => ciWaterMode = 'hand'}>💧 Von Hand</button>
+							<button type="button" class="ci-chip" class:active={ciWaterMode === 'reservoir'} onclick={() => ciWaterMode = 'reservoir'}>🪣 Reservoir</button>
+						</div>
+					{/if}
+					<button type="button" class="ci-chip ci-mt10" class:active={ciDryback} onclick={() => ciDryback = !ciDryback}>🏜️ Dry-Back{ciDryback ? ' aktiv' : ''}</button>
+				{/if}
 				{#if ciNutrients && ciFeedlineLabel}
 					<div class="ci-fp">
 						<div class="ci-fp-l">
@@ -493,8 +505,15 @@
 					<div class="ci-grid2 ci-mt10">
 						{#if ciWatered}
 							<label class="ci-field">
-								<span class="ci-field-label">Wasser (mL)</span>
-								<input class="ci-input" type="number" min="0" step="100" placeholder="1000" bind:value={ciWaterMl} />
+								{#if isReservoirSystem && ciWaterMode === 'reservoir'}
+									<span class="ci-field-label">Reservoir (L)</span>
+									<input class="ci-input" type="number" min="0" step="1" placeholder="20"
+										value={ciWaterMl != null ? ciWaterMl / 1000 : ''}
+										oninput={(e) => { const v = e.currentTarget.value; ciWaterMl = v === '' ? null : Math.round(Number(v) * 1000); }} />
+								{:else}
+									<span class="ci-field-label">Wasser (mL)</span>
+									<input class="ci-input" type="number" min="0" step="100" placeholder="1000" bind:value={ciWaterMl} />
+								{/if}
 							</label>
 						{/if}
 						{#if ciNutrients}

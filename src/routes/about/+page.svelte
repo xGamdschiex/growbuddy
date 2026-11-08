@@ -65,16 +65,16 @@
 			</div>
 			<div class="flex justify-between items-center">
 				<span class="text-gb-text-muted">Lokale Daten</span>
-				<span class="text-gb-text-muted">localStorage</span>
+				<span class="text-gb-text-muted">localStorage + IndexedDB</span>
 			</div>
 			<div class="flex justify-between items-center">
-				<span class="text-gb-text-muted">Cloud-Sync</span>
-				<span class="text-gb-text-muted">Supabase (EU)</span>
+				<span class="text-gb-text-muted">Datenübertragung</span>
+				<span class="text-gb-green">Keine — 100% lokal</span>
 			</div>
 		</div>
 		<p class="text-[11px] text-gb-text-muted leading-relaxed pt-1">
-			GrowBuddy speichert deine Daten primär lokal. Cloud-Sync ist optional und an deinen
-			Account gebunden. Keine Werbung, kein Tracking.
+			GrowBuddy speichert alle Daten ausschließlich lokal auf deinem Gerät. Es gibt keinen
+			Account und keine Cloud — nichts verlässt dein Gerät. Keine Werbung, kein Tracking.
 		</p>
 	</div>
 
@@ -83,7 +83,7 @@
 		<p class="font-semibold text-sm">⚙️ Tech</p>
 		<div class="text-xs text-gb-text-muted space-y-1">
 			<div class="flex justify-between"><span>App</span><span>SvelteKit · Capacitor</span></div>
-			<div class="flex justify-between"><span>Backend</span><span>Supabase (PostgreSQL)</span></div>
+			<div class="flex justify-between"><span>Speicher</span><span>Lokal (IndexedDB)</span></div>
 			<div class="flex justify-between"><span>Build</span><span>{buildInfo}</span></div>
 		</div>
 	</div>

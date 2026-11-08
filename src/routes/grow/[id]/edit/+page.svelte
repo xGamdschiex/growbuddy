@@ -13,7 +13,7 @@
 	import { isPro } from '$lib/stores/pro';
 	import { t } from '$lib/i18n';
 	import { onMount } from 'svelte';
-	import { getAllFeedLines } from '$lib/calc/feedlines/registry';
+	import { getAllFeedLines, getFeedLine } from '$lib/calc/feedlines/registry';
 	import type { StrainType, GrowSystem, Grow, GrowStrainEntry } from '$lib/stores/grow';
 	import type { Medium } from '$lib/data/science';
 	import { hapticSuccess, hapticMedium } from '$lib/utils/haptic';
@@ -48,6 +48,11 @@
 	let startDate = $state(new Date().toISOString().slice(0, 10));
 	let system = $state<GrowSystem>('topf');
 	let cocoPerliteRatio = $state(70);
+	let propagation = $state<'seedling' | 'steckling'>('seedling');
+	let germinationDays = $state(5);
+	let vegWeeks = $state(4);
+	let pottedDate = $state('');
+	let vegMax = $derived(getFeedLine(feedlineId)?.phasen.find((p) => p.name === 'Veg')?.max_wochen ?? 8);
 	let status = $state<GrowStatus>('active');
 	let yieldG = $state(0);
 	let loaded = $state(false);
@@ -91,6 +96,10 @@
 			startDate = grow.started_at ? new Date(grow.started_at).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10);
 			system = (grow.system as GrowSystem) ?? 'topf';
 			cocoPerliteRatio = grow.coco_perlite_ratio ?? 70;
+			propagation = grow.propagation ?? 'seedling';
+			germinationDays = grow.germination_days ?? 5;
+			vegWeeks = grow.veg_weeks ?? (getFeedLine(grow.feedline_id)?.phasen.find((p) => p.name === 'Veg')?.schema_wochen ?? 4);
+			pottedDate = grow.potted_at ? new Date(grow.potted_at).toISOString().slice(0, 10) : '';
 			status = (grow.status as GrowStatus) ?? 'active';
 			yieldG = grow.yield_g ?? 0;
 			loaded = true;
@@ -138,6 +147,10 @@
 			notes: notes.trim(),
 			system,
 			coco_perlite_ratio: medium === 'coco' ? cocoPerliteRatio : undefined,
+			propagation,
+			germination_days: propagation === 'seedling' ? germinationDays : undefined,
+			veg_weeks: vegWeeks,
+			potted_at: system !== 'topf' && pottedDate ? new Date(pottedDate).toISOString() : undefined,
 			started_at: new Date(startDate).toISOString(),
 			status,
 			yield_g: status === 'harvested' ? yieldG : null,
@@ -212,6 +225,40 @@
 			</div>
 		</div>
 
+		<!-- Vermehrung + geplante Veg-Zeit (v1.4.30) -->
+		<div>
+			<span class="block text-xs text-gb-text-muted mb-2">Vermehrung</span>
+			<div class="grid grid-cols-2 gap-2">
+				<button onclick={() => propagation = 'seedling'}
+					class="px-3 py-2.5 rounded-lg text-sm transition-colors
+						{propagation === 'seedling' ? 'bg-gb-green text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}">
+					🌱 Seedling
+				</button>
+				<button onclick={() => propagation = 'steckling'}
+					class="px-3 py-2.5 rounded-lg text-sm transition-colors
+						{propagation === 'steckling' ? 'bg-gb-green text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}">
+					✂️ Steckling
+				</button>
+			</div>
+			{#if propagation === 'seedling'}
+				<div class="flex items-center gap-2 mt-2">
+					<label for="edit-germ" class="text-xs text-gb-text-muted">Keimtage</label>
+					<input id="edit-germ" type="number" bind:value={germinationDays} min="0" max="21" step="1"
+						class="w-16 bg-gb-surface border border-gb-border rounded-lg px-2 py-2 text-sm text-center" />
+					<span class="text-[11px] text-gb-text-muted">düngerfreie Keim-Vorphase vor Veg</span>
+				</div>
+			{:else}
+				<p class="text-[11px] text-gb-text-muted mt-2">Sanfte Eingewöhnung über die Klon-Phase der Linie vor Veg.</p>
+			{/if}
+		</div>
+
+		<!-- Geplante Veg-Zeit (grow-weit) -->
+		<div>
+			<label for="edit-vegweeks" class="block text-xs text-gb-text-muted mb-1">Geplante Veg-Zeit: <span class="text-gb-text font-medium">{vegWeeks} Wochen</span></label>
+			<input id="edit-vegweeks" type="range" min="1" max={vegMax} step="1" bind:value={vegWeeks} class="w-full accent-gb-green" />
+			<p class="text-[11px] text-gb-text-muted mt-1">Steuert Auto-Phase & Ernteprognose (bis ein Check-in die Phase setzt).</p>
+		</div>
+
 		<!-- Medium -->
 		<div>
 			<span class="block text-xs text-gb-text-muted mb-2">{tr('grow.medium')}</span>
@@ -262,6 +309,16 @@
 				{/each}
 			</div>
 		</div>
+
+		<!-- Eintopf-Datum (nur Reservoir-Systeme) -->
+		{#if system !== 'topf'}
+			<div>
+				<label for="edit-potted" class="block text-xs text-gb-text-muted mb-1">Eintopf-Datum (AutoPot)</label>
+				<input id="edit-potted" type="date" bind:value={pottedDate} max={new Date().toISOString().slice(0, 10)}
+					class="w-full bg-gb-surface border border-gb-border rounded-lg px-3 py-2.5 text-sm" />
+				<p class="text-[11px] text-gb-text-muted mt-1">Air Domes +5 Tage · Tankbetrieb +8 Tage. Leer = Startdatum.</p>
+			</div>
+		{/if}
 
 		<!-- Space (Preset oder Custom Größe) -->
 		<div>

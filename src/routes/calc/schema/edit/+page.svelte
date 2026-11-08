@@ -4,7 +4,7 @@
 	import { t } from '$lib/i18n';
 	import { getAllFeedLines, getFeedLine } from '$lib/calc/feedlines/registry';
 	import type { FeedLine, FeedSchemaRow, FeedProduct } from '$lib/calc/feedlines/types';
-	import { feedlineOverrides, applyRowOverride, hasRowOverride } from '$lib/stores/feedline-overrides';
+	import { feedlineOverrides, applyRowOverride, hasRowOverride, getEffectiveFeedLine } from '$lib/stores/feedline-overrides';
 	import type { SchemaRowOverride, OverridesState } from '$lib/stores/feedline-overrides';
 	import { calcStore } from '$lib/stores/calc';
 	import type { CalcState } from '$lib/stores/calc';
@@ -12,7 +12,7 @@
 	import { debounce } from '$lib/utils/debounce';
 
 	let tr = $state<(k: string, params?: Record<string, string | number>) => string>((k) => k);
-	let overridesState = $state<OverridesState>({});
+	let overridesState = $state<OverridesState>({ cells: {}, structure: {} });
 	let calcState = $state<CalcState | null>(null);
 
 	onMount(() => {
@@ -32,7 +32,11 @@
 		if (urlLine && allLines.find(l => l.id === urlLine)) selectedId = urlLine;
 	});
 
-	let line = $derived<FeedLine | undefined>(getFeedLine(selectedId));
+	let baseLine = $derived<FeedLine | undefined>(getFeedLine(selectedId));
+	// Effective Line inkl. Struktur-Overrides (addedRows / removedRows / custom products) — reaktiv
+	let line = $derived<FeedLine | undefined>(
+		baseLine ? (void overridesState, getEffectiveFeedLine(baseLine)) : undefined
+	);
 
 	// ─── Akkordeon: nur eine Phase auf einmal offen, Default = aktuelle Calc-Phase ──
 	let openPhase = $state<string>('');
@@ -118,12 +122,12 @@
 	// ─── Reset-Aktionen ───────────────────────────────────────────────────
 
 	function isOverridden(lineId: string, phase: string, woche: number, field: keyof SchemaRowOverride): boolean {
-		const row = overridesState[lineId]?.[phase]?.[woche];
+		const row = overridesState.cells[lineId]?.[phase]?.[woche];
 		return row !== undefined && row[field] !== undefined;
 	}
 
 	function isProductOverridden(lineId: string, phase: string, woche: number, productKey: string): boolean {
-		const row = overridesState[lineId]?.[phase]?.[woche];
+		const row = overridesState.cells[lineId]?.[phase]?.[woche];
 		return row?.dosierungen?.[productKey] !== undefined;
 	}
 
@@ -134,10 +138,10 @@
 
 	function resetProduct(phase: string, woche: number, productKey: string) {
 		if (!line) return;
-		const cur = overridesState[line.id]?.[phase]?.[woche]?.dosierungen ?? {};
-		const next = { ...cur };
+		const cur = overridesState.cells[line.id]?.[phase]?.[woche]?.dosierungen ?? {};
+		const next: Record<string, number> = { ...cur };
 		delete next[productKey];
-		const existing = overridesState[line.id]?.[phase]?.[woche] ?? {};
+		const existing = overridesState.cells[line.id]?.[phase]?.[woche] ?? {};
 		const replacement: SchemaRowOverride = { ...existing };
 		if (Object.keys(next).length === 0) {
 			delete replacement.dosierungen;
@@ -193,6 +197,8 @@
 		return line.produkte.filter(p => {
 			if (p.nur_phasen && p.nur_phasen.length > 0 && !p.nur_phasen.includes(phase)) return false;
 			if (p.key === 'cleanse') return false;
+			// Custom-Produkte immer anzeigen, damit User Werte eintragen kann
+			if (isCustomProduct(p.key)) return true;
 			const rows = line.schema.filter(r => r.phase === phase);
 			return rows.some(r => (r.dosierungen[p.key] ?? 0) > 0);
 		});
@@ -200,7 +206,7 @@
 
 	function countOverridesForLine(lineId: string): number {
 		let n = 0;
-		const ov = overridesState[lineId];
+		const ov = overridesState.cells[lineId];
 		if (!ov) return 0;
 		for (const phase in ov) {
 			for (const woche in ov[phase]) {
@@ -220,7 +226,7 @@
 
 	function countOverridesForPhase(lineId: string, phase: string): number {
 		let n = 0;
-		const ph = overridesState[lineId]?.[phase];
+		const ph = overridesState.cells[lineId]?.[phase];
 		if (!ph) return 0;
 		for (const w in ph) {
 			const row = ph[Number(w)];
@@ -233,6 +239,88 @@
 	}
 
 	let overrideCount = $derived(line ? countOverridesForLine(line.id) : 0);
+
+	// ─── Struktur-Edits (v1.4.23): Phase/Woche Add/Remove + Custom-Produkte ───
+	function isCustomProduct(productKey: string): boolean {
+		if (!line) return false;
+		const struct = overridesState.structure[line.id];
+		return !!struct?.products?.some(p => p.key === productKey);
+	}
+
+	function isAddedRow(phase: string, woche: number): boolean {
+		if (!line) return false;
+		const struct = overridesState.structure[line.id];
+		return !!struct?.addedRows?.some(r => r.phase === phase && r.woche === woche);
+	}
+
+	function addWeek(phase: string) {
+		if (!line) return;
+		const rows = line.schema.filter(r => r.phase === phase);
+		const maxW = rows.reduce((m, r) => Math.max(m, r.woche), 0);
+		const newW = maxW + 1;
+		// Template = letzte vorhandene Woche dieser Phase, oder leeres Gerüst
+		const tmpl = rows[rows.length - 1] ?? {
+			phase, woche: newW, ec_ziel: 2.0, ph_min: 5.8, ph_max: 6.2,
+			fmin: 50, fmax: 60, ca_ziel: 80, mg_ziel: 35,
+			dosierungen: {}, cleanse_t1: 5, cleanse_t7: 13, hinweis: '',
+		};
+		const newRow: FeedSchemaRow = {
+			...tmpl,
+			phase, woche: newW,
+			dosierungen: { ...tmpl.dosierungen },
+			hinweis: tr('schema.user_added') || 'Eigene Woche',
+		};
+		feedlineOverrides.addRow(line.id, newRow);
+		toastStore.success(`+ ${phase} W${newW}`);
+	}
+
+	function removeWeek(phase: string, woche: number) {
+		if (!line) return;
+		if (!confirm(tr('schema.confirm_remove_week') || `Woche ${phase} W${woche} entfernen?`)) return;
+		feedlineOverrides.removeRow(line.id, phase, woche);
+		toastStore.success(`🗑 ${phase} W${woche}`);
+	}
+
+	function restoreWeek(phase: string, woche: number) {
+		if (!line) return;
+		feedlineOverrides.restoreRow(line.id, phase, woche);
+	}
+
+	// Custom-Produkt UI
+	let showAddProduct = $state(false);
+	let newProductName = $state('');
+	let newProductEinheit: 'g' | 'mL' = $state('mL');
+	let newProductPro: 'L' | '10L' = $state('10L');
+
+	function addProductSubmit() {
+		if (!line) return;
+		const name = newProductName.trim();
+		if (!name) return;
+		const key = name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || `addon_${Date.now()}`;
+		feedlineOverrides.addProduct(line.id, {
+			key, name, einheit: newProductEinheit, pro: newProductPro,
+			kategorie: 'supplement', icon: 'beaker',
+		});
+		toastStore.success(`+ ${name}`);
+		newProductName = '';
+		showAddProduct = false;
+	}
+
+	function removeProduct(key: string) {
+		if (!line) return;
+		if (!confirm(tr('schema.confirm_remove_product') || `Produkt entfernen?`)) return;
+		feedlineOverrides.removeProduct(line.id, key);
+	}
+
+	// Removed-Rows pro Line (Wiederherstellen-Liste)
+	let removedRows = $derived<Array<{ phase: string; woche: number }>>(
+		line ? (overridesState.structure[line.id]?.removedRows ?? []) : []
+	);
+
+	// Custom products der aktuellen Line (für Anzeige + 🗑)
+	let customProductsList = $derived<FeedProduct[]>(
+		line ? (overridesState.structure[line.id]?.products ?? []) : []
+	);
 </script>
 
 <svelte:head><title>{tr('schema.edit_title')} — GrowBuddy</title></svelte:head>
@@ -276,6 +364,79 @@
 			</div>
 		</div>
 
+		<!-- Custom-Produkte (v1.4.23) -->
+		<div class="bg-gb-surface rounded-xl p-3 space-y-3">
+			<div class="flex items-center justify-between">
+				<h2 class="text-sm font-bold uppercase tracking-wide">Eigene Produkte</h2>
+				{#if !showAddProduct}
+					<button onclick={() => showAddProduct = true}
+						class="text-xs bg-gb-accent/10 border border-gb-accent/30 text-gb-accent rounded-lg px-3 py-1.5">
+						+ Produkt
+					</button>
+				{/if}
+			</div>
+
+			{#if showAddProduct}
+				<div class="bg-gb-bg rounded-lg p-3 space-y-2">
+					<input bind:value={newProductName} placeholder="Produktname (z.B. Athena Stack)"
+						class="w-full bg-gb-surface border border-gb-border rounded-lg px-3 py-2 text-sm" />
+					<div class="grid grid-cols-2 gap-2 text-xs">
+						<div>
+							<label for="np-einheit" class="block text-gb-text-muted mb-1">Einheit</label>
+							<select id="np-einheit" bind:value={newProductEinheit}
+								class="w-full bg-gb-surface border border-gb-border rounded-lg px-2 py-2">
+								<option value="g">Pulver (g)</option>
+								<option value="mL">Flüssig (mL)</option>
+							</select>
+						</div>
+						<div>
+							<label for="np-pro" class="block text-gb-text-muted mb-1">Bezug</label>
+							<select id="np-pro" bind:value={newProductPro}
+								class="w-full bg-gb-surface border border-gb-border rounded-lg px-2 py-2">
+								<option value="10L">pro 10L</option>
+								<option value="L">pro L</option>
+							</select>
+						</div>
+					</div>
+					<div class="flex gap-2 justify-end">
+						<button onclick={() => { showAddProduct = false; newProductName = ''; }}
+							class="text-xs px-3 py-1.5 text-gb-text-muted">Abbrechen</button>
+						<button onclick={addProductSubmit}
+							class="text-xs bg-gb-green text-gb-bg rounded-lg px-3 py-1.5 font-semibold">Hinzufügen</button>
+					</div>
+				</div>
+			{/if}
+
+			{#if customProductsList.length > 0}
+				<div class="space-y-1.5">
+					{#each customProductsList as p}
+						<div class="flex items-center justify-between bg-gb-bg rounded-lg px-3 py-2 text-xs">
+							<span>{p.name} <span class="text-gb-text-muted">({p.einheit}/{p.pro})</span></span>
+							<button onclick={() => removeProduct(p.key)}
+								class="text-gb-error hover:underline">🗑</button>
+						</div>
+					{/each}
+				</div>
+			{:else if !showAddProduct}
+				<p class="text-[11px] text-gb-text-muted">Eigene Add-ons (z.B. Athena Stack, RawCalmag) hier hinzufügen und pro Woche dosieren.</p>
+			{/if}
+		</div>
+
+		<!-- Wiederherstellen entfernter Hersteller-Wochen -->
+		{#if removedRows.length > 0}
+			<div class="bg-gb-warn/10 border border-gb-warn/30 rounded-xl p-3 text-xs space-y-2">
+				<p class="font-semibold">Entfernte Hersteller-Wochen ({removedRows.length})</p>
+				<div class="flex flex-wrap gap-1.5">
+					{#each removedRows as r}
+						<button onclick={() => restoreWeek(r.phase, r.woche)}
+							class="bg-gb-surface border border-gb-border rounded px-2 py-1 hover:bg-gb-border/40">
+							↺ {r.phase} W{r.woche}
+						</button>
+					{/each}
+				</div>
+			</div>
+		{/if}
+
 		<!-- Phase-Akkordeon -->
 		{#each line.phasen as phaseConf}
 			{@const products = productsInPhase(line, phaseConf.name)}
@@ -306,16 +467,22 @@
 							{#each rows as origRow}
 								{@const w = origRow.woche}
 								{@const eff = (void overridesState, applyRowOverride(line.id, origRow))}
-								{@const rowHasOv = hasRowOverride(line.id, phaseConf.name, w) || (overridesState[line.id]?.[phaseConf.name]?.[w] !== undefined)}
-								<div class="bg-gb-surface rounded-xl p-3 space-y-3 {rowHasOv ? 'ring-1 ring-gb-accent/40' : ''}">
+								{@const rowHasOv = hasRowOverride(line.id, phaseConf.name, w) || (overridesState.cells[line.id]?.[phaseConf.name]?.[w] !== undefined)}
+								{@const addedHere = isAddedRow(phaseConf.name, w)}
+								<div class="bg-gb-surface rounded-xl p-3 space-y-3 {rowHasOv || addedHere ? 'ring-1 ring-gb-accent/40' : ''}">
 									<div class="flex items-baseline justify-between">
 										<h3 class="text-sm font-semibold">Woche {w}
-											{#if rowHasOv}<span class="ml-2 text-[10px] text-gb-accent">✏️ {tr('schema.row_overridden')}</span>{/if}
+											{#if addedHere}<span class="ml-2 text-[10px] text-gb-green">+ eigene Woche</span>
+											{:else if rowHasOv}<span class="ml-2 text-[10px] text-gb-accent">✏️ {tr('schema.row_overridden')}</span>{/if}
 										</h3>
-										{#if rowHasOv}
-											<button onclick={() => resetRow(phaseConf.name, w)}
-												class="text-[11px] text-gb-info hover:underline">↺ {tr('schema.reset_week')}</button>
-										{/if}
+										<div class="flex items-center gap-2">
+											{#if rowHasOv}
+												<button onclick={() => resetRow(phaseConf.name, w)}
+													class="text-[11px] text-gb-info hover:underline">↺ {tr('schema.reset_week')}</button>
+											{/if}
+											<button onclick={() => removeWeek(phaseConf.name, w)}
+												class="text-[11px] text-gb-error hover:underline" title="Woche entfernen">🗑</button>
+										</div>
 									</div>
 
 									<!-- EC + pH -->
@@ -486,6 +653,10 @@
 									{/if}
 								</div>
 							{/each}
+							<button onclick={() => addWeek(phaseConf.name)}
+								class="w-full bg-gb-accent/10 border border-dashed border-gb-accent/40 text-gb-accent rounded-xl p-3 text-xs hover:bg-gb-accent/15">
+								+ Woche zu {phaseConf.name} hinzufügen
+							</button>
 						</div>
 					{/if}
 				</div>

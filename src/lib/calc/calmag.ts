@@ -88,14 +88,15 @@ export function calcCalMag(input: CalMagInput): CalMagResult {
   const mg_deficit_remaining = Math.max(delta_mg_needed - mg_via_calmag, 0);
   let mono_mg_mLpL_base = mg_deficit_remaining / monoMg.mg_per_mL;
 
-  // 2. Ratio-Korrektur: Wenn Ca:Mg nach Schritt 1 noch > 2.8, Mono Mg hochskalieren
-  //    Ziel-Ratio: 2.4 (Mitte des Fensters 2.0-2.8)
+  // 2. Ratio-Korrektur: NUR bei echtem Mg-Mangel-Risiko (Ca:Mg > 3.5) Mono Mg hochskalieren.
+  //    Ziel-Ratio: 3.0 (Industriestandard, Canna ≈ 3:1; Saloner & Bernstein: Ca 100-110 / Mg 35-70).
+  //    Höherer Trigger als früher (war 2.8) → die Schema-Mg-Ziele werden respektiert statt übersteuert.
   const mg_nach_base = mg_basis + mg_via_calmag + mono_mg_mLpL_base * monoMg.mg_per_mL;
   const ratio_nach_base = mg_nach_base > 0 ? ca_ist / mg_nach_base : 99;
-  const ZIEL_RATIO = 2.4;
+  const ZIEL_RATIO = 3.0;
 
   let mono_mg_extra = 0;
-  if (ratio_nach_base > 2.8 && ca_ist > 0) {
+  if (ratio_nach_base > 3.5 && ca_ist > 0) {
     // Mg noetig fuer Ziel-Ratio: ca_ist / ZIEL_RATIO = mg_noetig
     const mg_noetig = ca_ist / ZIEL_RATIO;
     const mg_extra_needed = Math.max(mg_noetig - mg_nach_base, 0);
@@ -112,9 +113,10 @@ export function calcCalMag(input: CalMagInput): CalMagResult {
   const delta_ca = round(ca_ist - schema.ca_ziel, 1);
   const delta_mg = round(mg_ist - schema.mg_ziel, 1);
 
-  // Ca:Mg ratio
+  // Ca:Mg ratio — akzeptabler Bereich 1.5–3.5 (Saloner & Bernstein: Ca 100-110 / Mg 35-70 mg/L
+  // ⇒ Ratio 1.4–3.1; Ideal ~3:1). Unter 1.5 = zu viel Mg (Ca-Aufnahme-Risiko), über 3.5 = Mg-Mangel.
   const camg_ratio = mg_ist > 0 ? round(ca_ist / mg_ist, 2) : 0;
-  const ratio_ok = camg_ratio >= 2.0 && camg_ratio <= 2.8;
+  const ratio_ok = camg_ratio >= 1.5 && camg_ratio <= 3.5;
 
   return {
     calmag_mLpL,

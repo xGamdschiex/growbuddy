@@ -144,3 +144,34 @@ select {
 input[type="number"], input[type="text"], input[type="time"], textarea {
 	color-scheme: dark;
 }
+
+/* ─── v1.4.30: Entrance- & Motion-Utilities ───────────────────
+   Alle respektieren die globale prefers-reduced-motion-Regel oben. */
+@keyframes rise {
+	from { opacity: 0; transform: translateY(8px); }
+	to { opacity: 1; transform: translateY(0); }
+}
+.rise { animation: rise 0.35s var(--ease-out) both; }
+
+/* Gestaffelter Auftritt für Listen/Sektionen (direkte Kinder). */
+.stagger-children > * { animation: rise 0.4s var(--ease-out) both; }
+.stagger-children > *:nth-child(1) { animation-delay: 0.03s; }
+.stagger-children > *:nth-child(2) { animation-delay: 0.08s; }
+.stagger-children > *:nth-child(3) { animation-delay: 0.13s; }
+.stagger-children > *:nth-child(4) { animation-delay: 0.18s; }
+.stagger-children > *:nth-child(5) { animation-delay: 0.23s; }
+.stagger-children > *:nth-child(6) { animation-delay: 0.28s; }
+.stagger-children > *:nth-child(7) { animation-delay: 0.33s; }
+.stagger-children > *:nth-child(n+8) { animation-delay: 0.38s; }
+
+/* Fortschrittsbalken wächst beim Erscheinen von 0 auf die Ziel-Breite. */
+@keyframes bar-grow { from { width: 0; } }
+.bar-grow { animation: bar-grow 0.7s var(--ease-out); }
+
+/* Badge/Chip Pop-In mit leichtem Overshoot. */
+@keyframes pop {
+	0% { opacity: 0; transform: scale(0.8); }
+	60% { transform: scale(1.04); }
+	100% { opacity: 1; transform: scale(1); }
+}
+.pop { animation: pop 0.3s var(--ease-spring) both; }

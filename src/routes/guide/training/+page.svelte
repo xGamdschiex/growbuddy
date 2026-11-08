@@ -260,7 +260,7 @@
 	}
 </script>
 
-<div class="px-4 pt-6 pb-24 max-w-lg mx-auto space-y-5">
+<div class="px-4 pt-6 pb-24 max-w-lg mx-auto space-y-5 stagger-children">
 	<div>
 		<a href="/tools" class="text-gb-text-muted text-sm hover:text-gb-text">&larr; Tools</a>
 		<h1 class="text-xl font-bold mt-2">Pflanzentraining Guide</h1>

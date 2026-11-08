@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { fromMsPerCm, toMsPerCm, convertEC, unitFactor, formatEC } from './units';
+import { fromMsPerCm, toMsPerCm, convertEC, unitFactor, formatEC, ecStep, ecPlaceholder, EC_EINHEITEN } from './units';
 
 describe('EC unit conversion', () => {
 	it('mS/cm → ppm500', () => {
@@ -32,5 +32,31 @@ describe('EC unit conversion', () => {
 	it('edge-case: 0 value', () => {
 		expect(fromMsPerCm(0, 'ppm500')).toBe(0);
 		expect(toMsPerCm(0, 'ppm700')).toBe(0);
+	});
+});
+
+describe('EC units — µS/cm support (v1.4.23)', () => {
+	it('mS/cm → µS/cm: 1.5 → 1500', () => {
+		expect(fromMsPerCm(1.5, 'µS/cm')).toBe(1500);
+	});
+	it('µS/cm → mS/cm: 1500 → 1.5', () => {
+		expect(toMsPerCm(1500, 'µS/cm')).toBeCloseTo(1.5, 4);
+	});
+	it('µS/cm → ppm500 via mS/cm', () => {
+		expect(convertEC(1500, 'µS/cm', 'ppm500')).toBeCloseTo(750, 1);
+	});
+	it('formatEC: µS/cm Integer', () => {
+		expect(formatEC(1500, 'µS/cm')).toBe('1500 µS/cm');
+	});
+	it('ecStep liefert sinnvolle Steps', () => {
+		expect(ecStep('mS/cm')).toBe(0.1);
+		expect(ecStep('µS/cm')).toBe(50);
+	});
+	it('ecPlaceholder liefert sinnvolle Defaults', () => {
+		expect(ecPlaceholder('mS/cm')).toBe('1.5');
+		expect(ecPlaceholder('µS/cm')).toBe('1500');
+	});
+	it('EC_EINHEITEN listet alle 4 in fester Reihenfolge', () => {
+		expect(EC_EINHEITEN).toEqual(['mS/cm', 'µS/cm', 'ppm500', 'ppm700']);
 	});
 });

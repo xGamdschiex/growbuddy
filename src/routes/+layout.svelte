@@ -6,9 +6,6 @@
 	import { reminderStore } from '$lib/stores/reminders';
 	import { toastStore } from '$lib/stores/toast';
 	import { hasCheckinToday, currentStreak } from '$lib/stores/streak';
-	import { authStore } from '$lib/stores/auth';
-	import { syncStore } from '$lib/stores/sync';
-	import { privacyStore } from '$lib/stores/privacy';
 	import { growStore } from '$lib/stores/grow';
 	import type { GrowState, Grow, CheckIn } from '$lib/stores/grow';
 	import { t } from '$lib/i18n';
@@ -16,33 +13,24 @@
 	import InstallPrompt from '$lib/components/InstallPrompt.svelte';
 	import type { Toast } from '$lib/stores/toast';
 	import type { Snippet } from 'svelte';
-	import { Capacitor } from '@capacitor/core';
-	import { App as CapacitorApp } from '@capacitor/app';
-	import { Browser } from '@capacitor/browser';
-	import { supabase } from '$lib/supabase';
 	import { onMount } from 'svelte';
 	import { logger } from '$lib/utils/logger';
 	import { shouldShowBackupReminder, markReminderShown } from '$lib/utils/backup-reminder';
-	import { tombstones } from '$lib/utils/tombstones';
 
 	let { children }: { children: Snippet } = $props();
 	let toasts = $state<Toast[]>([]);
 	let onboarding = $state<any>({ completed: false });
 	let tr = $state<any>((k: string) => k);
 	// Reaktive Subscriptions (Tab-Wechsel-Bug: $derived.by sah Store-Updates nicht)
-	let auth = $state<any>({ user: null, loading: true });
 	let growState = $state<GrowState>({ grows: [], checkins: [] });
-	let localOnly = $state(false);
 	onMount(() => {
 		// Persistenten Speicher anfragen → OS verdrängt lokale Daten/Fotos nicht (Durability)
 		try { navigator.storage?.persist?.(); } catch { /* nicht unterstützt */ }
 		const subs = [
 			onboardingStore.subscribe(v => onboarding = v),
-			authStore.subscribe(v => auth = v),
 			growStore.subscribe(v => growState = v),
 			toastStore.subscribe(v => toasts = v),
 			t.subscribe(v => tr = v),
-			privacyStore.subscribe(v => localOnly = v.localOnly),
 		];
 		return () => subs.forEach(u => u());
 	});
@@ -62,12 +50,6 @@
 	// Offline Status
 	let isOffline = $state(false);
 
-	// Cloud-Sync Auto-Flow
-	let lastPulledUserId = $state<string | null>(null);
-	let pushTimer: any = null;
-	let pushReady = $state(false);
-	let initialPullPending = $state(false);
-
 	// Hydration einmalig setzen
 	$effect(() => {
 		if (!hydrated) hydrated = true;
@@ -84,132 +66,6 @@
 		lastRedirectFor = key;
 		logger.info('[onboarding] redirect', { from: currentPath, to: '/onboarding' });
 		goto('/onboarding', { replaceState: true });
-	});
-
-	// Auto-Pull bei Login-Event (Cloud → Local Merge)
-	$effect(() => {
-		if (!auth.user) {
-			lastPulledUserId = null;
-			pushReady = false;
-			return;
-		}
-		// Nur-lokal-Modus: keinerlei Cloud-Kontakt (kein Pull/Push)
-		if (localOnly) { pushReady = false; initialPullPending = false; return; }
-		if (lastPulledUserId === auth.user.id) return;
-		lastPulledUserId = auth.user.id;
-		const uid = auth.user.id;
-		initialPullPending = true;
-
-		syncStore.pull(uid).then(cloud => {
-			if (!cloud) { pushReady = true; initialPullPending = false; return; }
-			const pickNewer = <T extends { updated_at?: string }>(a: T, b: T): T => {
-				const ta = a.updated_at ? new Date(a.updated_at).getTime() : 0;
-				const tb = b.updated_at ? new Date(b.updated_at).getTime() : 0;
-				return ta >= tb ? a : b;
-			};
-			// v1.4.7: Lokal gelöschte IDs ignorieren — sonst kommen sie aus Cloud zurück
-			const tomb = tombstones.get();
-			const deletedGrowIds = new Set(tomb.grows);
-			const deletedCheckinIds = new Set(tomb.checkins);
-			const local = growState;
-			const growsById = new Map(local.grows.map(g => [g.id, g]));
-			for (const cg of cloud.grows) {
-				if (deletedGrowIds.has(cg.id)) continue;  // tombstone
-				const l = growsById.get(cg.id);
-				growsById.set(cg.id, l ? pickNewer(l, cg) : cg);
-			}
-			const checkinsById = new Map(local.checkins.map(c => [c.id, c]));
-			for (const cc of cloud.checkins) {
-				if (deletedCheckinIds.has(cc.id)) continue;  // tombstone
-				const l = checkinsById.get(cc.id);
-				if (l) {
-					const winner = pickNewer(l, cc);
-					if (winner === cc) {
-						checkinsById.set(cc.id, {
-							...cc,
-							photo_data: l.photo_data ?? cc.photo_data,
-							photos_data: l.photos_data?.length ? l.photos_data : (cc.photos_data ?? []),
-							photo_ids: l.photo_ids ?? cc.photo_ids,
-						});
-					} else {
-						checkinsById.set(cc.id, winner);
-					}
-				} else {
-					checkinsById.set(cc.id, cc);
-				}
-			}
-			growStore.replaceState({
-				grows: Array.from(growsById.values()),
-				checkins: Array.from(checkinsById.values()),
-			});
-			setTimeout(() => { pushReady = true; initialPullPending = false; }, 500);
-		}).catch(() => { pushReady = true; initialPullPending = false; });
-	});
-
-	// Auto-Push debounced bei Store-Änderungen (nur wenn eingeloggt + Pull durch + nicht Nur-lokal)
-	$effect(() => {
-		if (!auth.user || !pushReady || localOnly) return;
-		const uid = auth.user.id;
-		const snapshot = growState;
-		clearTimeout(pushTimer);
-		pushTimer = setTimeout(() => {
-			syncStore.push(uid, snapshot).catch(() => {});
-		}, 2500);
-		return () => clearTimeout(pushTimer);
-	});
-
-	// Auth: AppUrlOpen-Listener für Custom-Scheme growbuddy://auth/callback
-	// Idempotent: gleicher Code wird nie zweimal exchanged (Doppel-Trigger durch Custom-Tab)
-	onMount(() => {
-		if (!Capacitor.isNativePlatform()) return;
-		const processedCodes = new Set<string>();
-		let exchanging = false;
-
-		const handle = CapacitorApp.addListener('appUrlOpen', async (event) => {
-			logger.info('[auth] appUrlOpen', { url: event.url });
-			try {
-				const u = new URL(event.url);
-				const code = u.searchParams.get('code');
-				if (code) {
-					if (processedCodes.has(code)) {
-						logger.debug('[auth] code already processed, skip');
-						await Browser.close().catch(() => {});
-						return;
-					}
-					if (exchanging) {
-						logger.debug('[auth] another exchange in flight, skip');
-						return;
-					}
-					exchanging = true;
-					processedCodes.add(code);
-					logger.info('[auth] exchangeCodeForSession start');
-					const { error } = await supabase.auth.exchangeCodeForSession(code);
-					exchanging = false;
-					if (error) {
-						console.warn('[auth] exchangeCodeForSession error', error.message);
-						toastStore.warning('Login-Fehler: ' + error.message);
-					} else {
-						logger.info('[auth] exchangeCodeForSession ok');
-					}
-					await Browser.close().catch(() => {});
-					return;
-				}
-				// Legacy implicit flow Fallback
-				const hash = u.hash.startsWith('#') ? u.hash.slice(1) : u.hash;
-				const params = new URLSearchParams(hash);
-				const access_token = params.get('access_token');
-				const refresh_token = params.get('refresh_token');
-				if (access_token && refresh_token) {
-					logger.info('[auth] setSession from implicit hash');
-					await supabase.auth.setSession({ access_token, refresh_token });
-					await Browser.close().catch(() => {});
-				}
-			} catch (e: any) {
-				console.warn('[auth] appUrlOpen error', e);
-				toastStore.warning('Auth-Fehler: ' + (e?.message ?? 'unbekannt'));
-			}
-		});
-		return () => { handle.then(h => h.remove()); };
 	});
 
 	// Reminder-Timer beim App-Start wiederherstellen + Missed-Check-in prüfen
@@ -315,17 +171,6 @@
 {#if isOffline}
 	<div class="fixed top-0 inset-x-0 z-[110] bg-gb-warning text-gb-bg text-center py-1.5 text-xs font-medium animate-[slideDown_0.3s_ease-out]">
 		📡 Offline — Daten werden lokal gespeichert
-	</div>
-{/if}
-
-<!-- Initial Cloud-Pull Loading Overlay -->
-{#if initialPullPending && !isOnboardingPage}
-	<div class="fixed inset-0 z-[150] bg-gb-bg/95 backdrop-blur-sm flex items-center justify-center animate-[fadeIn_0.2s_ease-out]">
-		<div class="text-center space-y-4">
-			<div class="w-12 h-12 border-3 border-gb-green border-t-transparent rounded-full animate-spin mx-auto"></div>
-			<p class="font-semibold">Daten werden geladen…</p>
-			<p class="text-xs text-gb-text-muted">Cloud-Sync mit deinem Konto</p>
-		</div>
 	</div>
 {/if}
 

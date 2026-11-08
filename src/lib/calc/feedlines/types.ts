@@ -109,6 +109,13 @@ export interface FeedProduct {
   icon: string;                    // Für Mix-UI: 'scale', 'flask', 'beaker', etc.
   /** Nur in bestimmten Phasen aktiv? Leer = alle Phasen */
   nur_phasen?: string[];
+  /**
+   * Wird die Dosis mit dem Auto/Flush-Dosierfaktor skaliert? Default true.
+   * `false` für Flush-Produkte wie Athena Fade: Sie laufen GEGENLÄUFIG zum sinkenden
+   * Dünge-Faktor (steigen im Flush), folgen ihrer eigenen Schema-Rampe und werden nur
+   * mit dem System-Faktor (Hydro-Verdünnung) skaliert, nicht mit dem Auto-Faktor.
+   */
+  skaliert_mit_faktor?: boolean;
 }
 
 export type ProductKategorie = 'base' | 'supplement' | 'booster' | 'enzyme' | 'stimulator';
@@ -118,16 +125,26 @@ export type ProductKategorie = 'base' | 'supplement' | 'booster' | 'enzyme' | 's
 export interface FeedSchemaRow {
   phase: string;                   // Generisch: 'Clone', 'Seedling', 'Growth', etc.
   woche: number;
-  ec_ziel: number;                 // mS/cm (alle Lines)
+  ec_ziel: number;                 // mS/cm (alle Lines) — Tag 1 der Woche
   ph_min: number;
   ph_max: number;
-  /** Dosierungen pro Produkt-Key → Menge in der Einheit des Produkts */
+  /** Dosierungen pro Produkt-Key → Menge in der Einheit des Produkts (Tag 1 der Woche) */
   dosierungen: Record<string, number>;
+  /**
+   * Optionale Tag-7-End-Werte für lineare Rampe innerhalb der Woche (z.B. Fade/Flush).
+   * Wenn gesetzt, interpoliert die Engine Tag 1→7 linear. Wenn nicht gesetzt, gilt
+   * `ec_ziel` / `dosierungen` konstant über alle 7 Tage (= bisheriges Verhalten).
+   */
+  ec_ziel_end?: number;
+  dosierungen_end?: Record<string, number>;
   /** Optional: Athena-spezifische Felder */
   fmin?: number;
   fmax?: number;
-  ca_ziel?: number;                // mg/L
-  mg_ziel?: number;                // mg/L
+  ca_ziel?: number;                // mg/L (Tag 1 der Woche)
+  mg_ziel?: number;                // mg/L (Tag 1 der Woche)
+  /** Optionale Tag-7-End-Ziele für Ca/Mg (Fade-Rampe). Ca bleibt bewusst > 0 (immobil). */
+  ca_ziel_end?: number;            // mg/L
+  mg_ziel_end?: number;            // mg/L
   /** Cleanse-Rampe (Athena) */
   cleanse_t1?: number;
   cleanse_t7?: number;
@@ -142,6 +159,42 @@ export interface FeedSchemaRow {
   kind?: 'build' | 'peak' | 'fade';
 }
 
+/**
+ * Liefert die für `tag` (1..7) interpolierte Schema-Zeile.
+ * Wenn `ec_ziel_end` / `dosierungen_end` gesetzt sind, wird linear Tag 1 → Tag 7
+ * interpoliert (für Flush-Rampe). Sonst Identity.
+ */
+export function rampSchemaForDay(schema: FeedSchemaRow, tag: number): FeedSchemaRow {
+  const hasRamp = schema.ec_ziel_end !== undefined
+    || schema.dosierungen_end !== undefined
+    || schema.ca_ziel_end !== undefined
+    || schema.mg_ziel_end !== undefined;
+  if (!hasRamp) return schema;
+
+  const t = Math.max(0, Math.min(6, tag - 1)) / 6;
+  const lerp = (a: number, b: number) => a + (b - a) * t;
+
+  const ec = schema.ec_ziel_end !== undefined ? lerp(schema.ec_ziel, schema.ec_ziel_end) : schema.ec_ziel;
+
+  const dosEnd = schema.dosierungen_end ?? schema.dosierungen;
+  const dos: Record<string, number> = {};
+  const keys = new Set([...Object.keys(schema.dosierungen), ...Object.keys(dosEnd)]);
+  for (const key of keys) {
+    const start = schema.dosierungen[key] ?? 0;
+    const end = dosEnd[key] ?? start;
+    dos[key] = lerp(start, end);
+  }
+
+  const out: FeedSchemaRow = { ...schema, ec_ziel: ec, dosierungen: dos };
+  if (schema.ca_ziel_end !== undefined && schema.ca_ziel !== undefined) {
+    out.ca_ziel = lerp(schema.ca_ziel, schema.ca_ziel_end);
+  }
+  if (schema.mg_ziel_end !== undefined && schema.mg_ziel !== undefined) {
+    out.mg_ziel = lerp(schema.mg_ziel, schema.mg_ziel_end);
+  }
+  return out;
+}
+
 // ─── PHASE CONFIG ────────────────────────────────────────────────────────
 
 export interface PhaseConfig {
@@ -150,6 +203,8 @@ export interface PhaseConfig {
   schema_wochen: number;
   /** Max. Wochen die der User einstellen kann (für längere Strains) */
   max_wochen: number;
+  /** Min. Wochen die der User einstellen kann (für kürzere Indicas). Default: schema_wochen. */
+  min_wochen?: number;
   /**
    * Stretch-Strategie: Was passiert bei Wochen > schema_wochen?
    * - 'repeat_last': Letzte Schema-Woche wiederholen
@@ -175,7 +230,7 @@ export interface GenericCalcInput {
   faktor_modus: 'Auto' | 'Manuell';
   faktor_manuell: number;
   calmag_typ: 'A' | 'B' | 'BB';   // Athena / CANNA / BioBizz CalMag
-  ec_einheit: 'mS/cm' | 'ppm500' | 'ppm700';
+  ec_einheit: 'mS/cm' | 'µS/cm' | 'ppm500' | 'ppm700';
   medium?: Medium;                 // Für Lines die medium-abhängig dosieren
   ist_ec?: number;
   ist_ph?: number;
@@ -229,17 +284,33 @@ export function getSchemaForWeek(
   const fadeRows = rows.filter(r => r.kind === 'fade');
   const peakRows = rows.filter(r => r.kind !== 'fade');
 
-  // ── Neue Logik: Fade-Wochen markiert + total_weeks gesetzt ──
-  if (fadeRows.length > 0 && total_weeks !== undefined && total_weeks > 0) {
-    const total = Math.max(total_weeks, 1);
+  // ── Fade/Flush IMMER an die letzten N Wochen der effektiven Bloom-Dauer koppeln ──
+  // Wichtig (v1.4.24): KEIN total_weeks-Guard mehr. Auch ohne explizite Bloom-Dauer
+  // muss der Flush in den tatsächlich letzten `fadeRows.length` Wochen erscheinen —
+  // sonst landet der User (manuell gewählte Woche → total_weeks=undefined) im Stretch-
+  // Fallback und sieht nie den finalen Flush-Endwert (Bug-Report Lauri 2026-06-18).
+  //
+  // total = explizit gesetzt, sonst schema_wochen — aber nie kleiner als die angefragte
+  // Woche (User kann über die geplante Dauer hinaus sein → Flush wandert mit ans Ende)
+  // und nie kleiner als das Schema-Minimum (peak + fade).
+  if (fadeRows.length > 0) {
+    // Effektive Gesamtdauer: explizit gesetzt, sonst Schema-Default. Nie kleiner als die
+    // angefragte Woche (User kann über die Plan-Dauer hinaus sein) und nie kleiner als
+    // 1 Peak + alle Fade-Wochen (sonst kein Platz für Aufbau). total_weeks DARF kleiner
+    // als schema_wochen sein (kurze Indica) — daher minTotal NICHT auf schema_wochen setzen.
+    const minTotal = fadeRows.length + 1;
+    const total = Math.max(total_weeks ?? phaseConfig.schema_wochen, woche, minTotal);
     const fadeStart = total - fadeRows.length + 1; // erste Fade-Woche im finalen Schedule
 
     if (woche < fadeStart) {
-      // Aufbau/Peak: nehme peakRows direkt, sonst halte letzte Peak-Woche
+      // Aufbau/Peak: exakter Match (deckt custom addedRows in der Peak-Zone),
+      // sonst peak-Row nach Index (letzte Peak-Woche wird gehalten)
+      const direct = rows.find(r => r.woche === woche && r.kind !== 'fade');
+      if (direct) return direct;
       const idx = Math.min(woche - 1, peakRows.length - 1);
       return peakRows[Math.max(0, idx)];
     } else {
-      // Fade: mappe auf entsprechende Fade-Woche
+      // Fade: mappe auf entsprechende Fade-Woche (clamped auf letzte = finaler Flush)
       const fadeIdx = woche - fadeStart;
       return fadeRows[Math.max(0, Math.min(fadeIdx, fadeRows.length - 1))];
     }

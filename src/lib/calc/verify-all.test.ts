@@ -154,14 +154,35 @@ describe('Verify-All — Cleanse-Rampe (Athena) monoton T1 → T7', () => {
 	});
 });
 
-describe('Verify-All — Hahn-Wasser reduziert Dosierfaktor bei mineralischen Lines', () => {
-	it('athena-pro mit Mainz-Wasser (LW-EC vorhanden, kein RO): dosierfaktor < 100', () => {
-		const r = calculate({ ...BASE, feedline_id: 'athena-pro', phase: 'Bloom', woche: 4, tag: 4, hat_ro: false, wasserprofil: 'Mainz Petersaue' });
-		expect(r.faktor_aktiv).toBeLessThan(100);
-		expect(r.lw_ec).toBeGreaterThan(0);
+describe('Verify-All — Leitungswasser erhöht EC-Soll, kürzt aber NICHT die Base-Nährstoffe (Audit B2+B3)', () => {
+	const PURE_RO = { wasserprofil: 'Benutzerdefiniert' as const, custom_wasser: { ca: 0, mg: 0, ec: 0, ph: 7 } };
+
+	it('B3: Mainz (kein RO) vs. reines RO bei gleichem Faktor → identische Base-Dosierung, nur EC-Soll höher', () => {
+		const base = { ...BASE, feedline_id: 'athena-pro', phase: 'Bloom', woche: 4, tag: 4, faktor_modus: 'Manuell' as const, faktor_manuell: 70, system: 'topf' as const, medium: 'coco' as const };
+		const ro = calculate({ ...base, hat_ro: true, ...PURE_RO });
+		const lw = calculate({ ...base, hat_ro: false, wasserprofil: 'Mainz Petersaue' });
+		const roBloom = ro.dosierungen.find(d => d.product.key === 'bloom')!.menge_tank;
+		const lwBloom = lw.dosierungen.find(d => d.product.key === 'bloom')!.menge_tank;
+		// Base-NPK wird NICHT gegen LW-Härte gekürzt (Härte läuft über CalMag)
+		expect(lwBloom).toBeCloseTo(roBloom, 2);
+		expect(lw.faktor_aktiv).toBeCloseTo(ro.faktor_aktiv, 1);
+		// LW fügt nur EC obendrauf (ehrliche Prognose der realen Tank-EC)
+		expect(lw.ec_soll).toBeGreaterThan(ro.ec_soll);
 	});
-	it('biobizz organisch mit Mainz-Wasser: dosierfaktor bleibt 100 (keine EC-Reduktion bei Organik)', () => {
-		const r = calculate({ ...BASE, feedline_id: 'biobizz', phase: 'Bloom', woche: 3, tag: 4, hat_ro: false, wasserprofil: 'Mainz Petersaue', medium: 'erde' });
+
+	it('B2: RO-Toggle erhöht EC-Soll NICHT (früherer Bug: RO ergab paradox mehr Dünger + höhere EC)', () => {
+		const base = { ...BASE, feedline_id: 'athena-pro', phase: 'Bloom', woche: 1, tag: 7, faktor_modus: 'Manuell' as const, faktor_manuell: 60, system: 'topf' as const, medium: 'coco' as const, wasserprofil: 'Mainz Petersaue' };
+		const mitRo = calculate({ ...base, hat_ro: true });
+		const ohneRo = calculate({ ...base, hat_ro: false });
+		const bloomRo = mitRo.dosierungen.find(d => d.product.key === 'bloom')!.menge_tank;
+		const bloomOhne = ohneRo.dosierungen.find(d => d.product.key === 'bloom')!.menge_tank;
+		expect(bloomRo).toBeCloseTo(bloomOhne, 2);
+		// RO (saubereres Wasser) darf die prognostizierte EC nur senken, nie erhöhen
+		expect(mitRo.ec_soll).toBeLessThanOrEqual(ohneRo.ec_soll + 0.001);
+	});
+
+	it('biobizz organisch mit Mainz-Wasser: faktor bleibt 100 (keine EC-Reduktion bei Organik)', () => {
+		const r = calculate({ ...BASE, feedline_id: 'biobizz', phase: 'Bloom', woche: 3, tag: 4, hat_ro: false, wasserprofil: 'Mainz Petersaue', medium: 'erde', faktor_modus: 'Manuell', faktor_manuell: 100 });
 		expect(r.faktor_aktiv).toBe(100);
 		expect(r.ec_ist_richtwert).toBe(true);
 	});
@@ -185,18 +206,44 @@ describe('Verify-All — Schema-Woche stretch_info bei total_weeks=12 sichtbar',
 	});
 });
 
+describe('Verify-All — stretch_info erscheint NICHT wenn used==requested (Audit B4)', () => {
+	// total_weeks wird aus der Bloom-Dauer abgeleitet und auch in Veg durchgereicht.
+	// Früher feuerte „Peak-Woche gehalten" in Veg, obwohl dort nichts skaliert wird.
+	it('athena-pro Veg W2 mit total_weeks=9 (Bloom-Dauer) → stretch_info null', () => {
+		const r = calculate({ ...BASE, feedline_id: 'athena-pro', phase: 'Veg', woche: 2, tag: 4, total_weeks: 9 });
+		expect(r.stretch_info).toBeNull();
+	});
+	it('athena-pro Bloom W5 (Peak, kein Shift) mit total_weeks=12 → stretch_info null', () => {
+		// W5 < fadeStart → Peak-Match W5 == requested, auch bei langer Bloom kein Hinweis
+		const r = calculate({ ...BASE, feedline_id: 'athena-pro', phase: 'Bloom', woche: 5, tag: 4, total_weeks: 12 });
+		expect(r.stretch_info).toBeNull();
+	});
+});
+
+describe('Verify-All — Manuell-Faktor wird geklemmt [20,100] (Audit B5)', () => {
+	// Nicht-Athena-Lines liefen vorher ungeklemmt; Topf (systemFaktor 1.0) → faktor_aktiv == geklemmter Faktor.
+	const base = { ...BASE, feedline_id: 'biobizz', phase: 'Bloom', woche: 3, tag: 4, system: 'topf' as const, medium: 'erde' as const, hat_ro: false, wasserprofil: 'Mainz Petersaue', faktor_modus: 'Manuell' as const };
+	it('Faktor 150 → geklemmt auf 100', () => {
+		expect(calculate({ ...base, faktor_manuell: 150 }).faktor_aktiv).toBe(100);
+	});
+	it('Faktor 5 → geklemmt auf 20', () => {
+		expect(calculate({ ...base, faktor_manuell: 5 }).faktor_aktiv).toBe(20);
+	});
+	it('Faktor 70 (im Bereich) → unverändert', () => {
+		expect(calculate({ ...base, faktor_manuell: 70 }).faktor_aktiv).toBe(70);
+	});
+});
+
 describe('Verify-All — Edge-Case: Bug-Reproduktion ohne kind-Markierung würde Flush liefern', () => {
 	it('Direkt-Vergleich: alte Logik vs. neue Logik bei Athena Bloom W10', () => {
-		const altLogik = calculate({ ...BASE, feedline_id: 'athena-pro', phase: 'Bloom', woche: 10, tag: 4, hat_ro: true });
-		const neuLogik = calculate({ ...BASE, feedline_id: 'athena-pro', phase: 'Bloom', woche: 10, tag: 4, total_weeks: 12, hat_ro: true });
-		// Alte Logik: rows.length-2 = W8 (Flush-Taper, bloom 9.4)
+		const altLogik = calculate({ ...BASE, feedline_id: 'athena-pro', phase: 'Bloom', woche: 10, tag: 4, faktor_modus: 'Auto', hat_ro: true });
+		const neuLogik = calculate({ ...BASE, feedline_id: 'athena-pro', phase: 'Bloom', woche: 10, tag: 4, total_weeks: 12, faktor_modus: 'Auto', hat_ro: true });
+		// Ohne total_weeks: W10 → finaler Flush (W9). v1.4.26: Reduktion via Faktor → wenig Dünger + niedrige EC.
 		const altBloom = altLogik.dosierungen.find(d => d.product.key === 'bloom');
-		expect(altBloom?.menge_schema).toBe(9.4);
-		// Neue Logik mit total_weeks=12: Peak (W7, bloom 20.3)
+		// Mit total_weeks=12: W10 → Peak (W7) gehalten → viel Dünger + hohe EC.
 		const neuBloom = neuLogik.dosierungen.find(d => d.product.key === 'bloom');
-		expect(neuBloom?.menge_schema).toBe(20.3);
-		// Differenz = > 2x mehr Dünger bei neuer Logik (korrekt für 12W-Sativa)
-		expect(neuBloom!.menge_tank).toBeGreaterThan(altBloom!.menge_tank * 2);
+		expect(neuBloom!.menge_tank).toBeGreaterThan(altBloom!.menge_tank);
+		expect(altLogik.ec_soll).toBeLessThan(neuLogik.ec_soll);
 	});
 });
 

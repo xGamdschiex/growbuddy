@@ -1,8 +1,8 @@
 import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
-  appId: 'app.growbuddy.de',
-  appName: 'GrowBuddy',
+  appId: 'app.growbuddy.de.next',
+  appName: 'GrowBuddy Next',
   webDir: 'build',
   server: {
     androidScheme: 'https',

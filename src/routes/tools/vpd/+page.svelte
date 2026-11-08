@@ -3,6 +3,7 @@
 	import { xpStore } from '$lib/stores/xp';
 	import { t } from '$lib/i18n';
 	import { onMount } from 'svelte';
+	import RangeMeter from '$lib/components/RangeMeter.svelte';
 
 	let tr: (key: string, params?: Record<string, string | number>) => string = $state((k: string) => k);
 
@@ -39,7 +40,7 @@
 	}
 </script>
 
-<div class="px-4 pt-6 max-w-lg mx-auto space-y-6">
+<div class="px-4 pt-6 max-w-lg mx-auto space-y-6 stagger-children">
 	<div>
 		<h1 class="text-xl font-bold">{tr('vpd.title')}</h1>
 		<p class="text-gb-text-muted text-sm">{tr('vpd.subtitle')}</p>
@@ -51,7 +52,7 @@
 		<p class="text-sm text-gb-text-muted mt-1">kPa</p>
 		<p class="text-sm font-medium mt-2 {statusColor(status)}">{statusLabel(status)}</p>
 		{#if target}
-			<p class="text-xs text-gb-text-muted mt-1">{tr('vpd.target', { min: target.min, max: target.max })}</p>
+			<RangeMeter value={vpd} min={0.4} max={2} zoneMin={target.min} zoneMax={target.max} decimals={1} />
 		{/if}
 	</div>
 

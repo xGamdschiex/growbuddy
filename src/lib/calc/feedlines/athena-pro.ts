@@ -68,14 +68,14 @@ export const athenaPro: FeedLine = {
     { key: 'grow',    name: 'Pro Grow',  einheit: 'g',  pro: '10L', kategorie: 'base',       icon: 'scale',    nur_phasen: ['Veg'] },
     { key: 'bloom',   name: 'Pro Bloom', einheit: 'g',  pro: '10L', kategorie: 'base',       icon: 'scale',    nur_phasen: ['Clone', 'Bloom'] },
     { key: 'core',    name: 'Pro Core',  einheit: 'g',  pro: '10L', kategorie: 'supplement', icon: 'scale' },
-    { key: 'fade',    name: 'Fade',      einheit: 'mL', pro: '10L', kategorie: 'supplement', icon: 'wind',     nur_phasen: ['Bloom'] },
+    { key: 'fade',    name: 'Fade',      einheit: 'mL', pro: '10L', kategorie: 'supplement', icon: 'wind',     nur_phasen: ['Bloom'], skaliert_mit_faktor: false },
     { key: 'cleanse', name: 'Cleanse',   einheit: 'mL', pro: '10L', kategorie: 'enzyme',     icon: 'sparkles' },
   ],
 
   phasen: [
     { name: 'Clone', schema_wochen: 2, max_wochen: 3,  stretch: 'repeat_last' },
     { name: 'Veg',   schema_wochen: 4, max_wochen: 8,  stretch: 'repeat_last' },
-    { name: 'Bloom', schema_wochen: 9, max_wochen: 12, stretch: 'repeat_peak' },
+    { name: 'Bloom', schema_wochen: 9, max_wochen: 12, min_wochen: 7, stretch: 'repeat_peak' },
   ],
 
   schema: [
@@ -155,24 +155,37 @@ export const athenaPro: FeedLine = {
       cleanse_t1: 5, cleanse_t7: 13, hinweis: '',
     },
     {
+      // W7: volle Peak-Woche (Plateau). Faktor 77 konstant — bei langer Bloom (Slider >9W)
+      // wird DIESE Woche gehalten, daher echter Peak statt Taper. Der Taper macht der Flush (W8).
       phase: 'Bloom', woche: 7, ec_ziel: 3.0, ph_min: 6.0, ph_max: 6.4,
-      fmin: 62, fmax: 74, ca_ziel: 110, mg_ziel: 50,
+      fmin: 77, fmax: 77, ca_ziel: 110, mg_ziel: 50,
       dosierungen: { grow: 0, bloom: 20.3, core: 12.2, fade: 0 },
       cleanse_t1: 5, cleanse_t7: 13, hinweis: '',
     },
     {
-      // Flush-Taper (Lauri 2026-05-07 Option B): jeden Tag weniger
-      phase: 'Bloom', woche: 8, ec_ziel: 1.5, ph_min: 6.0, ph_max: 6.4,
-      fmin: 60, fmax: 48, ca_ziel: 100, mg_ziel: 45,
-      dosierungen: { grow: 0, bloom: 9.4, core: 5.7, fade: 22 },
+      // Flush v1.4.26 (Athena-konform + kontinuierlich): Die Reduktion steckt jetzt im
+      // FAKTOR (fmin/fmax sinken real), NICHT mehr in einer separaten ec/dosierungen-Rampe.
+      // → ec_soll = ec_ziel(3.0) × Faktor läuft STETIG vom Peak ab (kein Sprung über Peak),
+      //   und der angezeigte Faktor sinkt sichtbar. Pro Bloom/Core schrumpfen mit dem Faktor.
+      //   Fade-Booster (skaliert_mit_faktor:false) läuft GEGENLÄUFIG hoch (26 → 34 mL/10L).
+      //   Ca/Mg faden tag-genau weiter (immobil → Ca bleibt > 0).
+      // W8: Faktor 70 → 48 → EC 2.10 → 1.44 | Ca 95 → 78 | Mg 42 → 34
+      phase: 'Bloom', woche: 8, ec_ziel: 3.0, ph_min: 6.0, ph_max: 6.4,
+      fmin: 70, fmax: 48, ca_ziel: 95, mg_ziel: 42,
+      dosierungen: { grow: 0, bloom: 20.3, core: 12.2, fade: 26 },
+      ca_ziel_end: 78, mg_ziel_end: 34,
+      dosierungen_end: { fade: 34 },
       cleanse_t1: 8, cleanse_t7: 14, hinweis: '',
       kind: 'fade',
     },
     {
-      // Flush-Taper (Lauri 2026-05-07 Option B): jeden Tag weniger
-      phase: 'Bloom', woche: 9, ec_ziel: 1.5, ph_min: 6.0, ph_max: 6.4,
-      fmin: 40, fmax: 28, ca_ziel: 65, mg_ziel: 28,
-      dosierungen: { grow: 0, bloom: 9.4, core: 5.7, fade: 30 },
+      // W9 (Finish): Faktor 42 → 16 → EC 1.26 → 0.48 (Flush-Ende). Fade-Booster max (34 → 50).
+      // Ca endet bei 35 mg/L (nicht 0): Athena Fade liefert bewusst Calcium fürs Ripening.
+      phase: 'Bloom', woche: 9, ec_ziel: 3.0, ph_min: 6.0, ph_max: 6.4,
+      fmin: 42, fmax: 16, ca_ziel: 65, mg_ziel: 30,
+      dosierungen: { grow: 0, bloom: 20.3, core: 12.2, fade: 34 },
+      ca_ziel_end: 35, mg_ziel_end: 14,
+      dosierungen_end: { fade: 50 },
       cleanse_t1: 13, cleanse_t7: 26, hinweis: '',
       kind: 'fade',
     },

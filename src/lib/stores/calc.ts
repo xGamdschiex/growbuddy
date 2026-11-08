@@ -15,7 +15,7 @@ export interface CalcState {
 	medium: 'hydro' | 'coco' | 'erde';
 	system: 'topf' | 'autopot' | 'dwc' | 'rdwc';
 	hat_ro: boolean;
-	ec_einheit: 'mS/cm' | 'ppm500' | 'ppm700';
+	ec_einheit: 'mS/cm' | 'µS/cm' | 'ppm500' | 'ppm700';
 	wasserprofil: string;
 	custom_ca: number;
 	custom_mg: number;

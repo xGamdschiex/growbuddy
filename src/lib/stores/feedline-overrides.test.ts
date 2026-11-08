@@ -129,7 +129,8 @@ describe('feedlineOverrides — Export/Import', () => {
 		const json = feedlineOverrides.exportJson();
 		const parsed = JSON.parse(json);
 		expect(parsed.version).toBeDefined();
-		expect(parsed.overrides['athena-pro']['Bloom'][4].ec_ziel).toBe(3.5);
+		// v2: cells.<lineId>.<phase>.<woche>
+		expect(parsed.overrides.cells['athena-pro']['Bloom'][4].ec_ziel).toBe(3.5);
 	});
 
 	it('importJson übernimmt fremden State', () => {
@@ -152,7 +153,7 @@ describe('feedlineOverrides — Export/Import', () => {
 		feedlineOverrides.setRow('athena-pro', 'Bloom', 4, { ec_ziel: 3.5 });
 		const json = feedlineOverrides.exportJson();
 		const parsed = JSON.parse(json);
-		expect(parsed.version).toBe(1);
+		expect(parsed.version).toBe(2);
 		expect(parsed.exported_at).toBeTruthy();
 		feedlineOverrides.reset();
 		const ok = feedlineOverrides.importJson(json);
@@ -169,5 +170,65 @@ describe('feedlineOverrides — Export/Import', () => {
 		const bad = JSON.stringify({ version: 1, overrides: { 'athena-pro': 'not-an-object' } });
 		const ok = feedlineOverrides.importJson(bad);
 		expect(ok).toBe(false);
+	});
+});
+
+describe('feedlineOverrides v2 — Strukturelle Overrides', () => {
+	beforeEach(() => feedlineOverrides.reset());
+
+	it('addProduct fügt Custom-Produkt zur Line hinzu (Calc-Engine sieht es)', () => {
+		feedlineOverrides.addProduct('athena-pro', {
+			key: 'myaddon', name: 'My Add-on', einheit: 'mL', pro: '10L', kategorie: 'supplement', icon: 'beaker',
+		});
+		feedlineOverrides.setRow('athena-pro', 'Bloom', 4, { dosierungen: { myaddon: 5 } });
+		const r = calculate({ ...BASE, phase: 'Bloom', woche: 4, tag: 4 });
+		const dose = r.dosierungen.find(d => d.product.key === 'myaddon');
+		expect(dose).toBeDefined();
+		expect(dose!.menge_schema).toBe(5);
+		expect(dose!.menge_tank).toBeGreaterThan(0);
+	});
+
+	it('removeProduct entfernt Custom-Produkt wieder', () => {
+		feedlineOverrides.addProduct('athena-pro', {
+			key: 'tmpprod', name: 'Tmp', einheit: 'mL', pro: '10L', kategorie: 'supplement', icon: 'beaker',
+		});
+		feedlineOverrides.removeProduct('athena-pro', 'tmpprod');
+		const r = calculate({ ...BASE, phase: 'Bloom', woche: 4, tag: 4 });
+		expect(r.dosierungen.find(d => d.product.key === 'tmpprod')).toBeUndefined();
+	});
+
+	it('addRow: User kann eigene Veg-Woche hinzufügen (Peak-Zone, direkter Match)', () => {
+		// Veg hat keine fade-Rows → direkter Match greift für custom Wochen.
+		feedlineOverrides.addRow('athena-pro', {
+			phase: 'Veg', woche: 5, ec_ziel: 2.5, ph_min: 5.8, ph_max: 6.2,
+			fmin: 60, fmax: 72, ca_ziel: 90, mg_ziel: 40,
+			dosierungen: { grow: 22, bloom: 0, core: 13, fade: 0 },
+			cleanse_t1: 5, cleanse_t7: 13, hinweis: 'Custom',
+		});
+		const r = calculate({ ...BASE, phase: 'Veg', woche: 5, tag: 4 });
+		expect(r.schema.ec_ziel).toBe(2.5);
+		expect(r.schema.hinweis).toBe('Custom');
+	});
+
+	it('removeRow: entfernte Hersteller-Woche verschwindet aus dem effektiven Schema', () => {
+		feedlineOverrides.removeRow('athena-pro', 'Bloom', 3);
+		const eff = (calculate({ ...BASE, phase: 'Bloom', woche: 4, tag: 4 })).feedline;
+		expect(eff.schema.some(r => r.phase === 'Bloom' && r.woche === 3)).toBe(false);
+	});
+
+	it('restoreRow macht removeRow rückgängig', () => {
+		feedlineOverrides.removeRow('athena-pro', 'Bloom', 3);
+		feedlineOverrides.restoreRow('athena-pro', 'Bloom', 3);
+		const r = calculate({ ...BASE, phase: 'Bloom', woche: 3, tag: 4 });
+		expect(r.schema.phase).toBe('Bloom');
+		expect(r.schema.woche).toBe(3);
+	});
+
+	it('importJson Migration v1 → v2 (legacy raw cells)', () => {
+		const legacy = JSON.stringify({ 'athena-pro': { 'Bloom': { '4': { ec_ziel: 4.0 } } } });
+		const ok = feedlineOverrides.importJson(legacy);
+		expect(ok).toBe(true);
+		const row = athenaPro.schema.find(r => r.phase === 'Bloom' && r.woche === 4)!;
+		expect(applyRowOverride('athena-pro', row).ec_ziel).toBe(4.0);
 	});
 });

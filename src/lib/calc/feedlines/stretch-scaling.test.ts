@@ -56,17 +56,32 @@ describe('Stretch-Scaling — Athena Pro Bloom', () => {
 		expect(getSchemaForWeek(athenaPro, 'Bloom', 10, 10)?.woche).toBe(9);
 	});
 
-	it('Bug Reproduktion: ohne total_weeks (alte Logik) — Bloom W10 würde Schema W8 = Flush sein', () => {
-		// Mit alter Logik (repeat_peak ohne kind-Berücksichtigung): rows[len-2] = W8 (Flush!)
-		// Mit neuer Logik aber ohne total_weeks → fällt auf alte Logik zurück
-		const oldResult = getSchemaForWeek(athenaPro, 'Bloom', 10);
-		expect(oldResult?.woche).toBe(8); // alte repeat_peak Logik (vorletzte = W8)
-		// Mit total_weeks: korrekt Peak halten
+	it('v1.4.24 Fix: ohne total_weeks landet Bloom W10+ im finalen Flush (W9), nicht W8', () => {
+		// Bug-Report Lauri 2026-06-18: ohne total_weeks (z.B. manuell gewählte Woche) griff der
+		// Flush nicht in den echten letzten Wochen — Stretch-Fallback lieferte W8 (Flush-Start).
+		// Jetzt: Über das Schema hinaus auf das finale Flush-Ende (W9) clampen.
+		expect(getSchemaForWeek(athenaPro, 'Bloom', 10)?.woche).toBe(9);
+		expect(getSchemaForWeek(athenaPro, 'Bloom', 11)?.woche).toBe(9);
+		expect(getSchemaForWeek(athenaPro, 'Bloom', 12)?.woche).toBe(9);
+		// Default-9W: W8 = Fade-Start, W9 = Fade-Ende (direkter Match)
+		expect(getSchemaForWeek(athenaPro, 'Bloom', 8)?.woche).toBe(8);
+		expect(getSchemaForWeek(athenaPro, 'Bloom', 9)?.woche).toBe(9);
+		// Mit total_weeks=12: Peak korrekt gehalten (Fade erst W11/W12)
 		const newResult = getSchemaForWeek(athenaPro, 'Bloom', 10, 12);
-		expect(newResult?.woche).toBe(7); // Peak (W7) gehalten
-		// Dosierung Bloom-Produkt sollte voll sein (20.3 g/10L), nicht Flush (9.4)
+		expect(newResult?.woche).toBe(7);    // Peak (W7) gehalten
 		expect(newResult?.dosierungen.bloom).toBe(20.3);
-		expect(oldResult?.dosierungen.bloom).toBe(9.4); // alte Logik = Bug = Flush
+	});
+
+	it('v1.4.24 Fix: Flush greift in echten letzten 2 Wochen unabhängig von total_weeks', () => {
+		// 11-Wochen-Bloom ohne explizites total_weeks (woche treibt die Ableitung)
+		const w10 = getSchemaForWeek(athenaPro, 'Bloom', 10, 11); // vorletzte
+		const w11 = getSchemaForWeek(athenaPro, 'Bloom', 11, 11); // letzte
+		expect(w10?.kind).toBe('fade');
+		expect(w11?.kind).toBe('fade');
+		expect(w10?.woche).toBe(8); // Fade-Start
+		expect(w11?.woche).toBe(9); // Fade-Ende
+		// W9 (von 11) noch Peak
+		expect(getSchemaForWeek(athenaPro, 'Bloom', 9, 11)?.kind).not.toBe('fade');
 	});
 });
 
@@ -147,13 +162,15 @@ describe('Stretch-Scaling — Veg-Phase ohne fade-Markierung (Fallback)', () => 
 	});
 });
 
-describe('Stretch-Scaling — alte Lines ohne kind-Markierung (Backwards-Compat)', () => {
-	it('BioBizz Bloom W10 ohne total_weeks → repeat_peak (vorletzte = W7)', () => {
-		// W7+W8 sind als fade markiert
+describe('Stretch-Scaling — fade-Lines ohne total_weeks (v1.4.24)', () => {
+	it('BioBizz Bloom W10 ohne total_weeks → finaler Flush (letzte Fade-Woche)', () => {
+		// BioBizz hat fade-Rows (W7+W8). Ohne total_weeks koppelt die Engine den Flush
+		// trotzdem ans Ende → W10 = letzte Fade-Woche, nicht eine Peak-Wiederholung.
 		const w10 = getSchemaForWeek(biobizz, 'Bloom', 10);
-		// Direkter Match fehlt → fadeRows existieren → aber total_weeks fehlt → alte Stretch-Logik
-		// rows.length=8, rows.length-2 = rows[6] = W7
-		expect(w10?.woche).toBe(7);
+		expect(w10?.kind).toBe('fade');
+		// vorletzte (W9) = Fade-Start
+		const w9 = getSchemaForWeek(biobizz, 'Bloom', 9);
+		expect(w9?.kind).toBe('fade');
 	});
 });
 

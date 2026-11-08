@@ -7,16 +7,17 @@
 	import type { FeedLine } from '$lib/calc/feedlines/types';
 	import { getWochenForPhase } from '$lib/calc/feedlines/types';
 	import { calculate } from '$lib/calc/nutrients';
-	import type { CalcResult } from '$lib/calc/nutrients';
-	import { lookupWaterValues, type WaterValues } from '$lib/utils/water-lookup';
+	import type { CalcResult, CalcInput } from '$lib/calc/nutrients';
 	import { growStore } from '$lib/stores/grow';
-	import { authStore } from '$lib/stores/auth';
-	import { syncStore } from '$lib/stores/sync';
 	import { toastStore } from '$lib/stores/toast';
 	import { calcStore, type CalcState } from '$lib/stores/calc';
 	import { hapticSuccess } from '$lib/utils/haptic';
-	import { toMsPerCm } from '$lib/calc/units';
-	import { currentPhasePosition } from '$lib/utils/phase';
+	import { toMsPerCm, fromMsPerCm, EC_EINHEITEN, ecStep } from '$lib/calc/units';
+	import { displayPrefs } from '$lib/stores/display-prefs';
+	import { currentPhasePosition, dayKey, dayKeyMinusDays, daysBetween } from '$lib/utils/phase';
+	import { getActiveStrainEntries } from '$lib/utils/grow-strains';
+	import FeedCurve from '$lib/components/FeedCurve.svelte';
+	import CountUp from '$lib/components/CountUp.svelte';
 	import { goto } from '$app/navigation';
 	import { onMount } from 'svelte';
 
@@ -29,6 +30,11 @@
 			t.subscribe(v => tr = v),
 			isPro.subscribe(v => userIsPro = v),
 			limits.subscribe(v => lim = v),
+			displayPrefs.subscribe(p => {
+				if (calcState && calcState.ec_einheit !== p.ec_einheit) {
+					updateState({ ec_einheit: p.ec_einheit });
+				}
+			}),
 		];
 		return () => subs.forEach(u => u());
 	});
@@ -55,32 +61,6 @@
 	}
 
 	let isCustomWater = $derived(calcState.wasserprofil === 'Benutzerdefiniert');
-	let stadtInput = $state('');
-	let lookupLoading = $state(false);
-	let lookupResult = $state<WaterValues | null>(null);
-	let lookupError = $state('');
-
-	async function lookupCity() {
-		if (!stadtInput.trim()) return;
-		lookupLoading = true;
-		lookupError = '';
-		lookupResult = null;
-		try {
-			const values = await lookupWaterValues(stadtInput.trim());
-			lookupResult = values;
-			updateState({
-				wasserprofil: 'Benutzerdefiniert',
-				custom_ca: Math.round(values.ca),
-				custom_mg: Math.round(values.mg),
-				custom_ec: Math.round(values.ec * 100) / 100,
-				custom_ph: Math.round(values.ph * 10) / 10,
-			});
-		} catch (e) {
-			lookupError = e instanceof Error ? e.message : 'Fehler beim Abrufen';
-		} finally {
-			lookupLoading = false;
-		}
-	}
 
 	let feedline = $derived(getFeedLine(calcState.feedline_id));
 	let phasen = $derived(feedline ? feedline.phasen.map(p => p.name) : []);
@@ -106,19 +86,27 @@
 	let growState = $state<any>({ grows: [], checkins: [] });
 	$effect(() => growStore.subscribe(v => { growState = v; }));
 	let activeGrows = $derived((growState?.grows ?? []).filter((g: any) => g.status === 'active'));
-	let authUser = $state<any>(null);
-	$effect(() => authStore.subscribe(a => { authUser = a?.user ?? null; }));
 
 	// Auto-Fill: heutige Position im aktiven Grow (v1.3.34 — Lauri-Logik).
 	// Berechnet aus phaseBoundaries: aktuelle Phase + heutiger W/T basierend auf Phase-Start.
 	// Bei manuellem Override (User ändert phase/woche/tag selbst) → autoFill aus.
 	let autoFillFromGrow = $state(true);
+	// Vorphase (z.B. „Keimung" bei Seedlings) — keine Feedline-Phase → kein Dünger/Schema.
+	let prePhase = $state<{ phase: string; day: number } | null>(null);
 	$effect(() => {
-		if (!autoFillFromGrow) return;
+		if (!autoFillFromGrow) { prePhase = null; return; }
 		const grow = activeGrows[0];
-		if (!grow?.started_at) return;
+		if (!grow?.started_at) { prePhase = null; return; }
 		const checkins = (growState?.checkins ?? []) as any[];
 		const pos = currentPhasePosition(grow, checkins);
+		const line = getFeedLine(grow.feedline_id ?? calcState.feedline_id);
+		const isRealPhase = !!line?.phasen.some((p) => p.name === pos.phase);
+		if (!isRealPhase) {
+			// Vorphase ohne Feedline-Schema → nur Hinweis zeigen, Rechner-Phase nicht erzwingen.
+			prePhase = { phase: pos.phase, day: pos.daysIn };
+			return;
+		}
+		prePhase = null;
 		if (
 			calcState.phase !== pos.phase ||
 			calcState.woche !== pos.week ||
@@ -126,6 +114,21 @@
 		) {
 			updateState({ phase: pos.phase, woche: pos.week, tag: pos.day });
 		}
+	});
+
+	// AutoPot-Fahrplan: Tankbetrieb startet Eintopf + 8 Tage. Vorher Handgießen-Hinweis.
+	// Nur Reservoir-Systeme mit gesetztem Eintopf-Datum; kein Output-Gating.
+	let tankHint = $derived.by(() => {
+		const grow = activeGrows[0];
+		if (!grow?.potted_at) return null;
+		if (!['autopot', 'dwc', 'rdwc'].includes(grow.system ?? '')) return null;
+		const tankStart = dayKeyMinusDays(dayKey(new Date(grow.potted_at).getTime()), -8);
+		const today = dayKey(Date.now());
+		if (today >= tankStart) return null;
+		return {
+			daysLeft: daysBetween(today, tankStart),
+			date: new Date(tankStart).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' }),
+		};
 	});
 
 	let showApply = $state(false);
@@ -185,56 +188,76 @@
 		hapticSuccess();
 		toastStore.success('Check-in angelegt — Nährlösung dokumentiert');
 
-		if (authUser) {
-			syncStore.push(authUser.id, growState).catch(() => {});
-		}
-
 		showApply = false;
 		setTimeout(() => goto(`/grow/${grow.id}`), 400);
 	}
 
-	// Effective total_weeks: User-Override > aktiver Grow Strain (flowering_weeks) > undefined (Schema-Default)
+	// Effective total_weeks: User-Override > aktiver Grow Strain (flowering_weeks) > Schema-Default.
+	// v1.4.24: robuster — Grow-Bloom-Dauer auch OHNE autoFill nutzen (User wählt Woche oft manuell),
+	// und das Ergebnis nie kleiner als die aktuell angefragte Bloom-Woche machen. Sonst landet der
+	// User in den echten letzten Wochen nicht im Flush (Bug-Report Lauri 2026-06-18).
 	let effectiveTotalWeeks = $derived.by(() => {
-		// 1. Wenn User im Calc explizit eine Bloom-Dauer setzt → verwenden
-		if (calcState.bloom_weeks && calcState.bloom_weeks > 0) return calcState.bloom_weeks;
-		// 2. Wenn Auto-Fill vom aktiven Grow + Bloom-Phase → flowering_weeks vom ersten Strain holen
-		if (autoFillFromGrow && calcState.phase === 'Bloom') {
+		// 1. Explizite User-Bloom-Dauer
+		let base: number | undefined =
+			calcState.bloom_weeks && calcState.bloom_weeks > 0 ? calcState.bloom_weeks : undefined;
+
+		// 2. Sonst: flowering_weeks aus aktivem Grow (gewichteter Multi-Strain-Durchschnitt) — auch ohne autoFill
+		//    v1.4.29: nur AKTIVE (nicht geerntete) Strains → nach Teilernte rechnet der Rechner
+		//    mit der Restdauer der verbleibenden Sorten.
+		if (base === undefined) {
 			const grow = activeGrows[0];
-			const entries = (grow?.strains ?? []) as Array<{ flowering_weeks?: number; plant_count?: number }>;
+			const entries = (grow ? getActiveStrainEntries(grow) : []) as Array<{ flowering_weeks?: number; plant_count?: number }>;
 			if (entries.length > 0) {
-				// Gewichteter Durchschnitt der flowering_weeks (Multi-Strain) — gerundet
 				const total = entries.reduce((s, e) => s + (e.plant_count || 0), 0);
 				if (total > 0) {
 					const wAvg = entries.reduce((s, e) => s + (e.flowering_weeks ?? 0) * (e.plant_count || 0), 0) / total;
-					if (wAvg > 0) return Math.round(wAvg);
+					if (wAvg > 0) base = Math.round(wAvg);
 				}
 			}
 		}
-		return undefined; // Schema-Default verwenden
+
+		// 3. In Bloom: nie kleiner als die aktuell gewählte Woche (User kann über die Plan-Dauer hinaus
+		//    sein) → Flush wandert verlässlich an die echten letzten Wochen. WICHTIG (Fix): Fallback ist
+		//    der Schema-Default (Athena 9W), NICHT 0 — sonst kollabiert total_weeks ohne aktiven Grow
+		//    und ohne gesetzte Bloom-Dauer auf die aktuelle Woche, und JEDE Bloom-Woche würde als
+		//    finaler Flush gerechnet (z.B. W5 → EC 0.69 „Flush" statt Peak).
+		if (calcState.phase === 'Bloom' && calcState.woche > 0) {
+			const bloomSchemaWochen = feedline?.phasen.find((p) => p.name === 'Bloom')?.schema_wochen ?? 9;
+			base = Math.max(base ?? bloomSchemaWochen, calcState.woche);
+		}
+
+		return base && base > 0 ? base : undefined;
 	});
+
+	// Baut den Calc-Input für eine beliebige Woche (gleicher Tag + total_weeks wie der
+	// Haupt-Call). Wiederverwendet vom Haupt-Effekt UND der Verlaufskurve, damit der
+	// aktuelle Kurvenpunkt deckungsgleich mit dem großen EC-Soll-Wert oben ist.
+	function calcInputFor(woche: number): CalcInput {
+		return {
+			feedline_id: calcState.feedline_id,
+			wasserprofil: calcState.wasserprofil,
+			phase: calcState.phase,
+			woche,
+			tag: calcState.tag,
+			strain: '',
+			reservoir_L: calcState.reservoir,
+			faktor_modus: calcState.faktor_modus,
+			faktor_manuell: calcState.faktor_manuell,
+			calmag_typ: calcState.calmag_typ,
+			ec_einheit: calcState.ec_einheit,
+			medium: calcState.medium,
+			system: calcState.system,
+			hat_ro: calcState.hat_ro,
+			total_weeks: effectiveTotalWeeks,
+			custom_wasser: isCustomWater
+				? { ca: calcState.custom_ca, mg: calcState.custom_mg, ec: calcState.custom_ec, ph: calcState.custom_ph }
+				: undefined,
+		};
+	}
 
 	$effect(() => {
 		try {
-			result = calculate({
-				feedline_id: calcState.feedline_id,
-				wasserprofil: calcState.wasserprofil,
-				phase: calcState.phase,
-				woche: calcState.woche,
-				tag: calcState.tag,
-				strain: '',
-				reservoir_L: calcState.reservoir,
-				faktor_modus: calcState.faktor_modus,
-				faktor_manuell: calcState.faktor_manuell,
-				calmag_typ: calcState.calmag_typ,
-				ec_einheit: calcState.ec_einheit,
-				medium: calcState.medium,
-				system: calcState.system,
-				hat_ro: calcState.hat_ro,
-				total_weeks: effectiveTotalWeeks,
-				custom_wasser: isCustomWater
-					? { ca: calcState.custom_ca, mg: calcState.custom_mg, ec: calcState.custom_ec, ph: calcState.custom_ph }
-					: undefined,
-			});
+			result = calculate(calcInputFor(calcState.woche));
 			error = null;
 			if (!xpAwarded) { xpAwarded = true; xpStore.awardCalcUse(); }
 			if (!calcState.ever_used) calcStore.markUsed();
@@ -242,6 +265,34 @@
 			result = null;
 			error = e instanceof Error ? e.message : String(e);
 		}
+	});
+
+	// Kurven-Metrik: EC-Soll oder Dünge-Faktor %.
+	let curveMetric = $state<'ec' | 'factor'>('ec');
+
+	// EC-Verlauf über alle Wochen der aktuellen Phase — für die Überblick-Kurve.
+	// Ein calculate()-Call pro Woche (gleicher Tag + total_weeks). In Bloom bis zur
+	// effektiven Gesamtdauer (Flush wandert korrekt ans Ende), sonst bis schema_wochen;
+	// nie kürzer als die aktuell gewählte Woche, nie länger als max_wochen.
+	let weekTrend = $derived.by(() => {
+		if (!feedline) return [] as { week: number; ec: number; factor: number; label: string }[];
+		const phaseConfig = feedline.phasen.find((p) => p.name === calcState.phase);
+		if (!phaseConfig) return [];
+		const schemaW = phaseConfig.schema_wochen;
+		let n = calcState.phase === 'Bloom' ? (effectiveTotalWeeks ?? schemaW) : schemaW;
+		n = Math.max(n, calcState.woche);
+		n = Math.min(n, phaseConfig.max_wochen);
+		if (n < 2) return [];
+		const out: { week: number; ec: number; factor: number; label: string }[] = [];
+		for (let w = 1; w <= n; w++) {
+			try {
+				const r = calculate(calcInputFor(w));
+				out.push({ week: w, ec: r.ec_soll, factor: r.faktor_aktiv, label: r.intensitaet_label });
+			} catch {
+				/* Woche überspringen wenn kein Schema */
+			}
+		}
+		return out;
 	});
 
 	// Helper: Stretch-Strategie übersetzen
@@ -256,7 +307,7 @@
 	}
 </script>
 
-<div class="px-4 pt-6 max-w-lg mx-auto space-y-5 pb-8">
+<div class="px-4 pt-6 max-w-lg mx-auto space-y-5 pb-8 stagger-children">
 	<div class="flex items-start justify-between">
 		<div>
 			<h1 class="text-xl font-bold">{tr('calc.title')}</h1>
@@ -278,6 +329,20 @@
 		<div class="bg-gb-green/10 border border-gb-green/20 rounded-xl p-3 text-xs text-gb-text-muted">
 			<p class="font-medium text-gb-green mb-1">👋 {tr('calc.quickstart_title')}</p>
 			<p>{tr('calc.quickstart_desc')}</p>
+		</div>
+	{/if}
+
+	<!-- Vorphase-Hinweis (Keimung o.ä. aus aktivem Grow) — kein Feedline-Schema -->
+	{#if prePhase}
+		<div class="bg-gb-info/10 border border-gb-info/20 rounded-xl p-3 text-xs text-gb-info">
+			🌱 {prePhase.phase} · Tag {prePhase.day} — jetzt nur Wasser & Luftfeuchte, noch kein Dünger/Tank. Unten siehst du die Veg-Vorschau.
+		</div>
+	{/if}
+
+	<!-- AutoPot: Tankbetrieb-Hinweis (vor dem Tank-Start von Hand gießen) -->
+	{#if tankHint}
+		<div class="bg-gb-water/10 border border-gb-water/20 rounded-xl p-3 text-xs text-gb-water">
+			🚰 Tankbetrieb ab {tankHint.date} (in {tankHint.daysLeft} T) — bis dahin von Hand gießen.
 		</div>
 	{/if}
 
@@ -336,16 +401,17 @@
 	{#if calcState.phase === 'Bloom' && feedline}
 		{@const schemaWochen = feedline.phasen.find(p => p.name === 'Bloom')?.schema_wochen ?? 9}
 		{@const maxWochen = feedline.phasen.find(p => p.name === 'Bloom')?.max_wochen ?? 12}
+		{@const minWochen = feedline.phasen.find(p => p.name === 'Bloom')?.min_wochen ?? schemaWochen}
 		<div class="bg-gb-surface rounded-lg p-3">
 			<div class="flex items-baseline justify-between mb-1">
 				<label for="calc-bloom-weeks" class="text-xs text-gb-text-muted">{tr('calc.total_weeks_label')}</label>
-				<span class="text-[11px] text-gb-text-muted">Schema: {schemaWochen}W · Max: {maxWochen}W</span>
+				<span class="text-[11px] text-gb-text-muted">{minWochen}–{maxWochen}W · Schema {schemaWochen}W</span>
 			</div>
 			<div class="flex items-center gap-2">
 				<input
 					id="calc-bloom-weeks"
 					type="range"
-					min={schemaWochen}
+					min={minWochen}
 					max={maxWochen}
 					step="1"
 					value={calcState.bloom_weeks || effectiveTotalWeeks || schemaWochen}
@@ -443,31 +509,6 @@
 				<!-- Wasserprofil / Standort -->
 				<div class="space-y-3">
 					<div>
-						<label for="calc-city" class="block text-xs text-gb-text-muted mb-1">{tr('calc.city_lookup')}</label>
-						<div class="flex gap-2">
-							<input id="calc-city" type="text" bind:value={stadtInput} placeholder={tr('calc.city_placeholder')}
-								onkeydown={(e) => { if (e.key === 'Enter') lookupCity(); }}
-								class="flex-1 bg-gb-bg border border-gb-border rounded-lg px-3 py-3 text-sm" />
-							<button onclick={lookupCity} disabled={lookupLoading || !stadtInput.trim()}
-								class="bg-gb-green text-gb-bg font-semibold px-4 py-2.5 rounded-lg text-sm disabled:opacity-50 shrink-0">
-								{lookupLoading ? '...' : tr('calc.lookup_btn')}
-							</button>
-						</div>
-					</div>
-
-					{#if lookupResult}
-						<div class="bg-gb-green/10 border border-gb-green/20 rounded-lg p-3 text-sm">
-							<p class="font-medium text-gb-green">{tr('calc.lookup_found')}</p>
-							<p class="text-xs text-gb-text-muted mt-1">Ca: {lookupResult.ca} · Mg: {lookupResult.mg} · EC: {lookupResult.ec} · pH: {lookupResult.ph}</p>
-							<p class="text-xs text-gb-text-muted">{lookupResult.source} {lookupResult.note ? `— ${lookupResult.note}` : ''}</p>
-						</div>
-					{/if}
-
-					{#if lookupError}
-						<p class="text-xs text-gb-danger">{lookupError}</p>
-					{/if}
-
-					<div>
 						<label for="calc-waterprofile" class="block text-xs text-gb-text-muted mb-1">{tr('calc.water_profile')}</label>
 						<select id="calc-waterprofile" value={calcState.wasserprofil} onchange={(e) => updateState({ wasserprofil: e.currentTarget.value })} class="w-full bg-gb-bg border border-gb-border rounded-lg px-3 py-3 text-sm">
 							{#each WASSER_PROFILE as p}
@@ -490,8 +531,11 @@
 								class="w-full bg-gb-bg border border-gb-border rounded-lg px-3 py-3 text-sm" />
 						</div>
 						<div>
-							<label for="calc-customec" class="block text-xs text-gb-text-muted mb-1">EC (mS/cm)</label>
-							<input id="calc-customec" type="number" value={calcState.custom_ec} oninput={(e) => updateState({ custom_ec: Number(e.currentTarget.value) })} min="0" max="3" step="0.01"
+							<label for="calc-customec" class="block text-xs text-gb-text-muted mb-1">EC ({calcState.ec_einheit})</label>
+							<input id="calc-customec" type="number"
+								value={fromMsPerCm(calcState.custom_ec, calcState.ec_einheit).toFixed(calcState.ec_einheit === 'mS/cm' ? 2 : 0)}
+								oninput={(e) => updateState({ custom_ec: toMsPerCm(Number(e.currentTarget.value), calcState.ec_einheit) })}
+								min="0" step={ecStep(calcState.ec_einheit)}
 								class="w-full bg-gb-bg border border-gb-border rounded-lg px-3 py-3 text-sm" />
 						</div>
 						<div>
@@ -503,15 +547,15 @@
 					<p class="text-xs text-gb-text-muted -mt-2">{tr('calc.custom_water_hint')}</p>
 				{/if}
 
-				<!-- EC-Einheit Selector -->
+				<!-- EC-Einheit Selector — wirkt global (via displayPrefs) -->
 				<div>
-					<span class="block text-xs text-gb-text-muted mb-1">EC-Einheit</span>
-					<div class="grid grid-cols-3 gap-2">
-						{#each [{v:'mS/cm',l:'mS/cm'},{v:'ppm500',l:'ppm (500)'},{v:'ppm700',l:'ppm (700)'}] as opt}
+					<span class="block text-xs text-gb-text-muted mb-1">EC-Einheit (App-weit)</span>
+					<div class="grid grid-cols-2 gap-2">
+						{#each EC_EINHEITEN as u}
 							<button
-								onclick={() => updateState({ ec_einheit: opt.v as any })}
-								class="px-3 py-2 rounded-lg text-xs font-medium border {calcState.ec_einheit === opt.v ? 'bg-gb-green/20 border-gb-green text-gb-green' : 'bg-gb-bg border-gb-border text-gb-text-muted'}"
-							>{opt.l}</button>
+								onclick={() => { displayPrefs.setEcEinheit(u); updateState({ ec_einheit: u }); }}
+								class="px-3 py-2 rounded-lg text-xs font-medium border {calcState.ec_einheit === u ? 'bg-gb-green/20 border-gb-green text-gb-green' : 'bg-gb-bg border-gb-border text-gb-text-muted'}"
+							>{u}</button>
 						{/each}
 					</div>
 				</div>
@@ -557,7 +601,7 @@
 		<div class="grid grid-cols-2 gap-3">
 			<div class="bg-gb-surface rounded-xl p-4 text-center">
 				<p class="text-xs text-gb-text-muted">{tr('calc.ec_target')}</p>
-				<p class="text-2xl font-bold text-gb-green">{result.ec_soll}</p>
+				<p class="text-2xl font-bold text-gb-green"><CountUp value={result.ec_soll} decimals={calcState.ec_einheit === 'mS/cm' ? 2 : 0} /></p>
 				<p class="text-xs text-gb-text-muted">{calcState.ec_einheit}</p>
 			</div>
 			<div class="bg-gb-surface rounded-xl p-4 text-center">
@@ -565,6 +609,32 @@
 				<p class="text-2xl font-bold text-gb-accent">{result.ph_ziel}</p>
 			</div>
 		</div>
+
+		<!-- EC-Verlauf über die Wochen — Überblick Aufbau → Peak → Flush, aktuelle Woche markiert -->
+		{#if weekTrend.length >= 2}
+			<div class="bg-gb-surface rounded-xl p-3 pt-2">
+				<div class="flex items-center justify-between mb-1">
+					<span class="text-xs font-semibold text-gb-text-muted uppercase tracking-wide">{curveMetric === 'factor' ? tr('calc.curve_title_factor') : tr('calc.curve_title')} · {calcState.phase}</span>
+					<div class="flex items-center gap-1">
+						<button onclick={() => curveMetric = 'ec'} class="text-[10px] px-2 py-0.5 rounded-full font-medium {curveMetric === 'ec' ? 'bg-gb-green/20 text-gb-green' : 'bg-gb-surface-2 text-gb-text-muted'}">EC</button>
+						<button onclick={() => curveMetric = 'factor'} class="text-[10px] px-2 py-0.5 rounded-full font-medium {curveMetric === 'factor' ? 'bg-gb-green/20 text-gb-green' : 'bg-gb-surface-2 text-gb-text-muted'}">{tr('calc.factor_label')}</button>
+					</div>
+				</div>
+				<FeedCurve
+					points={weekTrend}
+					currentWeek={calcState.woche}
+					metric={curveMetric}
+					unit={curveMetric === 'factor' ? '%' : calcState.ec_einheit}
+					onSelect={(w) => { autoFillFromGrow = false; updateState({ woche: w }); }}
+				/>
+				<div class="flex items-center justify-center gap-3 mt-1 text-[10px] text-gb-text-muted">
+					<span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full" style="background:#3b82f6"></span>{tr('calc.curve_build')}</span>
+					<span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full" style="background:#22c55e"></span>Peak</span>
+					<span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full" style="background:#f59e0b"></span>Flush</span>
+				</div>
+				<p class="text-[10px] text-gb-text-dim text-center mt-0.5">{tr('calc.curve_hint')}</p>
+			</div>
+		{/if}
 
 		<!-- EC-Richtwert bei organischen Lines -->
 		{#if result.ec_ist_richtwert}
@@ -574,10 +644,47 @@
 		{/if}
 
 		<!-- Faktor Info -->
-		<div class="bg-gb-surface rounded-xl p-3 flex justify-between text-sm">
+		<div class="bg-gb-surface rounded-xl p-3 flex justify-between items-center text-sm">
 			<span class="text-gb-text-muted">{tr('calc.factor_label')}</span>
-			<span class="font-medium">{result.faktor_aktiv}%</span>
+			<span class="flex items-center gap-2">
+				<span class="text-[11px] px-2 py-0.5 rounded-full font-medium
+					{result.intensitaet_label === 'Flush' ? 'bg-gb-warning/20 text-gb-warning'
+					: result.intensitaet_label === 'Peak' ? 'bg-gb-green/20 text-gb-green'
+					: 'bg-gb-info/15 text-gb-info'}">{result.intensitaet_label}</span>
+				<span class="font-semibold tabular-nums"><CountUp value={result.faktor_aktiv} />%</span>
+			</span>
 		</div>
+
+		<!-- Wassermischung — RO/Leitung-Split sichtbar (nur wenn RO aktiv ist) -->
+		{#if calcState.hat_ro}
+			{@const roPct = Math.max(0, Math.min(100, Math.round(100 - result.hahn_pct)))}
+			{@const tapPct = 100 - roPct}
+			<div class="bg-gb-surface rounded-xl p-3 space-y-2">
+				<div class="flex items-center justify-between">
+					<span class="text-sm font-medium">💧 {tr('calc.water_mix_title')}</span>
+					<span class="text-xs text-gb-text-muted">{calcState.reservoir} L {tr('calc.water_mix_tank')}</span>
+				</div>
+				<div class="flex h-3 rounded-full overflow-hidden bg-gb-bg">
+					{#if roPct > 0}<div class="bar-grow" style="width:{roPct}%;background:#0ea5e9"></div>{/if}
+					{#if tapPct > 0}<div class="bar-grow" style="width:{tapPct}%;background:#a3a3a3"></div>{/if}
+				</div>
+				<div class="flex items-center justify-between text-xs">
+					<span class="flex items-center gap-1.5">
+						<span class="w-2 h-2 rounded-full shrink-0" style="background:#0ea5e9"></span>
+						<span class="font-semibold tabular-nums">{result.ro_L} L</span>
+						<span class="text-gb-text-muted">{tr('calc.water_mix_ro')} · {roPct}%</span>
+					</span>
+					<span class="flex items-center gap-1.5">
+						<span class="text-gb-text-muted">{tapPct}% · {tr('calc.water_mix_tap')}</span>
+						<span class="font-semibold tabular-nums">{result.lw_L} L</span>
+						<span class="w-2 h-2 rounded-full shrink-0" style="background:#a3a3a3"></span>
+					</span>
+				</div>
+				{#if result.lw_L > 0 && result.lw_ec > 0}
+					<p class="text-[11px] text-gb-text-dim">{tr('calc.water_mix_basis')}: {result.lw_ec} {calcState.ec_einheit} · {calcState.wasserprofil}</p>
+				{/if}
+			</div>
+		{/if}
 
 		<!-- EC Budget Warnung -->
 		{#if result.ec_budget_warnung}
@@ -586,55 +693,56 @@
 			</div>
 		{/if}
 
-		<!-- Dosierungen -->
+		<!-- CalMag-Zielwerte (mg/L) für den Mischvorgang -->
+		{#if result.schema.ca_ziel !== undefined && result.schema.mg_ziel !== undefined}
+			<div class="bg-gb-surface rounded-xl p-3 space-y-2">
+				<div class="flex items-center justify-between">
+					<h3 class="text-sm font-medium">CalMag-Zielwerte</h3>
+					<span class="text-[11px] px-2 py-0.5 rounded-full {result.calmag.ratio_ok ? 'bg-gb-green/20 text-gb-green' : 'bg-gb-warning/20 text-gb-warning'}">
+						Ca:Mg {result.calmag.camg_ratio} {result.calmag.ratio_ok ? '✓' : '⚠'}
+					</span>
+				</div>
+				<div class="grid grid-cols-2 gap-2">
+					<div class="bg-gb-bg rounded-lg p-2">
+						<p class="text-[11px] text-gb-text-muted">Calcium (Ist / Ziel)</p>
+						<p class="text-sm font-semibold text-gb-accent">{result.calmag.ca_ist} <span class="text-xs text-gb-text-muted font-normal">/ {Math.round(result.schema.ca_ziel)} mg/L</span></p>
+					</div>
+					<div class="bg-gb-bg rounded-lg p-2">
+						<p class="text-[11px] text-gb-text-muted">Magnesium (Ist / Ziel)</p>
+						<p class="text-sm font-semibold text-gb-accent">{result.calmag.mg_ist} <span class="text-xs text-gb-text-muted font-normal">/ {Math.round(result.schema.mg_ziel)} mg/L</span></p>
+					</div>
+				</div>
+				{#if result.calmag.ca_basis > 0 || result.calmag.mg_basis > 0}
+					<p class="text-[11px] text-gb-text-muted">aus Leitungswasser: Ca {result.calmag.ca_basis} · Mg {result.calmag.mg_basis} mg/L</p>
+				{/if}
+			</div>
+		{/if}
+
+		<!-- Anmischen — Dosierung + Reihenfolge zusammengelegt als grafische Step-Timeline.
+		     Quelle: result.mix_steps (Wasser → MonoMg → CalMag → Cleanse → Pulver → pH → EC).
+		     Produkt-Steps tragen die g/10L-Rate im Detail, rechts die Tankmenge. -->
 		<div class="space-y-2">
-			<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">{tr('calc.dosages')}</h2>
-			{#each result.dosierungen as d}
-				<div class="bg-gb-surface rounded-xl p-3 flex justify-between items-center">
-					<div>
-						<p class="font-medium text-sm">{d.product.name}</p>
-						<p class="text-xs text-gb-text-muted">{d.menge_schema} {d.product.einheit}/{d.product.pro}</p>
+			<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">{tr('calc.mix_section')}</h2>
+			<div class="bg-gb-surface rounded-xl p-4">
+				{#each result.mix_steps as step, i}
+					<div class="flex items-stretch gap-3">
+						<!-- Nummern-Chip + Verbindungslinie (Timeline-Look) -->
+						<div class="flex flex-col items-center shrink-0">
+							<span class="bg-gb-green/20 text-gb-green text-xs font-bold rounded-full w-7 h-7 flex items-center justify-center tabular-nums">{step.nr}</span>
+							{#if i < result.mix_steps.length - 1}
+								<span class="w-px flex-1 bg-gb-border my-1"></span>
+							{/if}
+						</div>
+						<div class="flex-1 min-w-0 flex items-start justify-between gap-3 {i < result.mix_steps.length - 1 ? 'pb-4' : ''}">
+							<div class="min-w-0">
+								<p class="font-medium text-sm">{step.label}</p>
+								{#if step.detail}<p class="text-xs text-gb-text-muted mt-0.5">{step.detail}</p>{/if}
+							</div>
+							<p class="text-base font-bold text-gb-green shrink-0 tabular-nums">{step.menge}</p>
+						</div>
 					</div>
-					<p class="text-lg font-bold text-gb-green">{d.display}</p>
-				</div>
-			{/each}
-
-			<!-- Cleanse -->
-			{#if result.cleanse_mL_tank > 0}
-				<div class="bg-gb-surface rounded-xl p-3 flex justify-between items-center">
-					<div>
-						<p class="font-medium text-sm">Cleanse</p>
-						<p class="text-xs text-gb-text-muted">{result.cleanse_mL_per_10L} mL/10L</p>
-					</div>
-					<p class="text-lg font-bold text-gb-green">{result.cleanse_mL_tank} mL</p>
-				</div>
-			{/if}
-
-			<!-- CalMag -->
-			{#if result.calmag.calmag_mL_total > 0}
-				<div class="bg-gb-surface rounded-xl p-3 flex justify-between items-center">
-					<div>
-						<p class="font-medium text-sm">CalMag</p>
-						<p class="text-xs text-gb-text-muted">{result.calmag.calmag_mLpL} mL/L</p>
-					</div>
-					<p class="text-lg font-bold text-gb-accent">{result.calmag.calmag_mL_total} mL</p>
-				</div>
-			{/if}
-		</div>
-
-		<!-- Mix Steps -->
-		<div class="space-y-2">
-			<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">{tr('calc.mix_order')}</h2>
-			{#each result.mix_steps as step}
-				<div class="bg-gb-surface rounded-xl p-3 flex items-start gap-3">
-					<span class="bg-gb-green/20 text-gb-green text-xs font-bold rounded-full w-6 h-6 flex items-center justify-center shrink-0">{step.nr}</span>
-					<div class="flex-1 min-w-0">
-						<p class="font-medium text-sm">{step.label}</p>
-						<p class="text-xs text-gb-text-muted">{step.detail}</p>
-					</div>
-					<p class="text-sm font-medium text-gb-text shrink-0">{step.menge}</p>
-				</div>
-			{/each}
+				{/each}
+			</div>
 		</div>
 
 		<!-- Apply als Check-in (v1.3.80: Hint VOR dem Button als Beschreibung statt awkward -mt-2 darunter) -->

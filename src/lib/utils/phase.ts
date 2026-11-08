@@ -15,6 +15,7 @@
  */
 
 import type { Grow, CheckIn } from '$lib/stores/grow';
+import { getFeedLine } from '$lib/calc/feedlines/registry';
 
 const DAY_MS = 86400000;
 
@@ -22,6 +23,26 @@ const DAY_MS = 86400000;
 export function dayKey(ms: number): number {
 	const d = new Date(ms);
 	return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+}
+
+/**
+ * Lokale Mitternacht `days` Kalendertage vor `ms` — DST-sicher.
+ * Nutzt Kalender-Arithmetik (getDate()-days) statt fixer DAY_MS-Subtraktion, damit das
+ * Ergebnis über Sommer-/Winterzeit-Grenzen eine echte lokale Mitternacht bleibt.
+ * (Fixe ms-Subtraktion driftet über eine DST-Grenze um ±1h — s. phase-Audit B1.)
+ */
+export function dayKeyMinusDays(ms: number, days: number): number {
+	const d = new Date(ms);
+	return new Date(d.getFullYear(), d.getMonth(), d.getDate() - days).getTime();
+}
+
+/**
+ * Ganze Kalendertage zwischen zwei Zeitstempeln (Tag-Granularität, DST-sicher).
+ * `Math.round` statt `Math.floor`: eine DST-bedingte ±1h-Drift zwischen zwei lokalen
+ * Mitternachten würde den Tagescount sonst um 1 verfälschen.
+ */
+export function daysBetween(startMs: number, endMs: number): number {
+	return Math.round((dayKey(endMs) - dayKey(startMs)) / DAY_MS);
 }
 
 /** Tage in Phase basierend auf Check-in W/T (W1T4 = 4, W3T4 = 18). */
@@ -32,7 +53,7 @@ export function daysInPhase(week: number, day: number): number {
 /** Rechnet aus Check-in (W/T + Datum) den Phase-Start zurück. */
 export function phaseStartFromCheckin(c: CheckIn): number {
 	const din = daysInPhase(c.week, c.day);
-	return dayKey(new Date(c.created_at).getTime()) - din * DAY_MS;
+	return dayKeyMinusDays(new Date(c.created_at).getTime(), din);
 }
 
 export interface PhaseBoundary {
@@ -50,6 +71,40 @@ export interface PhaseBoundary {
  * - Erste Phase: Reihenfolge des ersten Auftretens, Start aus jüngstem Check-in
  * - Folge-Phasen: gleiche Logik
  */
+/**
+ * Geplante Phasen-Timeline OHNE Check-ins (v1.4.30).
+ * Leitet aus Propagation + germination_days + veg_weeks eine Fallback-Timeline ab:
+ *  - seedling: Keimung → Veg (Veg-Start = started_at + germination_days)
+ *  - steckling: Clone (Länge = Line-Schema) → Veg
+ *  - danach Bloom bei vegStart + veg_weeks*7 (wenn veg_weeks gesetzt → Auto-Phase rollt weiter)
+ * Alt-Grows ohne diese Felder → wie bisher nur [Veg @ started_at] (backwards-compat).
+ * Sobald Check-ins existieren, gewinnen diese (siehe phaseBoundaries).
+ */
+function planBoundaries(grow: Grow): PhaseBoundary[] {
+	const startMs = dayKey(new Date(grow.started_at).getTime());
+	const plusDays = (ms: number, d: number) => dayKeyMinusDays(ms, -d);
+	const out: PhaseBoundary[] = [];
+	let vegStartMs = startMs;
+
+	if (grow.propagation === 'seedling' && (grow.germination_days ?? 0) > 0) {
+		out.push({ phase: 'Keimung', start_ms: startMs });
+		vegStartMs = plusDays(startMs, grow.germination_days!);
+	} else if (grow.propagation === 'steckling') {
+		const clone = getFeedLine(grow.feedline_id)?.phasen.find((p) => p.name === 'Clone');
+		if (clone) {
+			out.push({ phase: 'Clone', start_ms: startMs });
+			vegStartMs = plusDays(startMs, clone.schema_wochen * 7);
+		}
+	}
+
+	out.push({ phase: 'Veg', start_ms: vegStartMs });
+
+	if ((grow.veg_weeks ?? 0) > 0) {
+		out.push({ phase: 'Bloom', start_ms: plusDays(vegStartMs, grow.veg_weeks! * 7) });
+	}
+	return out;
+}
+
 export function phaseBoundaries(grow: Grow, checkins: CheckIn[]): PhaseBoundary[] {
 	const sorted = checkins
 		.filter((c) => c.grow_id === grow.id)
@@ -59,9 +114,7 @@ export function phaseBoundaries(grow: Grow, checkins: CheckIn[]): PhaseBoundary[
 		);
 
 	if (sorted.length === 0) {
-		return [
-			{ phase: 'Veg', start_ms: dayKey(new Date(grow.started_at).getTime()) },
-		];
+		return planBoundaries(grow);
 	}
 
 	// Phasen in Reihenfolge ihres ersten Auftretens, jüngsten Check-in pro Phase merken
@@ -91,17 +144,20 @@ export interface PhaseSummary {
  * - Folge-Phase-Start ist gleichzeitig Vorgänger-Phase-Ende
  */
 export function phaseDaysSummary(grow: Grow, checkins: CheckIn[]): PhaseSummary[] {
-	const bounds = phaseBoundaries(grow, checkins);
+	const today = dayKey(Date.now());
+	// Nur bereits begonnene Phasen zählen (verstrichene Tage). Geplante Zukunfts-Grenzen
+	// aus planBoundaries (v1.4.30, z.B. Bloom liegt noch in der Zukunft) NICHT mitzählen —
+	// sonst zeigt ein frischer Grow fälschlich die geplante Gesamtdauer statt 0 Tage.
+	const bounds = phaseBoundaries(grow, checkins).filter((b) => b.start_ms <= today);
 	if (bounds.length === 0) return [];
 
-	const today = dayKey(Date.now());
 	const map = new Map<string, number>();
 
 	for (let i = 0; i < bounds.length; i++) {
 		const start = bounds[i].start_ms;
 		// End: nächster Phase-Start, oder heute für letzte aktive Phase
 		const end = i + 1 < bounds.length ? bounds[i + 1].start_ms : today;
-		const days = Math.max(0, Math.floor((end - start) / DAY_MS));
+		const days = Math.max(0, daysBetween(start, end));
 		map.set(bounds[i].phase, (map.get(bounds[i].phase) ?? 0) + days);
 	}
 
@@ -112,10 +168,7 @@ export function phaseDaysSummary(grow: Grow, checkins: CheckIn[]): PhaseSummary[
 export function totalGrowDays(grow: Grow, checkins: CheckIn[]): number {
 	const summary = phaseDaysSummary(grow, checkins);
 	if (summary.length === 0) {
-		return Math.max(
-			0,
-			Math.floor((Date.now() - new Date(grow.started_at).getTime()) / DAY_MS)
-		);
+		return Math.max(0, daysBetween(new Date(grow.started_at).getTime(), Date.now()));
 	}
 	return summary.reduce((s, p) => s + p.days, 0);
 }
@@ -142,7 +195,7 @@ export function currentPhasePosition(grow: Grow, checkins: CheckIn[]): CurrentPo
 		if (b.start_ms <= today) current = b;
 	}
 
-	const daysIn = Math.max(1, Math.floor((today - current.start_ms) / DAY_MS));
+	const daysIn = Math.max(1, daysBetween(current.start_ms, today));
 	const week = Math.max(1, Math.ceil(daysIn / 7));
 	const day = ((daysIn - 1) % 7) + 1;
 	return { phase: current.phase, week, day, daysIn };

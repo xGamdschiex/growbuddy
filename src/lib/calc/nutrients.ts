@@ -13,7 +13,7 @@
  */
 
 import type { FeedLine, FeedSchemaRow, GenericCalcInput, DosierungResult, FeedProduct, MixContext, MixStep as MixStepGeneric } from './feedlines/types';
-import { getSchemaForWeek, calcProductDosierung } from './feedlines/types';
+import { getSchemaForWeek, calcProductDosierung, rampSchemaForDay } from './feedlines/types';
 import { getFeedLine } from './feedlines/registry';
 import { defaultMixSteps } from './feedlines/default-mix';
 import type { WasserProfil } from './schema';
@@ -22,7 +22,9 @@ import type { ECEinheit } from './units';
 import { unitFactor } from './units';
 import { calcAutoFaktor, calcFaktor, type FaktorModus } from './factor';
 import { calcCalMag, calcHahnPct, type CalMagResult, type CalMagInput } from './calmag';
-import { applyRowOverride } from '$lib/stores/feedline-overrides';
+import { applyRowOverride, getEffectiveFeedLine } from '$lib/stores/feedline-overrides';
+import { effectiveSystemFaktor, SYSTEM_FAKTOR_DEFAULTS, displayPrefs, type SystemTyp } from '$lib/stores/display-prefs';
+import { get } from 'svelte/store';
 
 import type { CalMagTyp } from './schema';
 
@@ -55,13 +57,22 @@ export interface CalcInput {
   total_weeks?: number;
 }
 
-/** System-Multiplikator auf Dosierfaktor. Hydro-Systeme brauchen niedrigere EC. */
-export const SYSTEM_FAKTOR: Record<NonNullable<CalcInput['system']>, number> = {
-  topf: 1.00,
-  autopot: 0.85,  // Konstante Verfügbarkeit → weniger konzentriert
-  dwc: 0.65,      // Direkte Wurzel im Wasser → niedrige EC
-  rdwc: 0.68,     // Ähnlich DWC, Rezirkulation
-};
+/**
+ * System-Multiplikator auf Dosierfaktor. Hydro-Systeme brauchen niedrigere EC.
+ * Werte aus `SYSTEM_FAKTOR_DEFAULTS` (display-prefs). User kann pro System
+ * via Settings überschreiben (`displayPrefs.system_faktor`).
+ */
+export const SYSTEM_FAKTOR = SYSTEM_FAKTOR_DEFAULTS;
+
+/** Effektiven System-Faktor abrufen (User-Override > Default). */
+function getSystemFaktor(system: SystemTyp): number {
+  try {
+    const prefs = get(displayPrefs);
+    return effectiveSystemFaktor(system, prefs);
+  } catch {
+    return SYSTEM_FAKTOR_DEFAULTS[system];
+  }
+}
 
 // ─── GENERIC RESULT ──────────────────────────────────────────────────────
 
@@ -76,6 +87,8 @@ export interface CalcResult {
   // Factor
   faktor_aktiv: number;
   faktor_auto: number;
+  /** Kontext-Label für den Faktor: 'Aufbau' | 'Peak' | 'Flush' | 'Wachstum' | 'Klon' */
+  intensitaet_label: string;
 
   // Water mix
   hahn_pct: number;
@@ -138,10 +151,12 @@ export type MixStep = MixStepGeneric;
 
 export function calculate(input: CalcInput): CalcResult {
   const feedline_id = input.feedline_id ?? 'athena-pro';
-  const feedline = getFeedLine(feedline_id);
-  if (!feedline) {
+  const baseFeedline = getFeedLine(feedline_id);
+  if (!baseFeedline) {
     throw new Error(`FeedLine not found: ${feedline_id}`);
   }
+  // User-Struktur-Overrides (Custom-Produkte / Phasen-Wochen-Add/Remove) anwenden
+  const feedline = getEffectiveFeedLine(baseFeedline);
 
   // Schema-Lookup (mit Stretch-Support + total_weeks Skalierung)
   const schemaRaw = getSchemaForWeek(feedline, input.phase, input.woche, input.total_weeks);
@@ -149,20 +164,30 @@ export function calculate(input: CalcInput): CalcResult {
     throw new Error(`Schema not found: ${feedline_id} ${input.phase}|W${input.woche}`);
   }
   // User-Overrides aus Editor-Screen (v1.4.21+) on-the-fly mergen
-  const schema = applyRowOverride(feedline_id, schemaRaw);
+  const schemaWithOverride = applyRowOverride(feedline_id, schemaRaw);
+  // Tag-genaue Flush-Rampe (v1.4.23): wenn ec_ziel_end/dosierungen_end gesetzt → linear Tag 1→7
+  const schema = rampSchemaForDay(schemaWithOverride, input.tag);
 
   // Stretch-Info ermitteln: Liegt die angeforderte Woche außerhalb des Schemas
   // oder wird durch total_weeks ein verschobenes Schema verwendet?
   let stretch_info: StretchInfo | null = null;
   const phaseConfig = feedline.phasen.find(p => p.name === input.phase);
+  // Hinweis NUR wenn die tatsächlich verwendete Schema-Woche von der angefragten
+  // abweicht (B4-Fix): total_weeks wird aus der Bloom-Dauer abgeleitet und auch in
+  // Veg / frühen Bloom-Wochen durchgereicht. Früher feuerte der Block schon, sobald
+  // total_weeks > schema_wochen galt (totalScalingAktiv) — dann erschien
+  // „Peak-Woche gehalten" obwohl used_woche == requested_woche (irreführend).
   const wocheAbweicht = input.woche !== schema.woche;
-  const totalScalingAktiv = phaseConfig && input.total_weeks !== undefined &&
-    input.total_weeks > phaseConfig.schema_wochen;
-  if (phaseConfig && (wocheAbweicht || totalScalingAktiv)) {
-    // Erkenne Skalierungs-Typ: Peak gehalten oder Fade verschoben
+  if (phaseConfig && wocheAbweicht) {
+    // Erkenne Skalierungs-Typ: Fade verschoben (gemappte Woche ist Fade) hat Vorrang,
+    // sonst Peak gehalten (bei echtem Stretch über schema_wochen hinaus).
+    const totalScalingAktiv = input.total_weeks !== undefined &&
+      input.total_weeks > phaseConfig.schema_wochen;
     let strategy: string = phaseConfig.stretch;
-    if (totalScalingAktiv) {
-      strategy = schema.kind === 'fade' ? 'fade_shifted' : 'peak_held';
+    if (schema.kind === 'fade') {
+      strategy = 'fade_shifted';
+    } else if (totalScalingAktiv) {
+      strategy = 'peak_held';
     }
     stretch_info = {
       requested_woche: input.woche,
@@ -203,8 +228,13 @@ export function calculate(input: CalcInput): CalcResult {
     faktor = faktorResult.aktiv_pct;
     faktor_auto = faktorResult.auto_pct;
   } else {
-    // Andere Lines: Manueller Faktor (Default 100%)
-    faktor = input.faktor_modus === 'Manuell' ? input.faktor_manuell : 100;
+    // Andere Lines: Manueller Faktor (Default 100%), geklemmt [20,100] wie Athena
+    // (factor.ts). B5-Fix: vorher ungeklemmt → programmatische/importierte Werte
+    // (z.B. aus Grow-Snapshot/Sync) konnten die Dosierung überziehen. Der UI-Slider
+    // ist bereits auf 20–100 begrenzt; dies deckt nur Nicht-UI-Pfade ab.
+    faktor = input.faktor_modus === 'Manuell'
+      ? Math.max(20, Math.min(100, input.faktor_manuell))
+      : 100;
     faktor_auto = 100;
   }
 
@@ -228,46 +258,56 @@ export function calculate(input: CalcInput): CalcResult {
 
   // ── EC-Soll ──
   const ec_ziel_raw = schema.ec_ziel;
-
-  // Ohne RO: LW-EC verbraucht EC-Budget → Dosierung muss runter
-  // ABER: Bei organischen Lines (BioBizz) ist EC nicht aussagekräftig → keine Reduktion
-  const lw_ec_anteil = profil.ec * (hahn_pct / 100);
-  let dosierfaktor = faktor;
-  let ec_budget_warnung = '';
   const ist_organisch = feedline.typ === 'organisch';
 
-  if (!hat_ro && profil.ec > 0.05 && !ist_organisch) {
-    // Nur bei mineralischen Lines: EC-Budget-Reduktion
-    const ec_fuer_naehrstoffe = Math.max(ec_ziel_raw - lw_ec_anteil, 0);
-    if (ec_ziel_raw > 0) {
-      const reduktion = ec_fuer_naehrstoffe / ec_ziel_raw;
-      dosierfaktor = round(faktor * reduktion, 1);
-      if (reduktion < 0.5) {
-        ec_budget_warnung = `LW-EC (${profil.ec}) verbraucht >50% des EC-Budgets!`;
-      }
-    }
-    if (lw_ec_anteil >= ec_ziel_raw) {
-      ec_budget_warnung = `LW-EC (${profil.ec}) bereits >= Ziel-EC (${ec_ziel_raw}) — keine Duengung noetig!`;
-      dosierfaktor = 0;
-    }
-  } else if (!hat_ro && ist_organisch) {
-    // Organisch: Volle Dosierung laut Schema, EC nur als grober Richtwert
-    ec_budget_warnung = '';
-  }
+  // Tatsächlicher Leitungswasser-EC-Anteil im Tank. Ohne RO ist hahn_pct = 100 (reines LW),
+  // mit RO wird auf den Ca-Bedarf verdünnt → kleinerer LW-Anteil, kleinere LW-EC.
+  const lw_ec_anteil = profil.ec * (hahn_pct / 100);
 
-  // System-Faktor (Topf/AutoPot/DWC/RDWC) — Hydro-Systeme brauchen niedrigere EC
+  // System-Faktor (Topf/AutoPot/DWC/RDWC) — Hydro-Systeme brauchen niedrigere EC.
   const system = input.system ?? 'topf';
-  const systemFaktor = SYSTEM_FAKTOR[system];
-  if (systemFaktor !== 1) {
-    dosierfaktor = round(dosierfaktor * systemFaktor, 1);
-  }
+  const systemFaktor = getSystemFaktor(system);
 
+  // Dünge-Faktor = Auto-/Manuell-Faktor × System-Faktor.
+  //
+  // WICHTIG (Audit B2+B3, 2026-11-06): Die Base-Nährstoffe (N-P-K) werden NICHT mehr
+  // gegen die Leitungswasser-EC gekürzt.
+  //  • B3: Deutsches Leitungswasser ist fast vollständig Härte (Ca/Mg/Bikarbonat; Mainz
+  //    ~95% der 0.64 mS/cm). Diese Härte wird bereits über die Ca-First-CalMag-Logik
+  //    verrechnet (ca_basis senkt die CalMag-Menge). Die Base-NPK zusätzlich gegen dieselbe
+  //    LW-EC zu kürzen wäre Doppelanrechnung → ~20% NPK-Unterdosierung auf hartem Wasser.
+  //    Athena-Logik: Härte gegen CalMag, nicht gegen die Base-Linie ("feed the recipe").
+  //  • B2: Dadurch ist der RO-Pfad symmetrisch — früher lief die Kürzung NUR ohne RO, sodass
+  //    RO (saubereres Wasser!) paradox MEHR Dünger + höhere EC ergab. Jetzt dosiert beides
+  //    gleich; RO senkt nur die LW-EC-Last.
+  // ec_soll ist damit die PROGNOSTIZIERTE reale Tank-EC (Nährstoff-EC + LW-EC), nicht mehr
+  // ein künstlich gehaltener Zielwert.
+  const dosierfaktor = systemFaktor !== 1 ? round(faktor * systemFaktor, 1) : faktor;
+
+  // Faktor für Flush-Produkte (z.B. Athena Fade): GEGENLÄUFIG zum sinkenden Dünge-Faktor.
+  // Nur System-Anpassung (Hydro-Verdünnung), kein Auto-Faktor — folgt eigener Schema-Rampe.
+  const fadeDosierfaktor = round(100 * systemFaktor, 1);
+
+  // EC-Soll = Nährstoff-EC (Schema × Faktor) + reale LW-EC. Bei organischen Lines (BioBizz)
+  // ist EC nur grober Richtwert → LW-EC nicht addieren.
   const ec_soll = round(
     ist_organisch
-      ? ec_ziel_raw * (faktor * systemFaktor / 100) * uf  // Organisch: EC ist nur Schätzwert, LW-EC nicht addieren
+      ? ec_ziel_raw * (dosierfaktor / 100) * uf
       : ec_ziel_raw * (dosierfaktor / 100) * uf + lw_ec_anteil * uf,
     2
   );
+
+  // Warnung bei hoher LW-EC-Last (nur mineralisch, kein RO): empfiehlt RO / niedrigeren
+  // Faktor, statt die Nährstoffe still zu kürzen.
+  let ec_budget_warnung = '';
+  if (!hat_ro && !ist_organisch && profil.ec > 0.05 && ec_ziel_raw > 0) {
+    const lw_anteil_am_ziel = lw_ec_anteil / ec_ziel_raw;
+    if (lw_anteil_am_ziel >= 0.5) {
+      ec_budget_warnung = `Leitungswasser-EC (${round(profil.ec, 2)} mS/cm) macht über die Hälfte der Ziel-EC aus — RO-Wasser beimischen oder Faktor senken.`;
+    } else if (ec_soll / uf >= ec_ziel_raw + 0.6) {
+      ec_budget_warnung = `Prognostizierte Tank-EC (${round(ec_soll / uf, 2)} mS/cm) liegt deutlich über der Schema-EC — auf hartem Wasser ggf. RO beimischen.`;
+    }
+  }
 
   // ── Produkt-Dosierungen (generisch) ──
   const dosierungen: DosierungResult[] = [];
@@ -283,7 +323,10 @@ export function calculate(input: CalcInput): CalcResult {
       if (!product.nur_phasen.includes(input.phase)) continue;
     }
 
-    dosierungen.push(calcProductDosierung(product, schemaMenge, input.reservoir_L, dosierfaktor));
+    // Flush-Produkte (skaliert_mit_faktor === false) folgen ihrer eigenen Schema-Rampe
+    // (steigen im Flush), statt mit dem sinkenden Dünge-Faktor zu schrumpfen.
+    const prodFaktor = product.skaliert_mit_faktor === false ? fadeDosierfaktor : dosierfaktor;
+    dosierungen.push(calcProductDosierung(product, schemaMenge, input.reservoir_L, prodFaktor));
   }
 
   // ── Cleanse (Athena-spezifisch: T1→T7 Rampe) ──
@@ -356,6 +399,9 @@ export function calculate(input: CalcInput): CalcResult {
 
   const ec_budget_ok = profil.ec <= ec_ziel_raw * (dosierfaktor / 100 + 0.3);
 
+  // ── Intensitäts-Label (Kontext für den Faktor beim Wochen-Durchgehen) ──
+  const intensitaet_label = calcIntensitaetLabel(feedline, input.phase, schema);
+
   // ── Mix Steps ──
   const mix_steps = buildMixSteps({
     feedline, dosierungen, calmag,
@@ -367,6 +413,7 @@ export function calculate(input: CalcInput): CalcResult {
     feedline, schema, profil,
     faktor_aktiv: dosierfaktor,
     faktor_auto,
+    intensitaet_label,
     hahn_pct, ro_L, lw_L, lw_ec,
     ec_ziel_raw, ec_soll,
     dosierungen,
@@ -480,4 +527,21 @@ function buildMixSteps(p: MixStepInput): MixStep[] {
 function round(n: number, decimals: number): number {
   const f = Math.pow(10, decimals);
   return Math.round(n * f) / f;
+}
+
+/**
+ * Kontext-Label für den Faktor — hilft beim Wochen-Durchgehen einzuordnen,
+ * ob man im Aufbau, am Peak oder im Flush ist.
+ */
+function calcIntensitaetLabel(feedline: FeedLine, phase: string, schema: FeedSchemaRow): string {
+  if (schema.kind === 'fade') return 'Flush';
+  const p = phase.toLowerCase();
+  if (p.includes('clone') || p.includes('klon') || p.includes('steck')) return 'Klon';
+  if (p.includes('veg') || p.includes('wachs') || p.includes('grow')) return 'Wachstum';
+  // Blüte: Peak vs. Aufbau über fmax relativ zum Phasen-Maximum
+  const phaseRows = feedline.schema.filter(r => r.phase === phase && r.kind !== 'fade');
+  const maxFmax = Math.max(0, ...phaseRows.map(r => r.fmax ?? 0));
+  const curFmax = schema.fmax ?? 0;
+  if (maxFmax > 0 && curFmax >= maxFmax - 3) return 'Peak';
+  return 'Aufbau';
 }

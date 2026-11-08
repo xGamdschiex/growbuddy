@@ -11,8 +11,10 @@ export const PHOTO_MAX_COMPACT = 800;
 
 // ─── EC / pH ────────────────────────────────────────────────────────────
 export const EC_STEP_MSCM = 0.1;
+export const EC_STEP_USCM = 50;
 export const EC_STEP_PPM = 10;
 export const EC_PLACEHOLDER_MSCM = '1.5';
+export const EC_PLACEHOLDER_USCM = '1500';
 export const EC_PLACEHOLDER_PPM500 = '750';
 export const EC_PLACEHOLDER_PPM700 = '1050';
 
@@ -39,5 +41,6 @@ export const STORAGE_KEYS = {
 	locale: 'growbuddy_locale',
 	sync: 'growbuddy_sync',
 	ecUnit: 'growbuddy_ec_unit',
+	displayPrefs: 'growbuddy_display_prefs',
 	waterLookup: 'growbuddy_water_cache',
 } as const;

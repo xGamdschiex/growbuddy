@@ -16,6 +16,16 @@ describe('harvest-predict — predictHarvest (Default-Lifecycle ohne Bloom-Start
 		expect(r.yieldGrams).toBe(50);
 	});
 
+	it('vegWeeks-Override (v1.4.30): Photo mit vegWeeks=7 → 7+9=16 Wo = 112d statt 98', () => {
+		const r = predictHarvest({ strainType: 'photo', plantCount: 1, currentGrowDays: 0, vegWeeks: 7, checkins: [] });
+		expect(r.totalDaysExpected).toBe(112);
+	});
+
+	it('vegWeeks-Override wirkt NICHT in Bloom (bloomStartDay dominiert)', () => {
+		const r = predictHarvest({ strainType: 'photo', plantCount: 1, currentGrowDays: 30, vegWeeks: 7, bloomStartDay: 25, checkins: [] });
+		expect(r.totalDaysExpected).toBe(88); // 25 + 9*7
+	});
+
 	it('Plant Count skaliert linear: 4 Pflanzen = 4× Yield', () => {
 		const r1 = predictHarvest({ strainType: 'photo', plantCount: 1, currentGrowDays: 0, checkins: [] });
 		const r4 = predictHarvest({ strainType: 'photo', plantCount: 4, currentGrowDays: 0, checkins: [] });
