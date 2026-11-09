@@ -127,6 +127,9 @@
 			<div class="text-base leading-none mb-1" aria-hidden="true">🌱</div>
 			<p class="text-2xl font-bold text-gb-green leading-none"><CountUp value={active.length} /></p>
 			<p class="text-xs text-gb-text-muted mt-1">{tr('home.active_grows')}</p>
+			{#if active.length > 0}
+				<p class="text-[10px] text-gb-text-muted mt-0.5">{compliance.current} {compliance.current === 1 ? 'Pflanze' : 'Pflanzen'}</p>
+			{/if}
 		</div>
 		<div class="bg-gb-accent/10 border border-gb-accent/15 rounded-xl p-3 text-center">
 			<div class="text-base leading-none mb-1" aria-hidden="true">✂️</div>

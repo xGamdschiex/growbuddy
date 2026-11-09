@@ -158,9 +158,12 @@ export function phaseDaysSummary(grow: Grow, checkins: CheckIn[]): PhaseSummary[
 
 	for (let i = 0; i < bounds.length; i++) {
 		const start = bounds[i].start_ms;
+		const isCurrent = i === bounds.length - 1;
 		// End: nächster Phase-Start, oder heute für letzte aktive Phase
-		const end = i + 1 < bounds.length ? bounds[i + 1].start_ms : today;
-		const days = Math.max(0, daysBetween(start, end));
+		const end = isCurrent ? today : bounds[i + 1].start_ms;
+		// Aktuelle Phase min. 1 Tag — konsistent mit currentPhasePosition.daysIn (≥1):
+		// ein Grow/eine Phase, die heute startet, ist „Tag 1", nicht „0 Tage".
+		const days = Math.max(isCurrent ? 1 : 0, daysBetween(start, end));
 		map.set(bounds[i].phase, (map.get(bounds[i].phase) ?? 0) + days);
 	}
 

@@ -130,13 +130,13 @@ describe('phaseBoundaries', () => {
 });
 
 describe('phaseDaysSummary', () => {
-	it('keine Check-ins, Grow heute → Veg 0 (User hat noch keinen CI)', () => {
+	it('keine Check-ins, Grow heute → Veg 1 (aktuelle Phase min. 1 Tag, konsistent mit „Tag 1")', () => {
 		const grow = makeGrow(todayMinusDays(0));
 		const result = phaseDaysSummary(grow, []);
 		expect(result).toHaveLength(1);
 		expect(result[0].phase).toBe('Veg');
-		// (today - today) / 1d = 0
-		expect(result[0].days).toBe(0);
+		// Aktuelle Phase wird auf ≥1 geclamped (passt zu currentPhasePosition.daysIn=1 → „Tag 1")
+		expect(result[0].days).toBe(1);
 	});
 
 	it('User-Bug v1.3.37: Bloom W2T1 → Subline "Bloom 8" (NICHT 9)', () => {
