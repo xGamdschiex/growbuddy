@@ -15,6 +15,7 @@
 	import StrainList from '$lib/components/StrainList.svelte';
 	import SpacePicker from '$lib/components/SpacePicker.svelte';
 	import { joinedStrainName, totalPlantCount, validateStrains } from '$lib/utils/grow-strains';
+	import { WASSER_PROFILE } from '$lib/calc/schema';
 
 	let tr = $state<(key: string, params?: Record<string, string | number>) => string>((k) => k);
 	const feedlines = getAllFeedLines();
@@ -43,6 +44,7 @@
 	let medium = $state<Medium>('coco');
 	let space = $state('60x60');
 	let feedlineId = $state('athena-pro');
+	let wasserProfil = $state('');
 	let lightInfo = $state('');
 	let notes = $state('');
 	let startDate = $state(new Date().toISOString().slice(0, 10));
@@ -111,6 +113,7 @@
 			acclimation_days: propagation === 'steckling' ? acclimationDays : undefined,
 			veg_weeks: vegWeeks,
 			potted_at: system !== 'topf' && pottedDate ? new Date(pottedDate).toISOString() : undefined,
+			wasserprofil: wasserProfil || undefined,
 		});
 		xpStore.awardGrowStart(isFirst);
 		hapticSuccess();
@@ -278,6 +281,18 @@
 				<option value={fl.id}>{fl.name}</option>
 			{/each}
 		</select>
+	</div>
+
+	<!-- Wasserprofil / Standort (pro Grow — z.B. Mainz vs. Freisen) -->
+	<div>
+		<label for="grow-waterprofile" class="block text-xs text-gb-text-muted mb-1">Wasserprofil / Standort</label>
+		<select id="grow-waterprofile" bind:value={wasserProfil} class="w-full bg-gb-surface border border-gb-border rounded-lg px-3 py-2.5 text-sm">
+			<option value="">— Rechner-Standard (global)</option>
+			{#each WASSER_PROFILE as p}
+				<option value={p.name}>{p.name}</option>
+			{/each}
+		</select>
+		<p class="text-[11px] text-gb-text-muted mt-1">Wird im Rechner automatisch übernommen, wenn dieser Grow aktiv ist.</p>
 	</div>
 
 	<!-- Licht -->

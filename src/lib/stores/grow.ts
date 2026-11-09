@@ -66,6 +66,8 @@ export interface Grow {
 	veg_weeks?: number;
 	/** Eintopf-Datum (AutoPot/Reservoir-Systeme) — Air Domes +5 T, Tankbetrieb +8 T. ISO-Datum. */
 	potted_at?: string;
+	/** Wasserprofil-Name (Standort, z.B. „Mainz Petersaue"/„Freisen"). Leer = globales Rechner-Profil. */
+	wasserprofil?: string;
 	/** Public im Community-Feed sichtbar (Phase 2) */
 	is_public?: boolean;
 	/** Last-Write-Wins Merge-Key für Sync */

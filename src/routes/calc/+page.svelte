@@ -97,6 +97,10 @@
 		if (!autoFillFromGrow) { prePhase = null; return; }
 		const grow = activeGrows[0];
 		if (!grow?.started_at) { prePhase = null; return; }
+		// Wasserprofil vom aktiven Grow übernehmen (Standort Mainz/Freisen etc.), solange Auto-Fill an ist
+		if (grow.wasserprofil && calcState.wasserprofil !== grow.wasserprofil) {
+			updateState({ wasserprofil: grow.wasserprofil });
+		}
 		const checkins = (growState?.checkins ?? []) as any[];
 		const pos = currentPhasePosition(grow, checkins);
 		const line = getFeedLine(grow.feedline_id ?? calcState.feedline_id);
@@ -548,7 +552,7 @@
 				<div class="space-y-3">
 					<div>
 						<label for="calc-waterprofile" class="block text-xs text-gb-text-muted mb-1">{tr('calc.water_profile')}</label>
-						<select id="calc-waterprofile" value={calcState.wasserprofil} onchange={(e) => updateState({ wasserprofil: e.currentTarget.value })} class="w-full bg-gb-bg border border-gb-border rounded-lg px-3 py-3 text-sm">
+						<select id="calc-waterprofile" value={calcState.wasserprofil} onchange={(e) => { autoFillFromGrow = false; updateState({ wasserprofil: e.currentTarget.value }); }} class="w-full bg-gb-bg border border-gb-border rounded-lg px-3 py-3 text-sm">
 							{#each WASSER_PROFILE as p}
 								<option value={p.name}>{p.name}</option>
 							{/each}

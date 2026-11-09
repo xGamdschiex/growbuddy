@@ -14,6 +14,7 @@
 	import { t } from '$lib/i18n';
 	import { onMount } from 'svelte';
 	import { getAllFeedLines, getFeedLine } from '$lib/calc/feedlines/registry';
+	import { WASSER_PROFILE } from '$lib/calc/schema';
 	import type { StrainType, GrowSystem, Grow, GrowStrainEntry } from '$lib/stores/grow';
 	import type { Medium } from '$lib/data/science';
 	import { hapticSuccess, hapticMedium } from '$lib/utils/haptic';
@@ -43,6 +44,7 @@
 	let medium = $state<Medium>('coco');
 	let space = $state('60x60');
 	let feedlineId = $state('athena-pro');
+	let wasserProfil = $state('');
 	let lightInfo = $state('');
 	let notes = $state('');
 	let startDate = $state(new Date().toISOString().slice(0, 10));
@@ -92,6 +94,7 @@
 			medium = (grow.medium as Medium) ?? 'coco';
 			space = grow.space ?? '60x60';
 			feedlineId = grow.feedline_id ?? 'athena-pro';
+			wasserProfil = grow.wasserprofil ?? '';
 			lightInfo = grow.light_info ?? '';
 			notes = grow.notes ?? '';
 			startDate = grow.started_at ? new Date(grow.started_at).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10);
@@ -143,6 +146,7 @@
 			medium,
 			space,
 			feedline_id: feedlineId,
+			wasserprofil: wasserProfil || undefined,
 			light_info: lightInfo.trim(),
 			plant_count: totalPlants,
 			strains: cleanedEntries,
@@ -342,6 +346,18 @@
 					<option value={fl.id}>{fl.name}</option>
 				{/each}
 			</select>
+		</div>
+
+		<!-- Wasserprofil / Standort (pro Grow — z.B. Mainz vs. Freisen) -->
+		<div>
+			<label for="edit-waterprofile" class="block text-xs text-gb-text-muted mb-1">Wasserprofil / Standort</label>
+			<select id="edit-waterprofile" bind:value={wasserProfil} class="w-full bg-gb-surface border border-gb-border rounded-lg px-3 py-2.5 text-sm">
+				<option value="">— Rechner-Standard (global)</option>
+				{#each WASSER_PROFILE as p}
+					<option value={p.name}>{p.name}</option>
+				{/each}
+			</select>
+			<p class="text-[11px] text-gb-text-muted mt-1">Wird im Rechner automatisch übernommen, wenn dieser Grow aktiv ist.</p>
 		</div>
 
 		<!-- Licht -->
