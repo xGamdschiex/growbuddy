@@ -10,11 +10,12 @@
  */
 
 export const PHASE_TARGETS = {
-	vpd: { Veg: { min: 0.8, max: 1.2 }, Bloom: { min: 1.2, max: 1.5 }, Flush: { min: 1.0, max: 1.4 } },
-	temp: { Veg: { min: 22, max: 28 }, Bloom: { min: 20, max: 26 }, Flush: { min: 18, max: 24 } },
-	rh: { Veg: { min: 55, max: 70 }, Bloom: { min: 40, max: 55 }, Flush: { min: 35, max: 50 } },
-	ec: { Veg: { min: 1.0, max: 1.6 }, Bloom: { min: 1.6, max: 2.2 }, Flush: { min: 0.0, max: 0.4 } },
-	ph: { Veg: { min: 5.8, max: 6.3 }, Bloom: { min: 5.8, max: 6.3 }, Flush: { min: 5.8, max: 6.3 } },
+	// Clone + Seedling = junge Pflanzen → wie Veg bewertet (konsistent mit dem VPD-Meter im Check-in).
+	vpd: { Seedling: { min: 0.8, max: 1.2 }, Clone: { min: 0.8, max: 1.2 }, Veg: { min: 0.8, max: 1.2 }, Bloom: { min: 1.2, max: 1.5 }, Flush: { min: 1.0, max: 1.4 } },
+	temp: { Seedling: { min: 22, max: 28 }, Clone: { min: 22, max: 28 }, Veg: { min: 22, max: 28 }, Bloom: { min: 20, max: 26 }, Flush: { min: 18, max: 24 } },
+	rh: { Seedling: { min: 55, max: 70 }, Clone: { min: 55, max: 70 }, Veg: { min: 55, max: 70 }, Bloom: { min: 40, max: 55 }, Flush: { min: 35, max: 50 } },
+	ec: { Seedling: { min: 1.0, max: 1.6 }, Clone: { min: 1.0, max: 1.6 }, Veg: { min: 1.0, max: 1.6 }, Bloom: { min: 1.6, max: 2.2 }, Flush: { min: 0.0, max: 0.4 } },
+	ph: { Seedling: { min: 5.8, max: 6.3 }, Clone: { min: 5.8, max: 6.3 }, Veg: { min: 5.8, max: 6.3 }, Bloom: { min: 5.8, max: 6.3 }, Flush: { min: 5.8, max: 6.3 } },
 } as const;
 
 export type MetricKey = keyof typeof PHASE_TARGETS;

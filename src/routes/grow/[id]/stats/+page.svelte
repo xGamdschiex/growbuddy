@@ -17,6 +17,7 @@
 		checkinConsistency,
 		type MetricStats,
 	} from '$lib/utils/grow-stats';
+	import { PHASE_TARGETS } from '$lib/utils/phase-targets';
 	import MiniChart from '$lib/components/MiniChart.svelte';
 	import CountUp from '$lib/components/CountUp.svelte';
 	import MultiSeriesChart, { type ChartSeries } from '$lib/components/MultiSeriesChart.svelte';
@@ -55,12 +56,8 @@
 			.sort((a: CheckIn, b: CheckIn) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()),
 	);
 
-	// Phase-Targets fuer VPD-Stress-Berechnung (gleich wie auf grow/[id])
-	const VPD_TARGETS = {
-		Veg: { min: 0.8, max: 1.2 },
-		Bloom: { min: 1.2, max: 1.5 },
-		Flush: { min: 1.0, max: 1.4 },
-	} as const;
+	// Phase-Targets fuer VPD-Stress-Berechnung — zentral aus phase-targets (inkl. Clone/Seedling)
+	const VPD_TARGETS = PHASE_TARGETS.vpd;
 
 	let tempStats: MetricStats = $derived(metricStats(chronCheckins.map((c: CheckIn) => c.temp)));
 	let rhStats: MetricStats = $derived(metricStats(chronCheckins.map((c: CheckIn) => c.rh)));

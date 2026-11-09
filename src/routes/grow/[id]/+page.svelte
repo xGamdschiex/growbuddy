@@ -167,11 +167,7 @@
 	let ecStats: MetricStats = $derived(metricStats(chronCheckins.map((c: CheckIn) => c.ec_measured)));
 	let phStats: MetricStats = $derived(metricStats(chronCheckins.map((c: CheckIn) => c.ph_measured)));
 	// Stress-Counter (VPD = wichtigste Health-Metrik) — Targets aus zentralem util
-	let vpdStress = $derived(stressDays(chronCheckins, 'vpd', {
-		Veg: PHASE_TARGETS_VPD.Veg,
-		Bloom: PHASE_TARGETS_VPD.Bloom,
-		Flush: PHASE_TARGETS_VPD.Flush,
-	}));
+	let vpdStress = $derived(stressDays(chronCheckins, 'vpd', PHASE_TARGETS_VPD));
 	// Konsistenz: wie zuverlässig wurde geloggt
 	let consistency = $derived(grow ? checkinConsistency(chronCheckins, grow.started_at) : null);
 	// Heute schon geloggt? → Button-State im Grow-Detail
