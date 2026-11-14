@@ -15,7 +15,7 @@
 
 - SvelteKit 2 + Svelte 5 (Runes: `$state`, `$derived`, `$effect`)
 - Tailwind CSS 4 mit `@theme` Design-Tokens (gb-green, gb-surface, gb-bg etc.)
-- TypeScript, adapter-static, Vercel Deploy
+- TypeScript, adapter-static, Auslieferung nur als Android-APK (Vercel/Web-Version abgeschaltet 2026-11-14)
 - PWA mit manifest.json + Service Worker (stale-while-revalidate)
 - Supabase: Auth (Magic Link + Google OAuth) + DB (grows, checkins mit RLS)
 - Gemini 2.0 Flash: AI Plant Doctor (Vision API, Pro-Feature)
@@ -70,11 +70,7 @@ cd "C:/Users/lauri/OneDrive/Desktop/growbuddy" && npm run dev
 
 ## Deploy
 
-```bash
-cd "C:/Users/lauri/OneDrive/Desktop/growbuddy" && vercel --prod
-```
-
-Git: `git push origin master` → Vercel baut automatisch
+Nur Android-APK (`app.growbuddy.de.next`): Vite-Build → `npx cap sync android` → `gradlew assembleRelease` (Keystore-Flags wie `scripts/release.sh`) → `adb install -r`. Kein Web-Deploy mehr (Vercel gelöscht).
 
 ## Parallelisierung
 

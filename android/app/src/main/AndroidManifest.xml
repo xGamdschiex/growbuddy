@@ -22,27 +22,6 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- App Links für Google OAuth Callback -->
-            <intent-filter android:autoVerify="true">
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="https"
-                      android:host="growbuddy-app.vercel.app"
-                      android:pathPrefix="/auth/callback" />
-            </intent-filter>
-
-            <!-- App Links für Grow-Detail, Calc, Tools (Share + Push-Payloads) -->
-            <intent-filter android:autoVerify="true">
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="https" android:host="growbuddy-app.vercel.app" android:pathPrefix="/grow/" />
-                <data android:scheme="https" android:host="growbuddy-app.vercel.app" android:pathPrefix="/calc" />
-                <data android:scheme="https" android:host="growbuddy-app.vercel.app" android:pathPrefix="/tools" />
-                <data android:scheme="https" android:host="growbuddy-app.vercel.app" android:pathPrefix="/guide" />
-            </intent-filter>
-
             <!-- Custom URI-Scheme: OAuth-Callback & generischer Deep-Link Fallback -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

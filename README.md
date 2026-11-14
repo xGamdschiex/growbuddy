@@ -94,13 +94,6 @@ SQL-Schema einmalig im Supabase Dashboard unter SQL Editor ausführen:
 
 Erstellt: `grows`, `checkins` Tabellen + RLS-Policies + `checkin-photos` Storage-Bucket.
 
-## Web Deployment (Vercel)
-
-```bash
-vercel --prod
-```
-Build-Config ist in `vercel.json` definiert (static adapter, SPA-Fallback, Cache-Header für `_app/immutable`).
-
 ## Struktur
 
 ```

@@ -99,14 +99,8 @@
 			Die App selbst bindet <strong>keine Drittanbieter-Dienste</strong> ein und sendet keine Daten
 			an Dritte. Es werden keine externen Schriftarten, Analyse- oder KI-Dienste geladen.
 		</p>
-		<h3 class="text-sm font-semibold mt-3">5.1 Web-Version (Hosting)</h3>
 		<p class="text-xs text-gb-text-muted leading-relaxed">
-			Falls du die Web-Version im Browser aufrufst, werden die statischen App-Dateien von einem
-			Hosting-Anbieter (Vercel) ausgeliefert. Dabei fallen beim Anbieter technisch bedingt
-			Standard-Server-Logs an (z.B. IP-Adresse des Abrufs). Es werden <strong>keine</strong> deiner
-			Grow-Daten oder Fotos übertragen — diese bleiben im Browser-Speicher deines Geräts. Die
-			als Android-App installierte Version lädt gar nichts nach.
-			<a href="https://vercel.com/legal/privacy-policy" target="_blank" rel="noopener" class="text-gb-info hover:underline">vercel.com/legal/privacy-policy</a>
+			Einzige Ausnahme ist die optionale Geräte-Funktion (Abschnitt 3.2, Supabase EU).
 		</p>
 	</section>
 
