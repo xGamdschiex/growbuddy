@@ -17,6 +17,10 @@ Nebenwirkungen, die der Mitschnitt gezeigt hat:
 - Lüfter an/aus (Befehl 1): schaltet die Automatik ab → gesperrt.
 - Lampe dimmen (Befehl 2): schaltet die Zeitschaltung ab (Modus "cmd") → gesperrt, bis die Bridge
   die Zeitschaltung direkt danach wieder setzen kann.
+- Lüfter-Automatik (Befehl 55): `55|0|<Produkt>|<ID>|1|<Tmin°F>,<Tmax°F>|<rF min>,<rF max>|0`.
+  Getestet 2026-11-14: rF-Max 60→70 stoppt den laufenden Lüfter sofort, zurück auf 60 → läuft ab 61 %
+  wieder (Hysterese ±1). Modus bleibt "auto". Das Gerät meldet die Grenzen NICHT zurück → die Bridge
+  merkt sich den zuletzt gesetzten Stand. Werkseinstellung der Original-App: −18…38 °C, 40…60 % rF.
 """
 
 from __future__ import annotations
@@ -36,7 +40,12 @@ LEVEL_MAX = 100
 MODELS: dict[str, str] = {"MARS": "lamp", "MZF002": "fan"}
 
 # Modell → Aktionen, die am echten Gerät ohne schädliche Nebenwirkung bestätigt sind.
-VERIFIED: dict[str, frozenset[str]] = {"MZF002": frozenset({"level"})}
+VERIFIED: dict[str, frozenset[str]] = {"MZF002": frozenset({"level", "auto"})}
+
+# Lüfter-Automatik: erlaubte Bereiche (wie in der Original-App) und deren Ausgangswerte
+AUTO_DEFAULT = {"t_min": -18, "t_max": 38, "rh_min": 40, "rh_max": 60}
+AUTO_T_RANGE = (-18, 38)
+AUTO_RH_RANGE = (20, 95)
 
 _NAME_RE = re.compile(r"^MZ_([A-Za-z0-9]+)_(\d+)_([0-9A-Fa-f]{12})$")
 _ID_RE = re.compile(r"^[0-9A-F]{12}$")
@@ -84,7 +93,34 @@ def parse_name(name: str | None) -> Ident | None:
 def caps(model: str) -> dict[str, bool]:
     """Was die App für dieses Modell anbieten darf."""
     ok = VERIFIED.get(model.upper(), frozenset())
-    return {"power": "power" in ok, "level": "level" in ok}
+    return {"power": "power" in ok, "level": "level" in ok, "auto": "auto" in ok}
+
+
+def check_auto(cfg: object) -> dict[str, int] | None:
+    """Grenzen prüfen: ganze Zahlen, im erlaubten Bereich, Minimum mindestens 2 unter Maximum."""
+    if not isinstance(cfg, dict):
+        return None
+    try:
+        out = {k: int(cfg[k]) for k in ("t_min", "t_max", "rh_min", "rh_max")}
+    except (KeyError, TypeError, ValueError):
+        return None
+    lo, hi = AUTO_T_RANGE
+    if not (lo <= out["t_min"] <= out["t_max"] - 2 and out["t_max"] <= hi):
+        return None
+    lo, hi = AUTO_RH_RANGE
+    if not (lo <= out["rh_min"] <= out["rh_max"] - 2 and out["rh_max"] <= hi):
+        return None
+    return out
+
+
+def c_to_f(c: int) -> int:
+    return round(c * 9 / 5 + 32)
+
+
+def cmd_automation(product: str, dev_id: str, cfg: dict[str, int]) -> bytes:
+    """Lüfter-Automatik setzen (Strategie an, Standby-Flag wie die Original-App 0)."""
+    return (f"55|0|{product}|{dev_id}|1|{c_to_f(cfg['t_min'])},{c_to_f(cfg['t_max'])}"
+            f"|{cfg['rh_min']},{cfg['rh_max']}|0").encode("ascii")
 
 
 def clamp_level(kind: str, pct: int) -> int:

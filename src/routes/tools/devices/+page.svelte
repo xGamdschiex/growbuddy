@@ -7,8 +7,8 @@
 	 */
 	import { onMount } from 'svelte';
 	import { t } from '$lib/i18n';
-	import { devicesStore, INITIAL_DEVICES_STATE, pendingKey } from '$lib/stores/devices';
-	import type { DeviceHistory, DeviceInfo, DevicesState } from '$lib/stores/devices';
+	import { AUTO_LIMITS, devicesStore, INITIAL_DEVICES_STATE, pendingKey } from '$lib/stores/devices';
+	import type { AutoCfg, DeviceHistory, DeviceInfo, DevicesState } from '$lib/stores/devices';
 	import { growStore, activeGrows } from '$lib/stores/grow';
 	import type { Grow, GrowState } from '$lib/stores/grow';
 	import { toastStore } from '$lib/stores/toast';
@@ -86,6 +86,8 @@
 		'no confirmation': 'devices.reason_noconfirm',
 		'rate limit': 'devices.reason_rate',
 		unsupported: 'devices.reason_unsupported',
+		invalid: 'devices.reason_invalid',
+		'invalid limits': 'devices.reason_invalid',
 	};
 
 	async function commitLevel(d: DeviceInfo, value: number) {
@@ -96,6 +98,32 @@
 		const res = await devicesStore.send(d.key, 'level', value);
 		if (res.ok) {
 			hapticSuccess();
+		} else if (res.reason !== 'superseded') {
+			hapticError();
+			const key = res.reason ? REASONS[res.reason] : undefined;
+			toastStore.warning(tr('devices.cmd_failed', { reason: key ? tr(key) : (res.reason ?? '?') }));
+		}
+	}
+
+	// ─── Lüfter-Automatik ────────────────────────────────────────────────
+	let autoDraft = $state<AutoCfg | null>(null);
+
+	function sameAuto(a: AutoCfg, b: AutoCfg): boolean {
+		return a.t_min === b.t_min && a.t_max === b.t_max && a.rh_min === b.rh_min && a.rh_max === b.rh_max;
+	}
+
+	function canAuto(d: DeviceInfo): boolean {
+		return d.online && d.linked && d.caps.auto && !dev.error && dev.bridge?.online === true && dev.bridge.pausedS === 0;
+	}
+
+	async function saveAuto(d: DeviceInfo) {
+		if (!autoDraft) return;
+		hapticLight();
+		const res = await devicesStore.sendAuto(d.key, autoDraft);
+		if (res.ok) {
+			autoDraft = null;
+			hapticSuccess();
+			toastStore.success(tr('devices.auto_ok'));
 		} else if (res.reason !== 'superseded') {
 			hapticError();
 			const key = res.reason ? REASONS[res.reason] : undefined;
@@ -263,6 +291,40 @@
 
 			{#if d.kind === 'fan' && d.rpm !== null}
 				<p class="text-xs text-gb-text-muted">{tr('devices.rpm', { rpm: d.rpm })}</p>
+			{/if}
+
+			{#if d.kind === 'fan' && d.caps.auto && d.autoCfg}
+				{@const cfg = autoDraft ?? d.autoCfg}
+				{@const autoPending = !!dev.pending[pendingKey(d.key, 'auto')]}
+				<div class="border-t border-gb-border pt-3 space-y-2">
+					<p class="font-medium text-sm">{tr('devices.auto_title')}</p>
+					<p class="text-xs text-gb-text-muted">{tr('devices.auto_hint')}</p>
+					{#each [{ k: 'rh_max', label: 'devices.auto_rh_max', unit: '%', lo: Math.max(AUTO_LIMITS.rh[0] + 2, cfg.rh_min + 2), hi: AUTO_LIMITS.rh[1] }, { k: 't_max', label: 'devices.auto_t_max', unit: '°C', lo: Math.max(AUTO_LIMITS.t[0] + 2, cfg.t_min + 2), hi: AUTO_LIMITS.t[1] }] as row}
+						{@const v = cfg[row.k as 'rh_max' | 't_max']}
+						<div class="flex items-center justify-between gap-2">
+							<span class="text-sm">{tr(row.label)}</span>
+							<div class="flex items-center gap-2">
+								<button type="button" aria-label="−" disabled={!canAuto(d) || v <= row.lo}
+									onclick={() => (autoDraft = { ...cfg, [row.k]: v - 1 })}
+									class="w-11 h-11 rounded-lg bg-gb-surface-2 text-lg font-semibold disabled:opacity-40">−</button>
+								<span class="w-16 text-center font-semibold tabular-nums">{v} {row.unit}</span>
+								<button type="button" aria-label="+" disabled={!canAuto(d) || v >= row.hi}
+									onclick={() => (autoDraft = { ...cfg, [row.k]: v + 1 })}
+									class="w-11 h-11 rounded-lg bg-gb-surface-2 text-lg font-semibold disabled:opacity-40">+</button>
+							</div>
+						</div>
+					{/each}
+					{#if autoDraft && !sameAuto(autoDraft, d.autoCfg)}
+						<div class="flex gap-2 pt-1">
+							<button type="button" onclick={() => (autoDraft = null)} disabled={autoPending}
+								class="flex-1 bg-gb-bg border border-gb-border rounded-xl text-sm" style="min-height:44px">{tr('general.cancel')}</button>
+							<button type="button" onclick={() => saveAuto(d)} disabled={autoPending || !canAuto(d)}
+								class="flex-1 bg-gb-green text-gb-bg font-semibold rounded-xl text-sm disabled:opacity-50" style="min-height:44px">
+								{autoPending ? tr('devices.pending') : tr('devices.auto_save')}
+							</button>
+						</div>
+					{/if}
+				</div>
 			{/if}
 
 			{#if d.mode === 'cmd'}

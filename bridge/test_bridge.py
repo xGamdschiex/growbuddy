@@ -51,6 +51,19 @@ class CodecTest(unittest.TestCase):
         self.assertEqual(mh.cmd_power("32527", FAN_ID, False), f"1|0|32527|{FAN_ID}|0".encode())
         self.assertEqual(mh.cmd_set_time("32527", 1794583446.9), b"6|1|32527|ALL|1794583446")
 
+    def test_automation_command_as_captured_from_the_app(self):
+        self.assertEqual(mh.cmd_automation("32527", FAN_ID, mh.AUTO_DEFAULT), f"55|0|32527|{FAN_ID}|1|0,100|40,60|0".encode())
+        self.assertEqual(mh.cmd_automation("32527", FAN_ID, {"t_min": 10, "t_max": 28, "rh_min": 45, "rh_max": 55}),
+                         f"55|0|32527|{FAN_ID}|1|50,82|45,55|0".encode())
+
+    def test_automation_limits_are_checked(self):
+        ok = {"t_min": -18, "t_max": 30, "rh_min": 40, "rh_max": 58}
+        self.assertEqual(mh.check_auto(ok), ok)
+        self.assertEqual(mh.check_auto({**ok, "rh_max": "58"}), ok)
+        for bad in (None, "x", {}, {**ok, "rh_max": 41}, {**ok, "rh_max": 99}, {**ok, "t_max": 45},
+                    {**ok, "t_min": -30}, {**ok, "rh_min": "viel"}):
+            self.assertIsNone(mh.check_auto(bad), bad)
+
     def test_level_is_clamped(self):
         self.assertEqual(mh.clamp_level("lamp", 3), 10)
         self.assertEqual(mh.clamp_level("fan", 3), 25)
@@ -58,9 +71,9 @@ class CodecTest(unittest.TestCase):
         self.assertTrue(mh.cmd_level("fan", "32527", FAN_ID, 0).endswith(b"|25"))
 
     def test_only_side_effect_free_actions_are_enabled(self):
-        self.assertEqual(mh.caps("MZF002"), {"power": False, "level": True})  # Stufe: Automatik bleibt an
-        self.assertEqual(mh.caps("MARS"), {"power": False, "level": False})  # Dimmen würde die Zeitschaltung abschalten
-        self.assertEqual(mh.caps("UNBEKANNT"), {"power": False, "level": False})
+        self.assertEqual(mh.caps("MZF002"), {"power": False, "level": True, "auto": True})  # Stufe/Grenzen: Automatik bleibt an
+        self.assertEqual(mh.caps("MARS"), {"power": False, "level": False, "auto": False})  # Dimmen würde die Zeitschaltung abschalten
+        self.assertEqual(mh.caps("UNBEKANNT"), {"power": False, "level": False, "auto": False})
 
     def test_parse_fan_status(self):
         st = mh.parse_status(status(FAN_ID, on=0, level=35, temp="22", rh="58.9", rpm=0).decode())
@@ -223,6 +236,18 @@ class LinkTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.fan.conn.written, [f"2|0|32527|{FAN_ID}|25".encode()])
         self.assertEqual(self.fan.status.level, 25)
 
+    async def test_fan_automation_limits_are_sent_and_remembered(self):
+        saved = []
+        self.fan.on_auto = lambda: saved.append(dict(self.fan.auto_cfg))
+        self.assertEqual(self.fan.snapshot()["state"]["auto_cfg"], mh.AUTO_DEFAULT)
+        cfg = {"t_min": -18, "t_max": 30, "rh_min": 40, "rh_max": 58}
+        self.assertEqual(await self.fan.command("auto", 0, cfg), (True, None))
+        self.assertEqual(self.fan.conn.written, [f"55|0|32527|{FAN_ID}|1|0,86|40,58|0".encode()])
+        self.assertEqual((self.fan.snapshot()["state"]["auto_cfg"], saved), (cfg, [cfg]))
+        self.assertEqual(await self.fan.command("auto", 0, {**cfg, "rh_max": 41}), (False, "invalid"))
+        self.assertEqual(await self.lamp.command("auto", 0, cfg), (False, "unsupported"))
+        self.assertEqual(len(self.fan.conn.written), 1)
+
     async def test_actions_with_side_effects_never_write(self):
         self.assertEqual(await self.fan.command("power", 0), (False, "unsupported"))  # würde die Automatik abschalten
         self.assertEqual(await self.lamp.command("level", 50), (False, "unsupported"))  # würde die Zeitschaltung abschalten
@@ -246,7 +271,7 @@ class LinkTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("passwort", blob)
         state = self.fan.snapshot(3)["state"]
         self.assertEqual((state["mode"], state["auto"], state["rpm"], state["fw"], state["clock_skew_s"]), ("auto", True, 1620, "1.8", 3))
-        self.assertEqual(self.lamp.snapshot()["state"]["caps"], {"power": False, "level": False})
+        self.assertEqual(self.lamp.snapshot()["state"]["caps"], {"power": False, "level": False, "auto": False})
 
     async def test_debug_log_is_redacted(self):
         with self.assertLogs("bridge", level="DEBUG") as logs:

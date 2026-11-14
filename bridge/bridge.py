@@ -279,6 +279,9 @@ class DeviceLink:
         self._changed = asyncio.Event()
         self._write_lock = asyncio.Lock()
         self._last_write = -1e9
+        # Lüfter-Automatik: das Gerät meldet die Grenzen nicht zurück → letzter gesetzter Stand (Bridge speichert ihn)
+        self.auto_cfg: dict[str, int] | None = dict(mh.AUTO_DEFAULT) if mh.caps(ident.model).get("auto") else None
+        self.on_auto: Callable[[], None] | None = None
 
     @property
     def connected(self) -> bool:
@@ -361,6 +364,7 @@ class DeviceLink:
             state["temp_c"] = st.temp_c if st else None
             state["rh"] = st.rh if st else None
             state["rpm"] = st.rpm if st else None
+            state["auto_cfg"] = self.auto_cfg
         return {"device_key": self.ident.dev_id, "kind": kind, "name": self.ident.model, "state": state}
 
     async def _write(self, data: bytes) -> str | None:
@@ -385,14 +389,28 @@ class DeviceLink:
         self.time_set_at = self._mono()
         log.info("%s: Geräteuhr %s", self.ident.model, f"nicht gestellt ({err})" if err else "gestellt")
 
-    async def command(self, action: str, value: int) -> tuple[bool, str | None]:
+    async def command(self, action: str, value: int, params: Any = None) -> tuple[bool, str | None]:
         """Befehl senden und auf die bestätigende Statusmeldung warten."""
         if not self.connected:
             return False, "offline"
         if not mh.caps(self.ident.model).get(action):
             return False, "unsupported"
         kind, dev_id = self.ident.kind, self.ident.dev_id
-        if action == "level":
+        auto_cfg: dict[str, int] | None = None
+        if action == "auto":
+            auto_cfg = mh.check_auto(params)
+            if auto_cfg is None:
+                return False, "invalid"
+            data = mh.cmd_automation(self.product, dev_id, auto_cfg)
+            seen = {"n": 0}
+
+            # Grenzen kommen nicht zurück: bestätigt, wenn danach eine frische Meldung "Automatik an" zeigt
+            def confirmed() -> bool:
+                seen["n"] += 1
+                st = self.status
+                return seen["n"] > 1 and st is not None and st.mode == "auto" and st.automation is True
+
+        elif action == "level":
             want = mh.clamp_level(kind, value)
             data = mh.cmd_level(kind, self.product, dev_id, want)
 
@@ -423,6 +441,10 @@ class DeviceLink:
                 await asyncio.wait_for(self._changed.wait(), left)
             except asyncio.TimeoutError:
                 pass
+        if auto_cfg is not None:
+            self.auto_cfg = auto_cfg
+            if self.on_auto:
+                self.on_auto()
         return True, None
 
 
@@ -536,6 +558,10 @@ class Bridge:
                 if len(self.links) >= MAX_DEVICES:
                     continue
                 link = self.links[ident.dev_id] = DeviceLink(ident, self._mono, self.route_line)
+                saved = mh.check_auto(self._auto_saved().get(ident.dev_id))
+                if link.auto_cfg is not None:
+                    link.auto_cfg = saved or link.auto_cfg
+                    link.on_auto = self._save_auto
                 log.info("Gerät gefunden: %s (%s)", ident.model, ident.kind)
             link.found, link.rssi = f, f.rssi
             seen.add(ident.dev_id)
@@ -607,7 +633,7 @@ class Bridge:
                 ok, err = False, "unknown device"
             else:
                 try:
-                    ok, err = await link.command(str(cmd.get("action")), int(cmd.get("value")))
+                    ok, err = await link.command(str(cmd.get("action")), int(cmd.get("value") or 0), cmd.get("params"))
                 except Exception as e:
                     ok, err = False, f"error ({type(e).__name__})"
             log.info("Befehl %s=%s an %s: %s", cmd.get("action"), cmd.get("value"), link.ident.model if link else "?", "ok" if ok else err)
@@ -680,6 +706,26 @@ class Bridge:
                 delay = min(60.0, 5.0 * 2 ** min(fails - 1, 4))
                 log.warning("Abgleich fehlgeschlagen (%s: %s) – neuer Versuch in %.0f s", type(e).__name__, e, delay)
             await asyncio.sleep(delay)
+
+    @property
+    def _auto_file(self) -> Path:
+        return self.cfg.path.parent / "fan-auto.json"
+
+    def _auto_saved(self) -> dict:
+        try:
+            data = json.loads(self._auto_file.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _save_auto(self) -> None:
+        data = {k: l.auto_cfg for k, l in self.links.items() if l.auto_cfg is not None}
+        try:
+            tmp = self._auto_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data), encoding="utf-8")
+            os.replace(tmp, self._auto_file)
+        except OSError as e:
+            log.warning("Automatik-Grenzen nicht gespeichert (%s)", e)
 
     def local_status(self) -> dict:
         return {

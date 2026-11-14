@@ -13,7 +13,17 @@ import { writable, get } from 'svelte/store';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { bridgeOnline, historyWindow, type HistoryPoint, type HistoryRange } from '$lib/utils/devices';
 
-export type DeviceAction = 'power' | 'level';
+export type DeviceAction = 'power' | 'level' | 'auto';
+
+/** Lüfter-Automatik: läuft, wenn Feuchte bzw. Temperatur über dem Maximum liegt (Hysterese ±1). */
+export interface AutoCfg {
+	t_min: number;
+	t_max: number;
+	rh_min: number;
+	rh_max: number;
+}
+
+export const AUTO_LIMITS = { t: [-18, 38], rh: [20, 95] } as const;
 export type DeviceGate = 'loading' | 'ok' | 'pair';
 
 export interface DeviceInfo {
@@ -33,7 +43,9 @@ export interface DeviceInfo {
 	min: number;
 	max: number;
 	/** Was die Bridge für dieses Modell freigibt (nur am echten Gerät bestätigte Befehle) */
-	caps: { power: boolean; level: boolean };
+	caps: { power: boolean; level: boolean; auto: boolean };
+	/** Zuletzt gesetzte Automatik-Grenzen (Gerät meldet sie nicht selbst zurück) */
+	autoCfg: AutoCfg | null;
 	rpm: number | null;
 	tempC: number | null;
 	rh: number | null;
@@ -110,7 +122,10 @@ export function pendingKey(deviceKey: string, action: DeviceAction): string {
 export function newClientToken(): string {
 	const b = new Uint8Array(32);
 	crypto.getRandomValues(b);
-	return btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+	return btoa(String.fromCharCode(...b))
+		.replace(/\+/g, '-')
+		.replace(/\//g, '_')
+		.replace(/=+$/, '');
 }
 
 function readToken(): string | null {
@@ -136,7 +151,11 @@ let clientPromise: Promise<SupabaseClient> | null = null;
 function cloud(): Promise<SupabaseClient> {
 	clientPromise ??= import('@supabase/supabase-js').then(({ createClient }) =>
 		createClient(import.meta.env.VITE_SUPABASE_URL, import.meta.env.VITE_SUPABASE_ANON_KEY, {
-			auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+			auth: {
+				persistSession: false,
+				autoRefreshToken: false,
+				detectSessionInUrl: false,
+			},
 		}),
 	);
 	return clientPromise;
@@ -156,6 +175,29 @@ function num(v: unknown): number | null {
 	return typeof v === 'number' && Number.isFinite(v) ? v : null;
 }
 
+function parseAuto(v: any): AutoCfg | null {
+	const n = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) ? x : null);
+	const t_min = n(v?.t_min),
+		t_max = n(v?.t_max),
+		rh_min = n(v?.rh_min),
+		rh_max = n(v?.rh_max);
+	return t_min !== null && t_max !== null && rh_min !== null && rh_max !== null ? { t_min, t_max, rh_min, rh_max } : null;
+}
+
+/** Gleiche Regeln wie Bridge/Datenbank: ganze Zahlen, im Bereich, Min mindestens 2 unter Max. */
+export function validAuto(c: AutoCfg): boolean {
+	const int = (x: number) => Number.isInteger(x);
+	return (
+		[c.t_min, c.t_max, c.rh_min, c.rh_max].every(int) &&
+		c.t_min >= AUTO_LIMITS.t[0] &&
+		c.t_max <= AUTO_LIMITS.t[1] &&
+		c.t_min <= c.t_max - 2 &&
+		c.rh_min >= AUTO_LIMITS.rh[0] &&
+		c.rh_max <= AUTO_LIMITS.rh[1] &&
+		c.rh_min <= c.rh_max - 2
+	);
+}
+
 function mapDevice(raw: any, bridgeUp: boolean): DeviceInfo {
 	const st = raw?.state ?? {};
 	const kind: 'lamp' | 'fan' = raw?.kind === 'fan' ? 'fan' : 'lamp';
@@ -171,7 +213,12 @@ function mapDevice(raw: any, bridgeUp: boolean): DeviceInfo {
 		firmware: typeof st.fw === 'string' ? st.fw : null,
 		min: num(st.min) ?? (kind === 'fan' ? 25 : 10),
 		max: num(st.max) ?? 100,
-		caps: { power: st.caps?.power === true, level: st.caps?.level === true },
+		caps: {
+			power: st.caps?.power === true,
+			level: st.caps?.level === true,
+			auto: st.caps?.auto === true,
+		},
+		autoCfg: parseAuto(st.auto_cfg),
 		rpm: num(st.rpm),
 		tempC: num(st.temp_c),
 		rh: num(st.rh),
@@ -209,7 +256,11 @@ function createDevicesStore() {
 	}
 
 	token = readToken();
-	store.set({ ...INITIAL_DEVICES_STATE, gate: token ? 'ok' : 'pair', loaded: !token });
+	store.set({
+		...INITIAL_DEVICES_STATE,
+		gate: token ? 'ok' : 'pair',
+		loaded: !token,
+	});
 
 	function apply(data: any): void {
 		const now = num(data?.now) ?? Date.now() / 1000;
@@ -264,7 +315,10 @@ function createDevicesStore() {
 		if (!t || inFlight) return;
 		inFlight = true;
 		try {
-			const { data, error } = await rpc('client_poll', { p_client: t, p_watch: true });
+			const { data, error } = await rpc('client_poll', {
+				p_client: t,
+				p_watch: true,
+			});
 			if (token !== t) return; // inzwischen entkoppelt
 			if (lost(error)) return;
 			if (error) update((s) => ({ ...s, loaded: true, error }));
@@ -281,6 +335,66 @@ function createDevicesStore() {
 		if (error) return { ok: false, reason: error };
 		await refresh();
 		return { ok: true };
+	}
+
+	/** Befehl einreihen. Löst erst auf, wenn die Bridge bestätigt/ablehnt (oder nach 25 s). Neuer Befehl gleicher Art löst den alten ab. */
+	async function enqueue(
+		deviceKey: string,
+		action: DeviceAction,
+		value: number,
+		fn: string,
+		params: Record<string, unknown>,
+	): Promise<CommandResult> {
+		const s = get(store);
+
+		if (s.gate !== 'ok' || !s.bridge || !token) return { ok: false, reason: 'offline' };
+		const key = pendingKey(deviceKey, action);
+		const prev = s.pending[key];
+		if (prev) settle(prev.seq, { ok: false, reason: 'superseded' });
+		const mySeq = ++seq;
+		const result = new Promise<CommandResult>((resolve) => resolvers.set(mySeq, resolve));
+		update((st) => ({
+			...st,
+			pending: {
+				...st.pending,
+				[key]: { seq: mySeq, id: null, value, since: Date.now() },
+			},
+		}));
+
+		const fail = (reason: string) => {
+			update((st) => {
+				if (st.pending[key]?.seq !== mySeq) return st;
+				const pending = { ...st.pending };
+				delete pending[key];
+				return { ...st, pending };
+			});
+			settle(mySeq, { ok: false, reason });
+		};
+		// Je Gerät/Aktion immer nur ein Aufruf gleichzeitig, sonst können sich schnelle Reglerwerte
+		// im Netz überholen. Wer in der Warteschlange schon abgelöst wurde, sendet gar nicht erst.
+		const t = token;
+		const turn = (sending.get(key) ?? Promise.resolve()).then(async () => {
+			if (get(store).pending[key]?.seq !== mySeq) return;
+			const { data, error } = await rpc(fn, { p_client: t, ...params });
+			if (error) {
+				if (!lost(error)) fail(error);
+				return;
+			}
+			update((st) =>
+				st.pending[key]?.seq === mySeq
+					? {
+							...st,
+							pending: {
+								...st.pending,
+								[key]: { ...st.pending[key], id: String(data) },
+							},
+						}
+					: st,
+			);
+			void refresh();
+		});
+		sending.set(key, turn);
+		return result;
 	}
 
 	function onVisible(): void {
@@ -315,7 +429,10 @@ function createDevicesStore() {
 		/** Dieses Gerät per Kopplungscode (vom Pi oder von einem gekoppelten Gerät) anmelden. */
 		async claim(code: string): Promise<CommandResult> {
 			const t = newClientToken();
-			const { error } = await rpc('client_pair', { p_pair_code: code, p_client: t });
+			const { error } = await rpc('client_pair', {
+				p_pair_code: code,
+				p_client: t,
+			});
 			if (error) return { ok: false, reason: error };
 			setToken(t);
 			await refresh();
@@ -328,58 +445,36 @@ function createDevicesStore() {
 			const { data, error } = await rpc('client_invite', { p_client: token });
 			if (lost(error)) return { ok: false, reason: 'offline' };
 			if (error || typeof data?.pair_code !== 'string') return { ok: false, reason: error ?? 'failed' };
-			return { ok: true, code: data.pair_code, expiresS: num(data.expires_s) ?? 900 };
+			return {
+				ok: true,
+				code: data.pair_code,
+				expiresS: num(data.expires_s) ?? 900,
+			};
 		},
 
 		/**
 		 * Befehl einreihen. Das Promise löst erst auf, wenn die Bridge ihn bestätigt oder abgelehnt hat
 		 * (oder nach 25 s ohne Antwort). Ein neuer Befehl gleicher Art löst den alten ab ("superseded").
 		 */
-		async send(deviceKey: string, action: DeviceAction, value: number): Promise<CommandResult> {
-			const s = get(store);
-			if (s.gate !== 'ok' || !s.bridge || !token) return { ok: false, reason: 'offline' };
-			const key = pendingKey(deviceKey, action);
-			const prev = s.pending[key];
-			if (prev) settle(prev.seq, { ok: false, reason: 'superseded' });
-			const mySeq = ++seq;
-			const result = new Promise<CommandResult>((resolve) => resolvers.set(mySeq, resolve));
-			update((st) => ({ ...st, pending: { ...st.pending, [key]: { seq: mySeq, id: null, value, since: Date.now() } } }));
-
-			const fail = (reason: string) => {
-				update((st) => {
-					if (st.pending[key]?.seq !== mySeq) return st;
-					const pending = { ...st.pending };
-					delete pending[key];
-					return { ...st, pending };
-				});
-				settle(mySeq, { ok: false, reason });
-			};
-			// Je Gerät/Aktion immer nur ein Aufruf gleichzeitig, sonst können sich schnelle Reglerwerte
-			// im Netz überholen. Wer in der Warteschlange schon abgelöst wurde, sendet gar nicht erst.
-			const t = token;
-			const turn = (sending.get(key) ?? Promise.resolve()).then(async () => {
-				if (get(store).pending[key]?.seq !== mySeq) return;
-				const { data, error } = await rpc('client_command', {
-					p_client: t,
-					p_device_key: deviceKey,
-					p_action: action,
-					p_value: Math.round(value),
-				});
-				if (error) {
-					if (!lost(error)) fail(error);
-					return;
-				}
-				update((st) =>
-					st.pending[key]?.seq === mySeq
-						? { ...st, pending: { ...st.pending, [key]: { ...st.pending[key], id: String(data) } } }
-						: st,
-				);
-				void refresh();
+		send(deviceKey: string, action: 'power' | 'level', value: number): Promise<CommandResult> {
+			return enqueue(deviceKey, action, value, 'client_command', {
+				p_device_key: deviceKey,
+				p_action: action,
+				p_value: Math.round(value),
 			});
-			sending.set(key, turn);
-			return result;
 		},
 
+		/** Automatik-Grenzen des Lüfters setzen (wartet wie send() auf die Bestätigung der Bridge). */
+		sendAuto(deviceKey: string, cfg: AutoCfg): Promise<CommandResult> {
+			if (!validAuto(cfg)) return Promise.resolve({ ok: false, reason: 'invalid limits' });
+			return enqueue(deviceKey, 'auto', cfg.rh_max, 'client_auto', {
+				p_device_key: deviceKey,
+				p_t_min: cfg.t_min,
+				p_t_max: cfg.t_max,
+				p_rh_min: cfg.rh_min,
+				p_rh_max: cfg.rh_max,
+			});
+		},
 		/** Verlauf, serverseitig auf das Raster des Zeitraums verdichtet. */
 		async history(range: HistoryRange): Promise<DeviceHistory | null> {
 			const s = get(store);

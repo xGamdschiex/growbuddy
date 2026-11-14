@@ -1317,3 +1317,186 @@ grant execute on function public.client_pause(text, integer) to anon, authentica
 grant execute on function public.client_assign_grow(text, uuid) to anon, authenticated;
 grant execute on function public.client_unpair(text) to anon, authenticated;
 -- bridge_register / bridge_sync: Rechte aus v1.4.23 bleiben (create or replace behält Grants).
+
+-- ─── GERÄTE-RELAY v1.6.1: Lüfter-Automatik (Grenzen für Temperatur/Feuchte) ──
+-- Neue Befehlsart 'auto' mit Parametern (jsonb). Setzt v1.6.0 voraus. Idempotent.
+
+alter table device_commands add column if not exists params jsonb;
+alter table device_commands drop constraint if exists device_commands_action_check;
+alter table device_commands add constraint device_commands_action_check check (action in ('power', 'level', 'auto'));
+
+-- bridge_sync: wie v1.6.0, Befehle zusätzlich mit 'params'
+create or replace function public.bridge_sync(
+  p_token text,
+  p_states jsonb default '[]',
+  p_readings jsonb default '[]',
+  p_acks jsonb default '[]',
+  p_info jsonb default '{}'
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_b public.device_bridges;
+  v_paused boolean;
+  v_cmds jsonb := '[]'::jsonb;
+begin
+  if p_token is null or length(p_token) < 32 or length(p_token) > 200 then
+    raise exception 'invalid token';
+  end if;
+  select * into v_b from public.device_bridges b
+   where b.token_hash = encode(sha256(convert_to(p_token, 'UTF8')), 'hex');
+  if not found then
+    raise exception 'unknown bridge';
+  end if;
+
+  update public.device_bridges
+     set last_seen = now(),
+         info = case when jsonb_typeof(p_info) = 'object' then p_info else info end
+   where id = v_b.id;
+
+  if v_b.user_id is null and not exists (select 1 from public.device_clients c where c.bridge_id = v_b.id) then
+    return jsonb_build_object('claimed', false, 'now', extract(epoch from now()));
+  end if;
+
+  if jsonb_typeof(p_states) = 'array' then
+    insert into public.device_state (bridge_id, device_key, kind, name, state, updated_at)
+    select v_b.id, q.device_key, q.kind, q.name, q.state, now()
+      from (
+        select distinct on (s.device_key)
+               s.device_key, s.kind, coalesce(s.name, '') as name, coalesce(s.state, '{}'::jsonb) as state
+          from jsonb_to_recordset(p_states) as s(device_key text, kind text, name text, state jsonb)
+         where s.device_key is not null and length(s.device_key) between 1 and 64
+           and s.kind in ('lamp', 'fan')
+         order by s.device_key
+         limit 8
+      ) q
+    on conflict (bridge_id, device_key) do update
+       set kind = excluded.kind, name = excluded.name, state = excluded.state, updated_at = now();
+  end if;
+
+  if jsonb_typeof(p_readings) = 'array' then
+    insert into public.device_readings (bridge_id, t, temp_c, rh, fan_pct, fan_rpm, lamp_pct, lamp_on)
+    select v_b.id, q.t, q.temp_c, q.rh, q.fan_pct, q.fan_rpm, q.lamp_pct, q.lamp_on
+      from (
+        select distinct on (r.t) r.t, r.temp_c, r.rh, r.fan_pct, r.fan_rpm, r.lamp_pct, r.lamp_on
+          from jsonb_to_recordset(p_readings)
+               as r(t timestamptz, temp_c real, rh real, fan_pct smallint, fan_rpm integer, lamp_pct smallint, lamp_on boolean)
+         where r.t is not null
+           and r.t <= now() + interval '10 minutes'
+           and r.t > now() - interval '400 days'
+         order by r.t
+         limit 300
+      ) q
+    on conflict (bridge_id, t) do update
+       set temp_c = excluded.temp_c, rh = excluded.rh, fan_pct = excluded.fan_pct,
+           fan_rpm = excluded.fan_rpm, lamp_pct = excluded.lamp_pct, lamp_on = excluded.lamp_on;
+  end if;
+
+  if jsonb_typeof(p_acks) = 'array' then
+    update public.device_commands c
+       set status = case when a.ok then 'done' else 'failed' end,
+           error = case when a.ok then null else left(coalesce(a.error, 'failed'), 200) end,
+           done_at = now()
+      from jsonb_to_recordset(p_acks) as a(id uuid, ok boolean, error text)
+     where c.id = a.id and c.bridge_id = v_b.id and c.status in ('pending', 'sent');
+  end if;
+
+  update public.device_commands c
+     set status = 'failed', error = 'timeout', done_at = now()
+   where c.bridge_id = v_b.id
+     and ((c.status = 'pending' and c.created_at < now() - interval '45 seconds')
+       or (c.status = 'sent' and c.created_at < now() - interval '120 seconds'));
+
+  v_paused := v_b.pause_until is not null and v_b.pause_until > now();
+  if v_paused then
+    update public.device_commands c
+       set status = 'failed', error = 'paused', done_at = now()
+     where c.bridge_id = v_b.id and c.status = 'pending';
+  else
+    update public.device_commands c
+       set status = 'failed', error = 'superseded', done_at = now()
+     where c.bridge_id = v_b.id and c.status = 'pending'
+       and exists (
+         select 1 from public.device_commands n
+          where n.bridge_id = c.bridge_id and n.device_key = c.device_key and n.action = c.action
+            and n.status = 'pending' and (n.created_at, n.id) > (c.created_at, c.id)
+       );
+    with picked as (
+      update public.device_commands c
+         set status = 'sent'
+       where c.bridge_id = v_b.id and c.status = 'pending'
+      returning c.id, c.device_key, c.action, c.value, c.params, c.created_at
+    )
+    select coalesce(jsonb_agg(jsonb_build_object(
+             'id', p.id, 'device_key', p.device_key, 'action', p.action, 'value', p.value, 'params', p.params
+           ) order by p.created_at, p.id), '[]'::jsonb)
+      into v_cmds
+      from picked p;
+  end if;
+
+  delete from public.device_readings r where r.bridge_id = v_b.id and r.t < now() - interval '400 days';
+
+  return jsonb_build_object(
+    'claimed', true,
+    'now', extract(epoch from now()),
+    'fast', v_b.watch_until is not null and v_b.watch_until > now(),
+    'pause_s', case when v_paused then ceil(extract(epoch from (v_b.pause_until - now())))::int else 0 end,
+    'commands', v_cmds
+  );
+end;
+$$;
+
+-- App: Automatik-Grenzen des Lüfters setzen. Nur wenn die Bridge 'auto' für das Gerät freigibt.
+create or replace function public.client_auto(p_client text, p_device_key text,
+                                              p_t_min integer, p_t_max integer, p_rh_min integer, p_rh_max integer)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_bridge uuid := public.device_client_bridge(p_client);
+  v_state jsonb;
+  v_id uuid;
+begin
+  if p_t_min is null or p_t_max is null or p_rh_min is null or p_rh_max is null
+     or p_t_min < -18 or p_t_max > 38 or p_t_min > p_t_max - 2
+     or p_rh_min < 20 or p_rh_max > 95 or p_rh_min > p_rh_max - 2 then
+    raise exception 'invalid limits';
+  end if;
+  select d.state into v_state from public.device_state d
+   where d.bridge_id = v_bridge and d.device_key = p_device_key and d.kind = 'fan';
+  if not found then
+    raise exception 'unknown device';
+  end if;
+  if coalesce(v_state #>> array['caps', 'auto'], 'false') <> 'true' then
+    raise exception 'unsupported';
+  end if;
+  if (select count(*) from public.device_commands c
+       where c.bridge_id = v_bridge and c.created_at > now() - interval '1 minute') >= 30 then
+    raise exception 'rate limit';
+  end if;
+
+  perform pg_advisory_xact_lock(hashtextextended(v_bridge::text || '|' || p_device_key || '|auto', 0));
+  update public.device_commands c
+     set status = 'failed', error = 'superseded', done_at = now()
+   where c.bridge_id = v_bridge and c.device_key = p_device_key and c.action = 'auto' and c.status = 'pending';
+
+  insert into public.device_commands (bridge_id, device_key, action, value, params, created_at)
+  values (v_bridge, p_device_key, 'auto', 0,
+          jsonb_build_object('t_min', p_t_min, 't_max', p_t_max, 'rh_min', p_rh_min, 'rh_max', p_rh_max),
+          clock_timestamp())
+  returning id into v_id;
+
+  update public.device_bridges
+     set watch_until = greatest(coalesce(watch_until, now()), now() + interval '20 seconds')
+   where id = v_bridge;
+  return v_id;
+end;
+$$;
+
+revoke execute on function public.client_auto(text, text, integer, integer, integer, integer) from public, anon, authenticated;
+grant execute on function public.client_auto(text, text, integer, integer, integer, integer) to anon, authenticated;

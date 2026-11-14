@@ -162,6 +162,16 @@ describe('devicesStore', () => {
 		expect(get(devicesStore).pending).toEqual({});
 	});
 
+	it('Automatik-Grenzen: prüft lokal, sendet client_auto und wartet auf die Bridge', async () => {
+		await pair();
+		const cfg = { t_min: -18, t_max: 30, rh_min: 40, rh_max: 58 };
+		expect(await devicesStore.sendAuto('F1', { ...cfg, rh_max: 41 })).toEqual({ ok: false, reason: 'invalid limits' });
+		h.rpc.mockResolvedValueOnce({ data: 'cmd-a', error: null });
+		h.rpc.mockResolvedValueOnce(poll({}, [{ id: 'cmd-a', status: 'done', error: null }]));
+		expect(await devicesStore.sendAuto('F1', cfg)).toEqual({ ok: true });
+		expect(h.rpc).toHaveBeenCalledWith('client_auto', { p_client: token, p_device_key: 'F1', p_t_min: -18, p_t_max: 30, p_rh_min: 40, p_rh_max: 58 });
+	});
+
 	it('Verlauf fragt ein am Raster ausgerichtetes Fenster ab', async () => {
 		await pair();
 		h.rpc.mockResolvedValueOnce({ data: [{ t: NOW - 300, temp_c: 24, rh: 55, fan_pct: 40, fan_rpm: 1700, lamp_pct: 60, lamp_on: true }], error: null });
