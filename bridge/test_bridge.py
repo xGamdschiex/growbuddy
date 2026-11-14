@@ -287,6 +287,21 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((self.bridge.links[LAMP_ID].status.level, self.bridge.links[LAMP_ID].status.mode), (55, "cmd"))
         self.assertEqual(self.bridge.links[FAN_ID].status.level, 40)  # Lüfter unberührt
 
+    async def test_local_status_file_for_display(self):
+        import tempfile
+        await self.connect_all()
+        with tempfile.TemporaryDirectory() as d:
+            self.bridge.status_file = br.Path(d) / "status.json"
+            await self.bridge.status_step()
+            text = self.bridge.status_file.read_text(encoding="utf-8")
+        data = json.loads(text)
+        kinds = {x["kind"]: x["state"] for x in data["devices"]}
+        self.assertEqual((kinds["fan"]["level"], kinds["lamp"]["level"]), (40, 36))
+        self.assertNotIn(SSID, text)
+        # Verzeichnis fehlt → still nichts tun
+        self.bridge.status_file = br.Path("/nonexistent-gb/status.json")
+        await self.bridge.status_step()
+
     async def test_backoff_after_failed_connect(self):
         self.backend.fail_connect = True
         await self.bridge.ble_step()

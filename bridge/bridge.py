@@ -43,6 +43,8 @@ log = logging.getLogger("bridge")
 VERSION = 1
 STATE_DIR = Path(os.environ.get("GB_STATE_DIR", "/var/lib/growbuddy-bridge"))
 
+# Lokaler Status fürs Display am Zelt (nur Anzeige, keine Geheimnisse). Fehlt das Verzeichnis, wird nichts geschrieben.
+STATUS_FILE = Path(os.environ.get("GB_STATUS_FILE", "/run/growbuddy-bridge/status.json"))
 SYNC_IDLE_S = 10.0  # niemand schaut zu
 SYNC_FAST_S = 2.0  # App ist offen
 SAMPLE_S = 60.0
@@ -471,6 +473,8 @@ class Bridge:
         self.pause_until = 0.0
         self.fast = False
         self.claimed: bool | None = None
+        self.cloud_ok_at: float | None = None
+        self.status_file: Path = STATUS_FILE
         self._started = mono()
         self._ble_lock = asyncio.Lock()
         self._next_discovery = 0.0
@@ -632,6 +636,7 @@ class Bridge:
                 return 5.0
             raise
         self.clock.set_server_now(resp["now"])
+        self.cloud_ok_at = self._mono()
         if not resp.get("claimed"):
             self.claimed = False
             if self._mono() - self._hint_at > 600:
@@ -676,9 +681,28 @@ class Bridge:
                 log.warning("Abgleich fehlgeschlagen (%s: %s) – neuer Versuch in %.0f s", type(e).__name__, e, delay)
             await asyncio.sleep(delay)
 
+    def local_status(self) -> dict:
+        return {
+            "t": time.time(),
+            "claimed": self.claimed,
+            "paused": self.paused,
+            "cloud_age_s": None if self.cloud_ok_at is None else int(self._mono() - self.cloud_ok_at),
+            "devices": [l.snapshot(self.clock_skew(l)) for l in self.links.values()],
+        }
+
+    async def status_step(self) -> None:
+        """Status atomar in eine Datei schreiben (Display-Dienst liest sie)."""
+        if not self.status_file.parent.is_dir():
+            return
+        tmp = self.status_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.local_status()), encoding="utf-8")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, self.status_file)
+
     async def run(self) -> None:
         await asyncio.gather(
             self._loop("Bluetooth", self.ble_step, 2.0),
+            self._loop("Status", self.status_step, 2.0),
             self._loop("Messwerte", self.sample_step, SAMPLE_S),
             self._sync_loop(),
         )
