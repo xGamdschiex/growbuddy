@@ -1,0 +1,418 @@
+/**
+ * Geräte-Store — Lampe/Abluft über die Raspberry-Pi-Bridge (v1.6.0).
+ *
+ * Die App spricht nie selbst Bluetooth: Die Bridge neben dem Zelt gleicht Status, Messwerte
+ * und Befehle über Supabase-Funktionen ab (siehe supabase-schema.sql, Block GERÄTE-RELAY).
+ * Ausnahme vom Lokal-only-Prinzip: NUR Geräte-Daten laufen über die Cloud, Grows/Check-ins/Fotos nie.
+ *
+ * Kein Konto: Beim Koppeln erzeugt die App ein zufälliges Geräte-Token (localStorage).
+ * Die Datenbank kennt nur dessen Hash. Wer das Token hat, sieht und steuert die Bridge.
+ */
+
+import { writable, get } from 'svelte/store';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { bridgeOnline, historyWindow, type HistoryPoint, type HistoryRange } from '$lib/utils/devices';
+
+export type DeviceAction = 'power' | 'level';
+export type DeviceGate = 'loading' | 'ok' | 'pair';
+
+export interface DeviceInfo {
+	key: string;
+	kind: 'lamp' | 'fan';
+	model: string;
+	/** Bridge erreichbar UND Gerät meldet sich gerade (Status jünger als 30 s) */
+	online: boolean;
+	/** Bridge hat eine eigene Verbindung zum Gerät → Befehle möglich */
+	linked: boolean;
+	/** Lampe: an. Abluft: läuft gerade (die Automatik des Lüfters schaltet selbst). */
+	on: boolean | null;
+	level: number | null;
+	/** "auto" = Zeitschaltung/Automatik des Geräts aktiv, "cmd" = abgeschaltet */
+	mode: 'auto' | 'cmd' | null;
+	firmware: string | null;
+	min: number;
+	max: number;
+	/** Was die Bridge für dieses Modell freigibt (nur am echten Gerät bestätigte Befehle) */
+	caps: { power: boolean; level: boolean };
+	rpm: number | null;
+	tempC: number | null;
+	rh: number | null;
+	clockSkewS: number | null;
+}
+
+export interface BridgeInfo {
+	id: string;
+	name: string;
+	growId: string | null;
+	lastSeen: number | null;
+	online: boolean;
+	/** Restsekunden der Bluetooth-Pause, 0 = läuft */
+	pausedS: number;
+	/** Messzeilen, die auf dem Pi noch auf Übertragung warten */
+	buffered: number | null;
+}
+
+export interface PendingCommand {
+	seq: number;
+	id: string | null;
+	value: number;
+	since: number;
+}
+
+export interface DevicesState {
+	gate: DeviceGate;
+	loaded: boolean;
+	error: string | null;
+	/** DB-Zeit des letzten Abrufs (s) */
+	now: number;
+	bridge: BridgeInfo | null;
+	devices: DeviceInfo[];
+	/** Schlüssel: `${deviceKey}:${action}` */
+	pending: Record<string, PendingCommand>;
+}
+
+export interface CommandResult {
+	ok: boolean;
+	reason?: string;
+}
+
+export interface InviteResult extends CommandResult {
+	code?: string;
+	expiresS?: number;
+}
+
+export interface DeviceHistory {
+	points: HistoryPoint[];
+	fromS: number;
+	toS: number;
+	bucketS: number;
+}
+
+export const INITIAL_DEVICES_STATE: DevicesState = {
+	gate: 'loading',
+	loaded: false,
+	error: null,
+	now: 0,
+	bridge: null,
+	devices: [],
+	pending: {},
+};
+
+export const CLIENT_KEY = 'growbuddy_device_client';
+const POLL_MS = 3000;
+const PENDING_TIMEOUT_MS = 25_000;
+
+export function pendingKey(deviceKey: string, action: DeviceAction): string {
+	return `${deviceKey}:${action}`;
+}
+
+/** 32 Byte Zufall, base64url → 43 Zeichen. */
+export function newClientToken(): string {
+	const b = new Uint8Array(32);
+	crypto.getRandomValues(b);
+	return btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function readToken(): string | null {
+	try {
+		const v = localStorage.getItem(CLIENT_KEY);
+		return v && v.length >= 32 ? v : null;
+	} catch {
+		return null;
+	}
+}
+
+function writeToken(v: string | null): void {
+	try {
+		if (v) localStorage.setItem(CLIENT_KEY, v);
+		else localStorage.removeItem(CLIENT_KEY);
+	} catch {
+		/* Speicher voll/gesperrt → Kopplung gilt nur bis zum Neustart */
+	}
+}
+
+// Supabase erst laden, wenn die Geräte-Seite gebraucht wird (kein Cloud-Code im Rest der App).
+let clientPromise: Promise<SupabaseClient> | null = null;
+function cloud(): Promise<SupabaseClient> {
+	clientPromise ??= import('@supabase/supabase-js').then(({ createClient }) =>
+		createClient(import.meta.env.VITE_SUPABASE_URL, import.meta.env.VITE_SUPABASE_ANON_KEY, {
+			auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+		}),
+	);
+	return clientPromise;
+}
+
+async function rpc(fn: string, params: Record<string, unknown>): Promise<{ data: any; error: string | null }> {
+	try {
+		const sb = await cloud();
+		const { data, error } = await sb.rpc(fn, params);
+		return { data, error: error ? error.message : null };
+	} catch (e) {
+		return { data: null, error: e instanceof Error ? e.message : String(e) };
+	}
+}
+
+function num(v: unknown): number | null {
+	return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+function mapDevice(raw: any, bridgeUp: boolean): DeviceInfo {
+	const st = raw?.state ?? {};
+	const kind: 'lamp' | 'fan' = raw?.kind === 'fan' ? 'fan' : 'lamp';
+	return {
+		key: String(raw?.device_key ?? ''),
+		kind,
+		model: String(st.model ?? raw?.name ?? ''),
+		online: bridgeUp && st.online === true,
+		linked: bridgeUp && st.linked === true,
+		on: typeof st.on === 'boolean' ? st.on : null,
+		level: num(st.level),
+		mode: st.mode === 'auto' || st.mode === 'cmd' ? st.mode : null,
+		firmware: typeof st.fw === 'string' ? st.fw : null,
+		min: num(st.min) ?? (kind === 'fan' ? 25 : 10),
+		max: num(st.max) ?? 100,
+		caps: { power: st.caps?.power === true, level: st.caps?.level === true },
+		rpm: num(st.rpm),
+		tempC: num(st.temp_c),
+		rh: num(st.rh),
+		clockSkewS: num(st.clock_skew_s),
+	};
+}
+
+function createDevicesStore() {
+	const store = writable<DevicesState>(INITIAL_DEVICES_STATE);
+	const { subscribe, update } = store;
+	const resolvers = new Map<number, (r: CommandResult) => void>();
+	const sending = new Map<string, Promise<void>>();
+	let seq = 0;
+	let token: string | null = null;
+	let inFlight = false;
+	let watchers = 0;
+	let timer: ReturnType<typeof setInterval> | null = null;
+
+	function settle(s: number, result: CommandResult): void {
+		resolvers.get(s)?.(result);
+		resolvers.delete(s);
+	}
+
+	function setToken(v: string | null): void {
+		token = v;
+		writeToken(v);
+		const prev = get(store);
+		if (v) {
+			store.set({ ...INITIAL_DEVICES_STATE, gate: 'ok' });
+			return;
+		}
+		// Kein Zugriff mehr → nichts Altes anzeigen, offene Befehle beenden
+		for (const p of Object.values(prev.pending)) settle(p.seq, { ok: false, reason: 'offline' });
+		store.set({ ...INITIAL_DEVICES_STATE, gate: 'pair', loaded: true });
+	}
+
+	token = readToken();
+	store.set({ ...INITIAL_DEVICES_STATE, gate: token ? 'ok' : 'pair', loaded: !token });
+
+	function apply(data: any): void {
+		const now = num(data?.now) ?? Date.now() / 1000;
+		const b = data?.bridge ?? null;
+		let bridge: BridgeInfo | null = null;
+		let devices: DeviceInfo[] = [];
+		if (b) {
+			const lastSeen = num(b.last_seen);
+			const pauseUntil = num(b.pause_until);
+			const online = bridgeOnline(lastSeen, now);
+			bridge = {
+				id: String(b.id),
+				name: String(b.name ?? ''),
+				growId: typeof b.grow_id === 'string' ? b.grow_id : null,
+				lastSeen,
+				online,
+				pausedS: pauseUntil !== null && pauseUntil > now ? Math.ceil(pauseUntil - now) : 0,
+				buffered: num(b.info?.buffered),
+			};
+			devices = (Array.isArray(data.devices) ? data.devices : []).map((d: any) => mapDevice(d, online));
+		}
+
+		// Offene Befehle gegen die Rückmeldung der Bridge abgleichen
+		const cmds = new Map<string, any>((Array.isArray(data?.commands) ? data.commands : []).map((c: any) => [String(c.id), c]));
+		const before = get(store).pending;
+		const done: Array<[string, PendingCommand, CommandResult]> = [];
+		for (const [key, p] of Object.entries(before)) {
+			const c = p.id ? cmds.get(p.id) : undefined;
+			if (c?.status === 'done') done.push([key, p, { ok: true }]);
+			else if (c?.status === 'failed') done.push([key, p, { ok: false, reason: String(c.error ?? 'failed') }]);
+			else if (Date.now() - p.since > PENDING_TIMEOUT_MS) done.push([key, p, { ok: false, reason: 'timeout' }]);
+		}
+		update((s) => {
+			const pending = { ...s.pending };
+			for (const [key, p] of done) if (pending[key]?.seq === p.seq) delete pending[key];
+			return { ...s, loaded: true, error: null, now, bridge, devices, pending };
+		});
+		for (const [, p, result] of done) settle(p.seq, result);
+	}
+
+	/** Server kennt das Token nicht mehr (auf anderem Gerät entkoppelt) → neu koppeln. */
+	function lost(error: string | null): boolean {
+		if (error && /unknown client|invalid client/.test(error)) {
+			setToken(null);
+			return true;
+		}
+		return false;
+	}
+
+	async function refresh(): Promise<void> {
+		const t = token;
+		if (!t || inFlight) return;
+		inFlight = true;
+		try {
+			const { data, error } = await rpc('client_poll', { p_client: t, p_watch: true });
+			if (token !== t) return; // inzwischen entkoppelt
+			if (lost(error)) return;
+			if (error) update((s) => ({ ...s, loaded: true, error }));
+			else apply(data);
+		} finally {
+			inFlight = false;
+		}
+	}
+
+	async function call(fn: string, params: Record<string, unknown>): Promise<CommandResult> {
+		if (!token) return { ok: false, reason: 'offline' };
+		const { error } = await rpc(fn, { p_client: token, ...params });
+		if (lost(error)) return { ok: false, reason: 'offline' };
+		if (error) return { ok: false, reason: error };
+		await refresh();
+		return { ok: true };
+	}
+
+	function onVisible(): void {
+		if (document.visibilityState !== 'hidden') void refresh();
+	}
+
+	return {
+		subscribe,
+		refresh,
+
+		/** Abruf alle 3 s, solange die Seite offen und sichtbar ist. Rückgabe: Stop-Funktion. */
+		start(): () => void {
+			watchers++;
+			if (watchers === 1 && typeof document !== 'undefined') {
+				void refresh();
+				timer = setInterval(onVisible, POLL_MS);
+				document.addEventListener('visibilitychange', onVisible);
+			}
+			let stopped = false;
+			return () => {
+				if (stopped) return;
+				stopped = true;
+				watchers--;
+				if (watchers === 0 && typeof document !== 'undefined') {
+					if (timer) clearInterval(timer);
+					timer = null;
+					document.removeEventListener('visibilitychange', onVisible);
+				}
+			};
+		},
+
+		/** Dieses Gerät per Kopplungscode (vom Pi oder von einem gekoppelten Gerät) anmelden. */
+		async claim(code: string): Promise<CommandResult> {
+			const t = newClientToken();
+			const { error } = await rpc('client_pair', { p_pair_code: code, p_client: t });
+			if (error) return { ok: false, reason: error };
+			setToken(t);
+			await refresh();
+			return { ok: true };
+		},
+
+		/** Code für ein weiteres Gerät (z. B. Browser am PC) erzeugen, 15 min gültig. */
+		async invite(): Promise<InviteResult> {
+			if (!token) return { ok: false, reason: 'offline' };
+			const { data, error } = await rpc('client_invite', { p_client: token });
+			if (lost(error)) return { ok: false, reason: 'offline' };
+			if (error || typeof data?.pair_code !== 'string') return { ok: false, reason: error ?? 'failed' };
+			return { ok: true, code: data.pair_code, expiresS: num(data.expires_s) ?? 900 };
+		},
+
+		/**
+		 * Befehl einreihen. Das Promise löst erst auf, wenn die Bridge ihn bestätigt oder abgelehnt hat
+		 * (oder nach 25 s ohne Antwort). Ein neuer Befehl gleicher Art löst den alten ab ("superseded").
+		 */
+		async send(deviceKey: string, action: DeviceAction, value: number): Promise<CommandResult> {
+			const s = get(store);
+			if (s.gate !== 'ok' || !s.bridge || !token) return { ok: false, reason: 'offline' };
+			const key = pendingKey(deviceKey, action);
+			const prev = s.pending[key];
+			if (prev) settle(prev.seq, { ok: false, reason: 'superseded' });
+			const mySeq = ++seq;
+			const result = new Promise<CommandResult>((resolve) => resolvers.set(mySeq, resolve));
+			update((st) => ({ ...st, pending: { ...st.pending, [key]: { seq: mySeq, id: null, value, since: Date.now() } } }));
+
+			const fail = (reason: string) => {
+				update((st) => {
+					if (st.pending[key]?.seq !== mySeq) return st;
+					const pending = { ...st.pending };
+					delete pending[key];
+					return { ...st, pending };
+				});
+				settle(mySeq, { ok: false, reason });
+			};
+			// Je Gerät/Aktion immer nur ein Aufruf gleichzeitig, sonst können sich schnelle Reglerwerte
+			// im Netz überholen. Wer in der Warteschlange schon abgelöst wurde, sendet gar nicht erst.
+			const t = token;
+			const turn = (sending.get(key) ?? Promise.resolve()).then(async () => {
+				if (get(store).pending[key]?.seq !== mySeq) return;
+				const { data, error } = await rpc('client_command', {
+					p_client: t,
+					p_device_key: deviceKey,
+					p_action: action,
+					p_value: Math.round(value),
+				});
+				if (error) {
+					if (!lost(error)) fail(error);
+					return;
+				}
+				update((st) =>
+					st.pending[key]?.seq === mySeq
+						? { ...st, pending: { ...st.pending, [key]: { ...st.pending[key], id: String(data) } } }
+						: st,
+				);
+				void refresh();
+			});
+			sending.set(key, turn);
+			return result;
+		},
+
+		/** Verlauf, serverseitig auf das Raster des Zeitraums verdichtet. */
+		async history(range: HistoryRange): Promise<DeviceHistory | null> {
+			const s = get(store);
+			if (s.gate !== 'ok' || !s.bridge || !token) return null;
+			const w = historyWindow(s.now || Date.now() / 1000, range);
+			const { data, error } = await rpc('client_history', {
+				p_client: token,
+				p_from: new Date(w.fromS * 1000).toISOString(),
+				p_to: new Date(w.toS * 1000).toISOString(),
+				p_bucket_s: w.bucketS,
+			});
+			if (error || !Array.isArray(data)) return null;
+			return { points: data as HistoryPoint[], ...w };
+		},
+
+		/** Bluetooth für N Minuten freigeben (0 = fortsetzen). */
+		pause(minutes: number): Promise<CommandResult> {
+			return call('client_pause', { p_minutes: minutes });
+		},
+
+		assignGrow(growId: string | null): Promise<CommandResult> {
+			return call('client_assign_grow', { p_grow: growId });
+		},
+
+		/** Dieses Gerät abmelden. War es das letzte, löscht der Server Bridge-Daten + Verlauf. */
+		async unpair(): Promise<CommandResult> {
+			if (!token) return { ok: false, reason: 'offline' };
+			const { error } = await rpc('client_unpair', { p_client: token });
+			if (error && !/unknown client|invalid client/.test(error)) return { ok: false, reason: error };
+			setToken(null);
+			return { ok: true };
+		},
+	};
+}
+
+export const devicesStore = createDevicesStore();

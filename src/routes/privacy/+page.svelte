@@ -38,6 +38,7 @@
 			<strong>ausschließlich auf deinem Gerät</strong> gespeichert und verarbeitet.
 			Es gibt <strong>keinen Account, keine Cloud und keine Datenübertragung</strong> —
 			<strong>nichts verlässt dein Gerät</strong>. Die App funktioniert vollständig offline.
+			Einzige, freiwillige Ausnahme: die Geräte-Funktion (siehe 3.2).
 		</p>
 	</section>
 
@@ -56,14 +57,31 @@
 		</ul>
 		<p class="text-xs text-gb-text-muted">
 			<strong>Speicherort:</strong> localStorage (Textdaten) + IndexedDB (Fotos) auf deinem Gerät.
-			<strong>Zugriff:</strong> Nur du. Es findet keinerlei Übertragung an einen Server statt.
+			<strong>Zugriff:</strong> Nur du. Grows, Check-ins und Fotos werden an keinen Server übertragen.
+		</p>
+
+		<h3 class="text-sm font-semibold mt-3">3.2 Ausnahme: Geräte-Relay (optional, nur mit gekoppelter Bridge)</h3>
+		<p class="text-sm leading-relaxed">
+			Nur wenn du unter Tools → Geräte eine eigene Bridge (z. B. Raspberry Pi am Zelt) koppelst,
+			laufen folgende Daten über unser Backend (Supabase, EU-Server), damit du Lampe und Abluft
+			auch von unterwegs sehen und steuern kannst:
+		</p>
+		<ul class="text-sm space-y-1 list-disc list-inside text-gb-text-muted leading-relaxed">
+			<li>Klima-Messwerte (Temperatur, Luftfeuchte), Status von Lampe/Abluft, Schaltbefehle</li>
+			<li>Ein zufälliges Geräte-Token (nur als Hash gespeichert) — <strong>kein Konto, keine E-Mail</strong></li>
+		</ul>
+		<p class="text-xs text-gb-text-muted">
+			<strong>Grows, Check-ins und Fotos bleiben immer lokal.</strong><br />
+			<strong>Rechtsgrundlage:</strong> Art. 6 Abs. 1 lit. b DSGVO (Bereitstellung der Geräte-Funktion).<br />
+			<strong>Speicherort:</strong> Supabase EU (Frankfurt am Main, Deutschland).<br />
+			<strong>Speicherdauer:</strong> Messwerte max. 400 Tage; alles wird gelöscht, sobald das letzte Gerät entkoppelt ist.
 		</p>
 	</section>
 
 	<section class="space-y-2">
 		<h2 class="text-lg font-bold">4. Was wir NICHT tun</h2>
 		<ul class="text-sm space-y-1 leading-relaxed">
-			<li>❌ Keine Datenübertragung — nichts verlässt das Gerät</li>
+			<li>❌ Keine Übertragung von Grows, Check-ins oder Fotos — sie verlassen nie das Gerät</li>
 			<li>❌ Kein Account, kein Login, keine Cloud-Synchronisation</li>
 			<li>❌ Kein Foto-Upload, keine KI-/Server-Analyse deiner Fotos</li>
 			<li>❌ Keine Werbung, kein Tracking</li>
