@@ -20,6 +20,43 @@ export const PHASE_TARGETS = {
 
 export type MetricKey = keyof typeof PHASE_TARGETS;
 
+/**
+ * Wochen-/phasengenaues VPD-Optimalband für den Check-in-Moment.
+ *
+ * VPD steigt über den Grow kontinuierlich (Sämling feucht/niedrig → späte Blüte
+ * trocken/hoch), Faustregel ~0,2 kPa/Woche. Werte = Vendor-/Grower-Konsens
+ * (AROYA, Quest, Trimleaf, Toledo, Spider Farmer) — Startwerte zum Anpassen,
+ * keine harte Peer-Review. `opt` = grüner Optimalbereich, `warn` = gelbe Toleranz
+ * außen herum, darüber/darunter kritisch. `null` für Dry/Cure (Trocknung ist
+ * RH-, nicht VPD-gesteuert) oder unbekannte Phase.
+ */
+export interface VpdBand {
+	opt: [number, number];
+	warn: [number, number];
+	stage: string;
+}
+export function vpdBandForWeek(phase: string | null | undefined, week: number | null | undefined): VpdBand | null {
+	const w = Math.max(1, Math.round(week ?? 1));
+	switch (phase) {
+		case 'Seedling':
+		case 'Clone':
+			return { opt: [0.4, 0.8], warn: [0.3, 1.0], stage: 'Sämling/Klon' };
+		case 'Veg':
+			return w <= 2
+				? { opt: [0.8, 1.0], warn: [0.5, 1.3], stage: 'Früh-Veg' }
+				: { opt: [1.0, 1.2], warn: [0.7, 1.4], stage: 'Spät-Veg' };
+		case 'Bloom':
+			if (w <= 2) return { opt: [1.0, 1.25], warn: [0.8, 1.5], stage: 'Blüte Stretch' };
+			if (w <= 4) return { opt: [1.15, 1.4], warn: [0.9, 1.6], stage: 'Blüte früh' };
+			if (w <= 6) return { opt: [1.25, 1.5], warn: [1.0, 1.7], stage: 'Blüte Peak' };
+			return { opt: [1.3, 1.55], warn: [1.0, 1.75], stage: 'Blüte spät' };
+		case 'Flush':
+			return { opt: [1.3, 1.5], warn: [1.0, 1.7], stage: 'Flush' };
+		default:
+			return null; // Dry, Cure, Keimung, unbekannt → kein VPD-Ziel
+	}
+}
+
 /** Liefert das Target-Band für eine Metric+Phase oder null. */
 export function targetFor(metric: MetricKey, phase: string | null | undefined): { min: number; max: number } | null {
 	if (!phase) return null;

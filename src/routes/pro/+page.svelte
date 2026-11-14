@@ -6,7 +6,7 @@
 		<h1 class="text-2xl font-bold mt-2">🌱 Alles freigeschaltet</h1>
 	</div>
 
-	<div class="bg-gb-green/10 border border-gb-green/20 rounded-xl p-5 text-center space-y-3">
+	<div class="bg-gb-green/10 border border-gb-green/20 rounded-2xl p-5 text-center space-y-3 glow-green-sh">
 		<span class="text-4xl block">✓</span>
 		<p class="font-bold text-lg text-gb-green">Alle Funktionen frei</p>
 		<p class="text-sm text-gb-text-muted leading-relaxed">
@@ -16,7 +16,7 @@
 		</p>
 	</div>
 
-	<a href="/" class="block text-center bg-gb-green text-gb-bg font-semibold py-3 rounded-xl text-sm hover:bg-gb-green/80 transition-colors" style="min-height:48px; display:flex; align-items:center; justify-content:center;">
+	<a href="/" class="block text-center grad-green-bg glow-green-sh text-gb-bg font-semibold py-3 rounded-xl text-sm transition-transform active:scale-[0.98]" style="min-height:48px; display:flex; align-items:center; justify-content:center;">
 		Los geht's →
 	</a>
 </div>

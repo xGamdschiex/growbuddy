@@ -41,7 +41,7 @@
 	</div>
 
 	<!-- DLI Ergebnis -->
-	<div class="bg-gb-surface rounded-xl p-6 text-center">
+	<div class="bg-gb-surface rounded-2xl p-6 text-center">
 		<p class="text-5xl font-bold {dliStatus(dli, target)}">{dli.toFixed(1)}</p>
 		<p class="text-sm text-gb-text-muted mt-1">mol/m²/Tag</p>
 		{#if target}
@@ -58,7 +58,7 @@
 				<button
 					onclick={() => { phase = p.key; hours = p.hours; }}
 					class="px-3 rounded-lg text-sm transition-colors
-						{phase === p.key ? 'bg-gb-green text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted hover:text-gb-text'}"
+						{phase === p.key ? 'grad-green-bg text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted hover:text-gb-text'}"
 					style="min-height:44px"
 				>
 					{p.label}
@@ -92,7 +92,7 @@
 
 	<!-- Empfehlung -->
 	{#if target}
-		<div class="bg-gb-surface rounded-xl p-4 space-y-2 text-sm">
+		<div class="bg-gb-surface rounded-2xl p-4 space-y-2 text-sm">
 			<p class="font-medium">{tr('dli.for_target', { min: target.dli_min, max: target.dli_max })}</p>
 			<p class="text-gb-text-muted">{tr('dli.min_ppfd')} <span class="text-gb-text font-medium">{ppfdForDLI(target.dli_min, hours)}</span> µmol/m²/s</p>
 			<p class="text-gb-text-muted">{tr('dli.max_ppfd')} <span class="text-gb-text font-medium">{ppfdForDLI(target.dli_max, hours)}</span> µmol/m²/s</p>
@@ -103,7 +103,7 @@
 	{/if}
 
 	<!-- Info -->
-	<div class="bg-gb-surface rounded-xl p-4 text-sm text-gb-text-muted space-y-2">
+	<div class="bg-gb-surface rounded-2xl p-4 text-sm text-gb-text-muted space-y-2">
 		<p><strong class="text-gb-text">{tr('dli.what_is')}</strong></p>
 		<p>{tr('dli.explanation')}</p>
 	</div>

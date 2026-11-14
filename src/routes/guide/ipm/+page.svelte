@@ -3,6 +3,7 @@
 	import { xpStore } from '$lib/stores/xp';
 	import { t } from '$lib/i18n';
 	import { onMount } from 'svelte';
+	import Banner from '$lib/components/ui/Banner.svelte';
 
 	let tr = $state<any>((k: string) => k);
 
@@ -54,12 +55,12 @@
 	</div>
 
 	<!-- Neem Warning -->
-	<div class="bg-gb-danger/10 border border-gb-danger/20 rounded-lg p-3 text-sm text-gb-danger font-medium">
-		Kein Neem-Öl bei Cannabis! Azadirachtin-Rückstände sind gesundheitsschädlich und bei consumable Cannabis nicht zugelassen.
-	</div>
+	<Banner tone="danger">
+		<p class="font-medium">Kein Neem-Öl bei Cannabis! Azadirachtin-Rückstände sind gesundheitsschädlich und bei consumable Cannabis nicht zugelassen.</p>
+	</Banner>
 
 	<!-- Prevention Overview -->
-	<details class="bg-gb-surface rounded-xl overflow-hidden">
+	<details class="bg-gb-surface rounded-2xl overflow-hidden">
 		<summary class="p-4 cursor-pointer font-semibold flex items-center gap-2 hover:bg-gb-surface-2 transition-colors">
 			<span class="text-lg">🛡️</span>
 			<span>Prävention — Die wichtigste Maßnahme</span>
@@ -113,7 +114,7 @@
 	<h2 class="text-base font-semibold text-gb-text-muted pt-2">Schädlinge & Krankheiten</h2>
 
 	{#each PESTS as pest}
-		<details class="bg-gb-surface rounded-xl overflow-hidden">
+		<details class="bg-gb-surface rounded-2xl overflow-hidden">
 			<summary class="p-4 cursor-pointer hover:bg-gb-surface-2 transition-colors flex items-center gap-3">
 				<span class="text-2xl shrink-0">{pestIcon(pest.id)}</span>
 				<div class="flex-1 min-w-0">
@@ -182,7 +183,7 @@
 	{/each}
 
 	<!-- Biologische Helfer Übersicht -->
-	<details class="bg-gb-surface rounded-xl overflow-hidden">
+	<details class="bg-gb-surface rounded-2xl overflow-hidden">
 		<summary class="p-4 cursor-pointer font-semibold flex items-center gap-2 hover:bg-gb-surface-2 transition-colors">
 			<span class="text-lg">🐞</span>
 			<span>Nützlinge — Biologische Helfer</span>
@@ -230,7 +231,7 @@
 	</details>
 
 	<!-- Bio-Mittel Übersicht -->
-	<details class="bg-gb-surface rounded-xl overflow-hidden">
+	<details class="bg-gb-surface rounded-2xl overflow-hidden">
 		<summary class="p-4 cursor-pointer font-semibold flex items-center gap-2 hover:bg-gb-surface-2 transition-colors">
 			<span class="text-lg">🧪</span>
 			<span>Biologische Mittel — Übersicht</span>

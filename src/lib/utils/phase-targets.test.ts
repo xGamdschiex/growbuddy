@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { PHASE_TARGETS, targetFor, classifyValue, phaseTargetSegments, inRangeStats } from './phase-targets';
+import { PHASE_TARGETS, targetFor, classifyValue, phaseTargetSegments, inRangeStats, vpdBandForWeek, type VpdBand } from './phase-targets';
 
 describe('phase-targets — PHASE_TARGETS', () => {
 	it('hat vpd, temp, rh, ec, ph', () => {
@@ -127,5 +127,69 @@ describe('phase-targets — inRangeStats', () => {
 		const r = inRangeStats('vpd', vals);
 		expect(r.total).toBe(1);
 		expect(r.inRange).toBe(1);
+	});
+});
+
+describe('vpdBandForWeek — wochen-/phasengenaue VPD-Ziele', () => {
+	it('Sämling + Klon = feuchtes Startband 0.4–0.8', () => {
+		for (const p of ['Seedling', 'Clone']) {
+			const b = vpdBandForWeek(p, 1)!;
+			expect(b.opt).toEqual([0.4, 0.8]);
+			expect(b.stage).toBe('Sämling/Klon');
+		}
+	});
+
+	it('Veg steigt von Früh-Veg (W<=2) auf Spät-Veg (W>=3)', () => {
+		expect(vpdBandForWeek('Veg', 1)!.opt).toEqual([0.8, 1.0]);
+		expect(vpdBandForWeek('Veg', 2)!.opt).toEqual([0.8, 1.0]);
+		expect(vpdBandForWeek('Veg', 3)!.opt).toEqual([1.0, 1.2]);
+		expect(vpdBandForWeek('Veg', 6)!.opt).toEqual([1.0, 1.2]);
+	});
+
+	it('Bloom rampt wochenweise hoch (Stretch -> früh -> Peak -> spät)', () => {
+		expect(vpdBandForWeek('Bloom', 1)!.stage).toBe('Blüte Stretch');
+		expect(vpdBandForWeek('Bloom', 2)!.opt).toEqual([1.0, 1.25]);
+		expect(vpdBandForWeek('Bloom', 3)!.opt).toEqual([1.15, 1.4]);
+		expect(vpdBandForWeek('Bloom', 5)!.opt).toEqual([1.25, 1.5]);
+		expect(vpdBandForWeek('Bloom', 8)!.stage).toBe('Blüte spät');
+	});
+
+	it('Flush hat ein eigenes spätes Band', () => {
+		expect(vpdBandForWeek('Flush', 1)!.opt).toEqual([1.3, 1.5]);
+	});
+
+	it('Dry / Cure / unbekannt = kein VPD-Ziel (null)', () => {
+		for (const p of ['Dry', 'Cure', 'Keimung', '', null, undefined]) {
+			expect(vpdBandForWeek(p, 1)).toBeNull();
+		}
+	});
+
+	it('opt liegt immer innerhalb von warn', () => {
+		const cases: Array<[string, number]> = [
+			['Seedling', 1], ['Veg', 1], ['Veg', 4], ['Bloom', 1], ['Bloom', 4], ['Bloom', 9], ['Flush', 1],
+		];
+		for (const [p, w] of cases) {
+			const b = vpdBandForWeek(p, w) as VpdBand;
+			expect(b.warn[0]).toBeLessThanOrEqual(b.opt[0]);
+			expect(b.warn[1]).toBeGreaterThanOrEqual(b.opt[1]);
+		}
+	});
+
+	it('Optimal-Zentren steigen monoton über den Grow (Sämling -> späte Blüte)', () => {
+		const seq: Array<[string, number]> = [
+			['Seedling', 1], ['Veg', 1], ['Veg', 3], ['Bloom', 1], ['Bloom', 3], ['Bloom', 5], ['Bloom', 8],
+		];
+		const centers = seq.map(([p, w]) => {
+			const b = vpdBandForWeek(p, w) as VpdBand;
+			return (b.opt[0] + b.opt[1]) / 2;
+		});
+		for (let i = 1; i < centers.length; i++) {
+			expect(centers[i]).toBeGreaterThanOrEqual(centers[i - 1]);
+		}
+	});
+
+	it('Woche wird geclamped (0 oder negativ = wie W1)', () => {
+		expect(vpdBandForWeek('Veg', 0)!.opt).toEqual([0.8, 1.0]);
+		expect(vpdBandForWeek('Veg', -5)!.opt).toEqual([0.8, 1.0]);
 	});
 });

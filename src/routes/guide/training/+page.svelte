@@ -2,6 +2,7 @@
 	import { xpStore } from '$lib/stores/xp';
 	import { t } from '$lib/i18n';
 	import { onMount } from 'svelte';
+	import Banner from '$lib/components/ui/Banner.svelte';
 
 	let tr = $state<any>((k: string) => k);
 
@@ -267,12 +268,12 @@
 		<p class="text-gb-text-muted text-sm">Alle Techniken — wann, wie, für wen</p>
 	</div>
 
-	<div class="bg-gb-warning/10 border border-gb-warning/20 rounded-lg p-3 text-sm text-gb-warning">
-		<strong>Autoflowers:</strong> NUR LST und ScrOG! Kein Topping, kein HST — Autos haben keine Zeit zur Erholung.
-	</div>
+	<Banner tone="warn">
+		<p><strong>Autoflowers:</strong> NUR LST und ScrOG! Kein Topping, kein HST — Autos haben keine Zeit zur Erholung.</p>
+	</Banner>
 
 	<!-- Legende -->
-	<div class="bg-gb-surface rounded-xl p-3 space-y-2">
+	<div class="bg-gb-surface rounded-2xl p-3 space-y-2">
 		<p class="text-xs font-semibold text-gb-text-muted uppercase tracking-wide">Legende</p>
 		<div class="flex flex-wrap gap-2 text-xs">
 			<span class="px-2 py-0.5 rounded bg-gb-green/20 text-gb-green">LST — Low Stress</span>
@@ -288,7 +289,7 @@
 	<!-- Techniken -->
 	<div class="space-y-3">
 		{#each techniques as tech}
-			<details class="bg-gb-surface rounded-xl overflow-hidden group">
+			<details class="bg-gb-surface rounded-2xl overflow-hidden group">
 				<summary class="p-4 cursor-pointer select-none list-none flex items-start justify-between gap-2 hover:bg-gb-surface-2 transition-colors">
 					<div class="flex-1">
 						<p class="font-medium">{tech.name}</p>

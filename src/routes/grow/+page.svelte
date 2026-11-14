@@ -7,6 +7,7 @@
 	import { phaseStyle } from '$lib/utils/phase-colors';
 	import { summarizeStrains, totalPlantCount } from '$lib/utils/grow-strains';
 	import { phaseHex, growProgressPct } from '$lib/utils/grow-progress';
+	import Chip from '$lib/components/ui/Chip.svelte';
 
 	let tr = $state<(key: string, params?: Record<string, string | number>) => string>((k) => k);
 	let active: Grow[] = $state([]);
@@ -57,19 +58,19 @@
 			<h1 class="text-xl font-bold">{tr('grow.title')}</h1>
 			<p class="text-gb-text-muted text-sm">{tr('grow.active_sub', { active: active.length, harvested: harvested.length })}</p>
 		</div>
-		<a href="/grow/new" class="bg-gb-green text-gb-bg font-semibold text-sm px-4 py-2 rounded-lg hover:bg-gb-green-light transition-colors">
+		<a href="/grow/new" class="grad-green-bg text-gb-bg font-semibold text-sm px-4 py-2 rounded-lg transition-transform active:scale-95">
 			{tr('grow.new_short')}
 		</a>
 	</div>
 
 	{#if !hasGrows}
 		<!-- Empty State -->
-		<div class="bg-gb-surface rounded-xl p-8 text-center">
+		<div class="bg-gb-surface rounded-2xl p-8 text-center">
 			<svg class="w-16 h-16 text-gb-border mx-auto mb-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1">
 				<path d="M12 22V16m0 0c-2-4-6-6-10-6 4 0 8-2 10-6 2 4 6 6 10 6-4 0-8 2-10 6z" />
 			</svg>
 			<p class="text-gb-text-muted mb-4">{tr('grow.no_grows')}</p>
-			<a href="/grow/new" class="inline-block bg-gb-green text-gb-bg font-semibold text-sm px-5 py-2.5 rounded-lg hover:bg-gb-green-light transition-colors">
+			<a href="/grow/new" class="inline-block grad-green-bg text-gb-bg font-semibold text-sm px-5 py-2.5 rounded-lg transition-transform active:scale-95">
 				{tr('grow.start_first')}
 			</a>
 		</div>
@@ -77,13 +78,13 @@
 		<!-- Aktive Grows -->
 		{#if active.length > 0}
 			<div class="space-y-3 stagger-children">
-				<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">{tr('grow.active')}</h2>
+				<h2 class="t-section">{tr('grow.active')}</h2>
 				{#each active as grow}
 					{@const photo = latestPhoto(grow)}
 					{@const phase = currentPhase(grow)}
 					{@const ps = phaseStyle(phase)}
 					{@const prog = growProgressPct(grow, growDays(grow))}
-					<a href="/grow/{grow.id}" class="block bg-gb-surface rounded-xl overflow-hidden hover:bg-gb-surface-2 transition-colors">
+					<a href="/grow/{grow.id}" class="block bg-gb-surface rounded-2xl overflow-hidden hover:bg-gb-surface-2 transition-colors">
 						<div class="flex gap-3 p-3">
 							<!-- Hero-Thumbnail -->
 							<div class="w-20 h-20 rounded-lg shrink-0 overflow-hidden flex items-center justify-center {ps.bgSoft}">
@@ -120,10 +121,10 @@
 		<!-- Geerntete Grows -->
 		{#if harvested.length > 0}
 			<div class="space-y-3 stagger-children">
-				<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">{tr('grow.harvested')}</h2>
+				<h2 class="t-section">{tr('grow.harvested')}</h2>
 				{#each harvested as grow}
 					{@const photo = latestPhoto(grow)}
-					<a href="/grow/{grow.id}" class="block bg-gb-surface rounded-xl overflow-hidden hover:bg-gb-surface-2 transition-colors">
+					<a href="/grow/{grow.id}" class="block bg-gb-surface rounded-2xl overflow-hidden hover:bg-gb-surface-2 transition-colors">
 						<div class="flex gap-3 p-3">
 							<div class="w-20 h-20 rounded-lg shrink-0 overflow-hidden flex items-center justify-center bg-gb-surface-2">
 								{#if photo}
@@ -139,9 +140,7 @@
 								</div>
 								<div class="flex items-center gap-2 mt-1">
 									{#if grow.yield_g}
-										<span class="text-[11px] text-gb-green bg-gb-green/15 px-2 py-0.5 rounded-full font-medium">
-											🏆 {grow.yield_g}g
-										</span>
+										<Chip tone="green">🏆 {grow.yield_g}g</Chip>
 									{/if}
 									{#if grow.grow_score != null}
 										<span class="text-[11px] text-gb-text-muted">Score {grow.grow_score}</span>

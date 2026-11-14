@@ -8,6 +8,8 @@
 	import type { Locale } from '$lib/i18n';
 	import { ACHIEVEMENTS } from '$lib/data/achievements';
 	import CountUp from '$lib/components/CountUp.svelte';
+	import Card from '$lib/components/ui/Card.svelte';
+	import StatTile from '$lib/components/ui/StatTile.svelte';
 	import { downloadBackup, importBackup, readFileAsText } from '$lib/utils/backup';
 	import { markBackupDone } from '$lib/utils/backup-reminder';
 	import { toastStore } from '$lib/stores/toast';
@@ -79,41 +81,34 @@
 	</div>
 
 	<!-- Level Card -->
-	<div class="bg-gb-surface rounded-xl p-6 text-center">
+	<Card tone="green" glow pad="lg">
+		<div class="text-center">
 		<div class="w-20 h-20 rounded-full bg-gb-green/10 border-2 border-gb-green mx-auto flex items-center justify-center mb-3">
 			<span class="text-3xl">{level.icon}</span>
 		</div>
 		<p class="font-bold text-lg">{level.name}</p>
 		<p class="text-sm text-gb-text-muted">{tr('profile.level', { level: level.level, xp: xp.total_xp ?? 0 })}</p>
 		<div class="mt-3 bg-gb-bg rounded-full h-2 overflow-hidden">
-			<div class="bg-gb-green h-full rounded-full transition-all duration-500 bar-grow" style="width: {progress.percent}%"></div>
+			<div class="grad-green-bg h-full rounded-full transition-all duration-500 bar-grow" style="width: {progress.percent}%"></div>
 		</div>
 		{#if progress.needed > 0}
 			<p class="text-xs text-gb-text-muted mt-1">{tr('profile.xp_to_next', { current: progress.current, needed: progress.needed })}</p>
 		{:else}
 			<p class="text-xs text-gb-green mt-1">{tr('profile.max_level')}</p>
 		{/if}
-	</div>
+		</div>
+	</Card>
 
 	<!-- Stats -->
 	<div class="grid grid-cols-3 gap-3 stagger-children">
-		<div class="bg-gb-surface rounded-xl p-3 text-center">
-			<p class="text-2xl font-bold"><CountUp value={grows} /></p>
-			<p class="text-xs text-gb-text-muted">{tr('profile.grows')}</p>
-		</div>
-		<div class="bg-gb-surface rounded-xl p-3 text-center">
-			<p class="text-2xl font-bold"><CountUp value={harvests} /></p>
-			<p class="text-xs text-gb-text-muted">{tr('profile.harvests')}</p>
-		</div>
-		<div class="bg-gb-surface rounded-xl p-3 text-center">
-			<p class="text-2xl font-bold"><CountUp value={growState.checkins.length} /></p>
-			<p class="text-xs text-gb-text-muted">{tr('grow.checkins')}</p>
-		</div>
+		<StatTile emoji="🌱" value={grows} label={tr('profile.grows')} tone="green" glow={false} />
+		<StatTile emoji="✂️" value={harvests} label={tr('profile.harvests')} tone="purple" glow={false} />
+		<StatTile emoji="📸" value={growState.checkins.length} label={tr('grow.checkins')} tone="water" glow={false} />
 	</div>
 
 	<!-- Achievements -->
 	<div>
-		<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide mb-3">
+		<h2 class="t-section mb-3">
 			{tr('profile.achievements')} ({unlockedIds.size}/{ACHIEVEMENTS.length})
 		</h2>
 		<div class="grid grid-cols-3 gap-3 stagger-children">
@@ -150,7 +145,7 @@
 	</div>
 
 	<!-- Einstellungen -->
-	<a href="/settings" class="block bg-gb-surface rounded-xl p-4 hover:bg-gb-surface-2 transition-colors">
+	<a href="/settings" class="block bg-gb-surface rounded-2xl p-4 hover:bg-gb-surface-2 transition-colors">
 		<div class="flex items-center justify-between">
 			<div>
 				<p class="font-medium text-sm">⚙️ {tr('profile.settings')}</p>
@@ -161,7 +156,7 @@
 	</a>
 
 	<!-- About / Beta-Info / Feedback-Channel -->
-	<a href="/about" class="block bg-gb-surface rounded-xl p-4 hover:bg-gb-surface-2 transition-colors">
+	<a href="/about" class="block bg-gb-surface rounded-2xl p-4 hover:bg-gb-surface-2 transition-colors">
 		<div class="flex items-center justify-between">
 			<div>
 				<p class="font-medium text-sm">ℹ️ Über GrowBuddy</p>
@@ -173,8 +168,8 @@
 
 	<!-- Daten-Backup -->
 	<div class="space-y-3">
-		<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">Daten</h2>
-		<div class="bg-gb-surface rounded-xl p-4 space-y-3">
+		<h2 class="t-section">Daten</h2>
+		<div class="bg-gb-surface rounded-2xl p-4 space-y-3">
 			<!-- Backup Buttons (v1.3.81: 40→44px Touch-Target) -->
 			<div class="flex gap-3">
 				<button onclick={async () => {

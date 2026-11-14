@@ -130,7 +130,7 @@
 
 	{#if line}
 		<!-- Line-Meta -->
-		<div class="bg-gb-surface rounded-xl p-3 space-y-1 text-xs">
+		<div class="bg-gb-surface rounded-2xl p-3 space-y-1 text-xs">
 			<div class="flex flex-wrap gap-x-4 gap-y-1 text-gb-text-muted">
 				<span><b class="text-gb-text">Typ:</b> {line.typ}</span>
 				<span><b class="text-gb-text">Medien:</b> {line.medien.join(', ')}</span>
@@ -143,7 +143,7 @@
 		<!-- Bloom-Wochen-Slider (nur wenn Bloom-Phase vorhanden) -->
 		{#if line.phasen.find(p => p.name === 'Bloom')}
 			{@const bp = line.phasen.find(p => p.name === 'Bloom')!}
-			<div class="bg-gb-surface rounded-xl p-3">
+			<div class="bg-gb-surface rounded-2xl p-3">
 				<div class="flex items-baseline justify-between mb-1">
 					<label for="schema-bloom-weeks" class="text-xs text-gb-text-muted">{tr('calc.total_weeks_label')}</label>
 					<span class="text-[11px] text-gb-text-muted">Schema: {bp.schema_wochen}W · Max: {bp.max_wochen}W</span>
@@ -172,7 +172,7 @@
 							({phaseConf.schema_wochen}W Schema, max {phaseConf.max_wochen}W)
 						</span>
 					</h2>
-					<div class="bg-gb-surface rounded-xl overflow-x-auto">
+					<div class="bg-gb-surface rounded-2xl overflow-x-auto">
 						<table class="w-full text-xs">
 							<thead class="text-gb-text-muted border-b border-gb-border">
 								<tr>
@@ -202,14 +202,14 @@
 										<td class="px-2 py-2 font-semibold">
 											{row.woche}
 											{#if row.hasOverride}
-												<span class="block text-[9px] text-gb-accent leading-tight" title={tr('schema.row_overridden')}>✏️</span>
+												<span class="block text-[10px] text-gb-accent leading-tight" title={tr('schema.row_overridden')}>✏️</span>
 											{/if}
 											{#if row.isScaled}
-												<span class="block text-[9px] text-gb-accent leading-tight" title={row.kindLabel}>
+												<span class="block text-[10px] text-gb-accent leading-tight" title={row.kindLabel}>
 													{row.schema.kind === 'fade' ? '↓ Fade' : '↻ Peak'}
 												</span>
 											{:else if row.schema.kind === 'fade'}
-												<span class="block text-[9px] text-gb-text-muted leading-tight">Fade</span>
+												<span class="block text-[10px] text-gb-text-muted leading-tight">Fade</span>
 											{/if}
 										</td>
 										<td class="px-2 py-2 text-right">{fmtNum(row.schema.ec_ziel)}</td>
@@ -244,7 +244,7 @@
 
 		<!-- Line-Hinweise -->
 		{#if line.hinweise && line.hinweise.length > 0}
-			<div class="bg-gb-surface rounded-xl p-3 space-y-1">
+			<div class="bg-gb-surface rounded-2xl p-3 space-y-1">
 				<h3 class="text-xs font-semibold text-gb-text-muted uppercase tracking-wide">Hinweise</h3>
 				<ul class="text-xs text-gb-text space-y-1 list-disc list-inside">
 					{#each line.hinweise as h}

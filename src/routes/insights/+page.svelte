@@ -4,6 +4,7 @@
 	import { isPro } from '$lib/stores/pro';
 	import { t } from '$lib/i18n';
 	import { onMount } from 'svelte';
+	import Card from '$lib/components/ui/Card.svelte';
 
 	let tr: (key: string, params?: Record<string, string | number>) => string = $state((k: string) => k);
 	let growState: GrowState = $state({ grows: [], checkins: [] });
@@ -123,30 +124,30 @@
 	{:else}
 
 	<!-- Totals -->
-	<div class="grid grid-cols-2 gap-3">
-		<div class="bg-gb-surface rounded-xl p-3">
+	<div class="grid grid-cols-2 gap-3 stagger-children">
+		<Card tone="green" glow pad="sm">
 			<p class="text-xs text-gb-text-muted">Gesamt Grows</p>
-			<p class="text-2xl font-bold mt-1">{totals.grows}</p>
+			<p class="text-2xl font-bold mt-1 text-gb-green">{totals.grows}</p>
 			<p class="text-[11px] text-gb-text-muted">{totals.harvested} geerntet</p>
-		</div>
-		<div class="bg-gb-surface rounded-xl p-3">
+		</Card>
+		<Card tone="purple" glow pad="sm">
 			<p class="text-xs text-gb-text-muted">Σ Yield</p>
-			<p class="text-2xl font-bold mt-1">{totals.totalYield.toFixed(0)}<span class="text-sm font-normal text-gb-text-muted ml-1">g</span></p>
+			<p class="text-2xl font-bold mt-1 text-gb-accent">{totals.totalYield.toFixed(0)}<span class="text-sm font-normal text-gb-text-muted ml-1">g</span></p>
 			<p class="text-[11px] text-gb-text-muted">{totals.uniqueStrains} Strains</p>
-		</div>
-		<div class="bg-gb-surface rounded-xl p-3">
+		</Card>
+		<Card tone="water" glow pad="sm">
 			<p class="text-xs text-gb-text-muted">Check-ins</p>
-			<p class="text-2xl font-bold mt-1">{totals.totalCheckins}</p>
-		</div>
-		<div class="bg-gb-surface rounded-xl p-3">
+			<p class="text-2xl font-bold mt-1 text-gb-water">{totals.totalCheckins}</p>
+		</Card>
+		<Card tone="warn" glow pad="sm">
 			<p class="text-xs text-gb-text-muted">Ø Grow-Score</p>
-			<p class="text-2xl font-bold mt-1">{totals.avgScore !== null ? totals.avgScore.toFixed(0) : '—'}</p>
-		</div>
+			<p class="text-2xl font-bold mt-1 text-gb-warning">{totals.avgScore !== null ? totals.avgScore.toFixed(0) : '—'}</p>
+		</Card>
 	</div>
 
 	<!-- Strain-Stats -->
 	<div class="space-y-2">
-		<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">Pro Strain</h2>
+		<h2 class="t-section">Pro Strain</h2>
 		{#if strainStats.length === 0}
 			<p class="text-gb-text-muted text-sm bg-gb-surface rounded-xl p-4 text-center">
 				Noch keine Grows angelegt. Sobald du erste Grows erntest, erscheinen hier deine Strain-Stats.
@@ -193,7 +194,7 @@
 	<!-- Phase-Verteilung -->
 	{#if activePhase.length > 0}
 		<div class="space-y-2">
-			<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">Check-ins nach Phase</h2>
+			<h2 class="t-section">Check-ins nach Phase</h2>
 			<div class="bg-gb-surface rounded-xl p-3 space-y-2">
 				{#each activePhase as [phase, count]}
 					{@const max = activePhase[0][1]}
@@ -211,7 +212,7 @@
 
 	<!-- Pro Teaser für Predict -->
 	{#if !userIsPro && strainStats.length > 0}
-		<div class="bg-gradient-to-br from-gb-accent/15 to-gb-accent/5 border border-gb-accent/30 rounded-xl p-4">
+		<div class="bg-gradient-to-br from-gb-accent/15 to-gb-accent/5 border border-gb-accent/30 rounded-2xl p-4">
 			<div class="flex items-start gap-3">
 				<div class="text-2xl">🔮</div>
 				<div class="flex-1">

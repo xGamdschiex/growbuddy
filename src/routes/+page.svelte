@@ -3,7 +3,8 @@
 	import { complianceStatus } from '$lib/stores/household';
 	import { currentStreak, hasCheckinToday, streakMultiplier, streakInDanger, streakStore } from '$lib/stores/streak';
 	import DailyCheckin from '$lib/components/DailyCheckin.svelte';
-	import CountUp from '$lib/components/CountUp.svelte';
+	import Card from '$lib/components/ui/Card.svelte';
+	import StatTile from '$lib/components/ui/StatTile.svelte';
 	import { t } from '$lib/i18n';
 	import { onMount } from 'svelte';
 	import type { Grow, CheckIn } from '$lib/stores/grow';
@@ -57,11 +58,11 @@
 	<!-- Header -->
 	<div class="flex items-center justify-between">
 		<div>
-			<h1 class="text-2xl font-bold">{tr('home.title')}</h1>
+			<h1 class="text-2xl font-bold tracking-tight">{tr('home.title')}</h1>
 			<p class="text-gb-text-muted text-sm">{tr('home.subtitle')}</p>
 		</div>
 		<a href="/profile" aria-label="Profil"
-			class="relative w-10 h-10 rounded-full bg-gb-surface-2 flex items-center justify-center hover:bg-gb-surface transition-colors shrink-0">
+			class="relative w-10 h-10 rounded-full bg-gb-surface-2 flex items-center justify-center hover:bg-gb-surface transition-colors shrink-0 ring-1 ring-gb-green/20">
 			<svg class="w-5 h-5 text-gb-green" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
 				<path d="M12 22V16m0 0c-2-4-6-6-10-6 4 0 8-2 10-6 2 4 6 6 10 6-4 0-8 2-10 6z" />
 			</svg>
@@ -74,12 +75,12 @@
 			<DailyCheckin onDone={closeCheckin} onCancel={closeCheckin} compact={false} />
 		{:else if doneToday}
 			<!-- Done Today: Streak-Feier -->
-			<div class="bg-gradient-to-br from-gb-green/20 to-gb-green/5 border border-gb-green/30 rounded-xl p-5">
+			<Card tone="green" glow pad="lg">
 				<div class="flex items-center gap-3">
-					<div class="w-12 h-12 rounded-full bg-gb-green/20 flex items-center justify-center text-2xl">
+					<div class="w-12 h-12 rounded-full bg-gb-green/20 flex items-center justify-center text-2xl shrink-0">
 						✅
 					</div>
-					<div class="flex-1">
+					<div class="flex-1 min-w-0">
 						<p class="font-bold">Check-in erledigt</p>
 						<p class="text-xs text-gb-text-muted">
 							{#if streakInfo.current > 0}
@@ -90,71 +91,67 @@
 						</p>
 					</div>
 					<button onclick={openCheckin}
-						class="bg-gb-surface-2 text-gb-text-muted text-xs px-3 py-1.5 rounded-lg hover:text-gb-text">
+						class="bg-gb-surface-2 text-gb-text-muted text-xs px-3 py-1.5 rounded-lg hover:text-gb-text shrink-0">
 						+ Weiterer
 					</button>
 				</div>
-			</div>
+			</Card>
 		{:else}
 			<!-- Check-in Call-to-Action -->
-			<button onclick={openCheckin}
-				class="w-full text-left bg-gradient-to-br {danger ? 'from-gb-warning/20 to-gb-warning/5 border-gb-warning/40' : 'from-gb-green/20 to-gb-green/5 border-gb-green/30'} border rounded-xl p-5 hover:opacity-95 transition-opacity">
-				<div class="flex items-center gap-3">
-					<div class="w-12 h-12 rounded-full {danger ? 'bg-gb-warning/20' : 'bg-gb-green/20'} flex items-center justify-center text-2xl">
-						{danger ? '⏰' : '📸'}
+			<button onclick={openCheckin} class="w-full text-left block">
+				<Card tone={danger ? 'warn' : 'green'} glow interactive={false} pad="lg">
+					<div class="flex items-center gap-3">
+						<div class="w-12 h-12 rounded-full {danger ? 'bg-gb-warning/20' : 'bg-gb-green/20'} flex items-center justify-center text-2xl shrink-0">
+							{danger ? '⏰' : '📸'}
+						</div>
+						<div class="flex-1 min-w-0">
+							<p class="font-bold">
+								{danger ? 'Streak in Gefahr!' : 'Heutiger Check-in'}
+							</p>
+							<p class="text-xs text-gb-text-muted">
+								{#if streakInfo.current > 0}
+									🔥 {streakInfo.current} Tage · {multiplier}x XP wenn du heute checkst
+								{:else}
+									Starte deinen ersten Streak — Foto + Werte eingeben
+								{/if}
+							</p>
+						</div>
+						<span class="text-gb-text-muted shrink-0">→</span>
 					</div>
-					<div class="flex-1 min-w-0">
-						<p class="font-bold">
-							{danger ? 'Streak in Gefahr!' : 'Heutiger Check-in'}
-						</p>
-						<p class="text-xs text-gb-text-muted">
-							{#if streakInfo.current > 0}
-								🔥 {streakInfo.current} Tage · {multiplier}x XP wenn du heute checkst
-							{:else}
-								Starte deinen ersten Streak — Foto + Werte eingeben
-							{/if}
-						</p>
-					</div>
-					<span class="text-gb-text-muted">→</span>
-				</div>
+				</Card>
 			</button>
 		{/if}
 	{/if}
 
 	<!-- Quick Stats -->
 	<div class="grid grid-cols-3 gap-3 stagger-children">
-		<div class="bg-gb-green/10 border border-gb-green/15 rounded-xl p-3 text-center">
-			<div class="text-base leading-none mb-1" aria-hidden="true">🌱</div>
-			<p class="text-2xl font-bold text-gb-green leading-none"><CountUp value={active.length} /></p>
-			<p class="text-xs text-gb-text-muted mt-1">{tr('home.active_grows')}</p>
-			{#if active.length > 0}
-				<p class="text-[10px] text-gb-text-muted mt-0.5">{compliance.current} {compliance.current === 1 ? 'Pflanze' : 'Pflanzen'}</p>
-			{/if}
-		</div>
-		<div class="bg-gb-accent/10 border border-gb-accent/15 rounded-xl p-3 text-center">
-			<div class="text-base leading-none mb-1" aria-hidden="true">✂️</div>
-			<p class="text-2xl font-bold text-gb-accent leading-none"><CountUp value={harvestCount} /></p>
-			<p class="text-xs text-gb-text-muted mt-1">{tr('home.harvests')}</p>
-			{#if bestYield > 0}
-				<p class="text-[10px] text-gb-green mt-0.5">🏆 {bestYield}g</p>
-			{/if}
-		</div>
-		<div class="bg-gb-warning/10 border border-gb-warning/15 rounded-xl p-3 text-center">
-			<!-- v1.4.8: 🔥 mit dynamic pulse je nach Streak-Level -->
-			<div class="text-base leading-none mb-1 {streakInfo.current >= 14 ? 'flame-high' : streakInfo.current >= 4 ? 'flame-med' : streakInfo.current > 0 ? 'flame-low' : ''}" aria-hidden="true">🔥</div>
-			<p class="text-2xl font-bold text-gb-warning leading-none"><CountUp value={streakInfo.current} /></p>
-			<p class="text-xs text-gb-text-muted mt-1">{tr('home.streak')}</p>
-			{#if longestStreak > streakInfo.current && longestStreak > 0}
-				<p class="text-[10px] text-gb-text-muted mt-0.5">best {longestStreak}</p>
-			{/if}
-		</div>
+		<StatTile
+			emoji="🌱"
+			value={active.length}
+			label={tr('home.active_grows')}
+			tone="green"
+			sub={active.length > 0 ? `${compliance.current} ${compliance.current === 1 ? 'Pflanze' : 'Pflanzen'}` : ''}
+		/>
+		<StatTile
+			emoji="✂️"
+			value={harvestCount}
+			label={tr('home.harvests')}
+			tone="purple"
+			sub={bestYield > 0 ? `🏆 ${bestYield}g` : ''}
+		/>
+		<StatTile
+			emoji="🔥"
+			value={streakInfo.current}
+			label={tr('home.streak')}
+			tone="warn"
+			emojiClass={streakInfo.current >= 14 ? 'flame-high' : streakInfo.current >= 4 ? 'flame-med' : streakInfo.current > 0 ? 'flame-low' : ''}
+			sub={longestStreak > streakInfo.current && longestStreak > 0 ? `best ${longestStreak}` : ''}
+		/>
 	</div>
 
 	<!-- Compliance: Pflanzen-Limit (DE KCanG, je Erwachsener 3 Pflanzen) -->
 	{#if active.length > 0}
-		<a href="/settings"
-			class="block rounded-xl p-3 border transition-colors
-				{compliance.over ? 'bg-gb-warning/10 border-gb-warning/40 hover:bg-gb-warning/15' : 'bg-gb-surface border-transparent hover:bg-gb-surface-2'}">
+		<Card href="/settings" tone={compliance.over ? 'warn' : ''} pad="sm">
 			<div class="flex items-center justify-between gap-3">
 				<div class="flex items-center gap-2 min-w-0">
 					<span class="text-lg shrink-0">{compliance.over ? '⚠️' : '🌿'}</span>
@@ -171,13 +168,13 @@
 					{compliance.current}/{compliance.limit}
 				</span>
 			</div>
-		</a>
+		</Card>
 	{/if}
 
 	<!-- Aktive Grows -->
 	{#if active.length > 0}
 		<div class="space-y-2">
-			<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">{tr('home.active_grows_title')}</h2>
+			<h2 class="t-section">{tr('home.active_grows_title')}</h2>
 			{#each active as grow}
 				{@const growCheckins = storeVal.grows.find((g: any) => g.id === grow.id) ? (storeVal as any).checkins?.filter((c: CheckIn) => c.grow_id === grow.id) ?? [] : []}
 				{@const days = totalGrowDays(grow, growCheckins)}
@@ -185,7 +182,7 @@
 				{@const phase = currentPhasePosition(grow, growCheckins).phase}
 				{@const ps = phaseStyle(phase)}
 				{@const prog = growProgressPct(grow, days)}
-				<a href="/grow/{grow.id}" class="block bg-gb-surface rounded-xl p-4 hover:bg-gb-surface-2 transition-colors">
+				<Card href="/grow/{grow.id}" pad="md">
 					<div class="flex items-center justify-between mb-2 gap-2">
 						<div class="min-w-0">
 							<p class="font-semibold truncate">{grow.name}</p>
@@ -220,62 +217,63 @@
 					{:else}
 						<p class="text-xs text-gb-text-muted">{tr('home.no_checkin')}</p>
 					{/if}
-				</a>
+				</Card>
 			{/each}
 		</div>
 	{:else}
 		<!-- Empty-State: noch keine Grows -->
-		<a href="/grow/new"
-			class="block bg-gradient-to-br from-gb-green/15 to-gb-green/5 border border-gb-green/30 rounded-xl p-5 text-center hover:opacity-95 transition-opacity">
-			<div class="text-4xl mb-2">🌱</div>
-			<p class="font-bold text-base">Starte deinen ersten Grow</p>
-			<p class="text-xs text-gb-text-muted mt-1">Lege Strain, Medium und Phase fest — dann täglich Check-in machen.</p>
-			<span class="inline-block mt-3 bg-gb-green text-gb-bg font-semibold text-sm px-4 py-2 rounded-lg">+ Neuer Grow</span>
-		</a>
+		<Card href="/grow/new" tone="green" glow pad="lg">
+			<div class="text-center">
+				<div class="text-4xl mb-2 idle-sway">🌱</div>
+				<p class="font-bold text-base">Starte deinen ersten Grow</p>
+				<p class="text-xs text-gb-text-muted mt-1">Lege Strain, Medium und Phase fest — dann täglich Check-in machen.</p>
+				<span class="inline-block mt-3 text-gb-bg font-semibold text-sm px-4 py-2 rounded-lg" style="background:var(--grad-green)">+ Neuer Grow</span>
+			</div>
+		</Card>
 	{/if}
 
 	<!-- Quick Actions -->
 	<div class="space-y-2">
-		<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">{tr('home.quick_actions')}</h2>
+		<h2 class="t-section">{tr('home.quick_actions')}</h2>
 		<!-- Grow-Aktionen → Tools (Calc, VPD) → Browse (Insights) -->
 		<div class="grid grid-cols-2 gap-3 stagger-children">
-			<a href="/grow/new" class="bg-gb-green/10 border border-gb-green/20 rounded-xl p-4 hover:bg-gb-green/20 transition-colors">
+			<Card href="/grow/new" tone="green" glow pad="md">
 				<svg class="w-6 h-6 text-gb-green mb-2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
 					<path d="M12 5v14m-7-7h14" />
 				</svg>
 				<p class="font-medium text-sm">{tr('home.new_grow')}</p>
 				<p class="text-xs text-gb-text-muted">{tr('home.start_grow')}</p>
-			</a>
-			<a href="/calc" class="bg-gb-accent/10 border border-gb-accent/20 rounded-xl p-4 hover:bg-gb-accent/20 transition-colors">
+			</Card>
+			<Card href="/calc" tone="purple" pad="md">
 				<svg class="w-6 h-6 text-gb-accent mb-2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
 					<path d="M9 3h6m-5 0v6.5L4 18a1 1 0 001 1h14a1 1 0 001-1l-6-8.5V3m-4 0h4" />
 				</svg>
 				<p class="font-medium text-sm">{tr('home.calc')}</p>
 				<p class="text-xs text-gb-text-muted">{tr('home.calc_sub')}</p>
-			</a>
-			<a href="/tools/vpd" class="bg-gb-warning/10 border border-gb-warning/20 rounded-xl p-4 hover:bg-gb-warning/20 transition-colors">
+			</Card>
+			<Card href="/tools/vpd" tone="warn" pad="md">
 				<svg class="w-6 h-6 text-gb-warning mb-2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
 					<path d="M12 9v3m0 0v3m0-3h3m-3 0H9m12 0a9 9 0 11-18 0 9 9 0 0118 0z" />
 				</svg>
 				<p class="font-medium text-sm">{tr('home.vpd')}</p>
 				<p class="text-xs text-gb-text-muted">{tr('home.vpd_sub')}</p>
-			</a>
-			<a href="/insights" class="bg-gb-green/10 border border-gb-green/20 rounded-xl p-4 hover:bg-gb-green/20 transition-colors">
-				<svg class="w-6 h-6 text-gb-green mb-2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+			</Card>
+			<Card href="/insights" tone="water" pad="md">
+				<svg class="w-6 h-6 text-gb-water mb-2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
 					<path d="M3 3v18h18M7 14l4-4 4 4 5-5" />
 				</svg>
 				<p class="font-medium text-sm">Insights</p>
 				<p class="text-xs text-gb-text-muted">Strain-Stats &amp; Trends</p>
-			</a>
+			</Card>
 		</div>
 	</div>
 
 	<!-- Last Harvests -->
 	{#if harvested.length > 0}
 		<div class="space-y-2">
-			<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">{tr('home.last_harvests')}</h2>
+			<h2 class="t-section">{tr('home.last_harvests')}</h2>
 			{#each harvested.slice(0, 3) as grow}
-				<a href="/grow/{grow.id}" class="block bg-gb-surface rounded-xl p-4 hover:bg-gb-surface-2 transition-colors">
+				<Card href="/grow/{grow.id}" pad="md">
 					<div class="flex items-center justify-between">
 						<div>
 							<p class="font-semibold">{grow.name}</p>
@@ -290,7 +288,7 @@
 							{/if}
 						</div>
 					</div>
-				</a>
+				</Card>
 			{/each}
 		</div>
 	{/if}

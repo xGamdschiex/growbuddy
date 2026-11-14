@@ -26,7 +26,7 @@
 	</div>
 
 	<!-- App-Identität -->
-	<div class="bg-gb-surface rounded-xl p-5 text-center space-y-3">
+	<div class="bg-gb-surface rounded-2xl p-5 text-center space-y-3">
 		<div class="text-5xl"><span class="idle-sway">🌱</span></div>
 		<div>
 			<p class="font-bold text-lg">GrowBuddy</p>
@@ -41,7 +41,7 @@
 	<!-- v1.4.0: Beta-Disclaimer-Card entfernt — Pill oben sagt es schon, Doppelung war Unfertig-Eindruck. -->
 
 	<!-- Tester-Feedback-Channel -->
-	<div class="bg-gb-surface rounded-xl p-4 space-y-3">
+	<div class="bg-gb-surface rounded-2xl p-4 space-y-3">
 		<p class="font-semibold text-sm">💬 Feedback &amp; Bug-Reports</p>
 		<p class="text-xs text-gb-text-muted leading-relaxed">
 			Dein Feedback hilft uns, GrowBuddy bis zum offiziellen Release zu polieren.
@@ -56,7 +56,7 @@
 	</div>
 
 	<!-- Datenschutz + Rechtliches -->
-	<div class="bg-gb-surface rounded-xl p-4 space-y-3">
+	<div class="bg-gb-surface rounded-2xl p-4 space-y-3">
 		<p class="font-semibold text-sm">🔒 Datenschutz &amp; Rechtliches</p>
 		<div class="space-y-2 text-xs">
 			<div class="flex justify-between items-center">
@@ -79,7 +79,7 @@
 	</div>
 
 	<!-- Tech-Stack (für Tester-Transparenz) -->
-	<div class="bg-gb-surface rounded-xl p-4 space-y-2">
+	<div class="bg-gb-surface rounded-2xl p-4 space-y-2">
 		<p class="font-semibold text-sm">⚙️ Tech</p>
 		<div class="text-xs text-gb-text-muted space-y-1">
 			<div class="flex justify-between"><span>App</span><span>SvelteKit · Capacitor</span></div>

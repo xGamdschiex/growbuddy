@@ -17,6 +17,7 @@
 		{ value: '100x100', label: '100×100 cm' },
 		{ value: '120x60', label: '120×60 cm' },
 		{ value: '120x120', label: '120×120 cm' },
+		{ value: '140x70', label: '140×70 cm' },
 		{ value: 'raum', label: 'Ganzer Raum' },
 		{ value: 'outdoor', label: 'Outdoor' },
 	] as const;

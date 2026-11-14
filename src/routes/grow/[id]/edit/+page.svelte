@@ -25,6 +25,7 @@
 	import { getStrainEntries, joinedStrainName, totalPlantCount, validateStrains } from '$lib/utils/grow-strains';
 	import { householdStore } from '$lib/stores/household';
 	import { plantLimit } from '$lib/utils/compliance';
+	import Banner from '$lib/components/ui/Banner.svelte';
 
 	let tr: (key: string, params?: Record<string, string | number>) => string = $state((k: string) => k);
 	const feedlines = getAllFeedLines();
@@ -221,12 +222,12 @@
 			<div class="grid grid-cols-2 gap-2">
 				<button onclick={() => strainType = 'auto'}
 					class="px-3 py-2.5 rounded-lg text-sm transition-colors
-						{strainType === 'auto' ? 'bg-gb-green text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}">
+						{strainType === 'auto' ? 'grad-green-bg text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}">
 					{tr('general.auto')}
 				</button>
 				<button onclick={() => strainType = 'photo'}
 					class="px-3 py-2.5 rounded-lg text-sm transition-colors
-						{strainType === 'photo' ? 'bg-gb-green text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}">
+						{strainType === 'photo' ? 'grad-green-bg text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}">
 					{tr('general.photo')}
 				</button>
 			</div>
@@ -238,12 +239,12 @@
 			<div class="grid grid-cols-2 gap-2">
 				<button onclick={() => propagation = 'seedling'}
 					class="px-3 py-2.5 rounded-lg text-sm transition-colors
-						{propagation === 'seedling' ? 'bg-gb-green text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}">
+						{propagation === 'seedling' ? 'grad-green-bg text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}">
 					🌱 Seedling
 				</button>
 				<button onclick={() => propagation = 'steckling'}
 					class="px-3 py-2.5 rounded-lg text-sm transition-colors
-						{propagation === 'steckling' ? 'bg-gb-green text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}">
+						{propagation === 'steckling' ? 'grad-green-bg text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}">
 					✂️ Steckling
 				</button>
 			</div>
@@ -278,7 +279,7 @@
 				{#each [['soil', tr('grow.medium_soil')], ['coco', tr('grow.medium_coco')], ['hydro', tr('grow.medium_hydro')]] as [val, label]}
 					<button onclick={() => medium = val as Medium}
 						class="px-3 py-2.5 rounded-lg text-sm transition-colors
-							{medium === val ? 'bg-gb-green text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}">
+							{medium === val ? 'grad-green-bg text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}">
 						{label}
 					</button>
 				{/each}
@@ -309,7 +310,7 @@
 					<button onclick={() => selectSystem(opt.val as GrowSystem)}
 						disabled={opt.pro && !userIsPro}
 						class="px-3 py-2.5 rounded-lg text-sm text-left transition-colors
-							{system === opt.val ? 'bg-gb-green text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}
+							{system === opt.val ? 'grad-green-bg text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}
 							{opt.pro && !userIsPro ? 'opacity-50 cursor-not-allowed' : ''}">
 						<div class="flex items-center justify-between">
 							<span>{opt.label}</span>
@@ -397,7 +398,7 @@
 				] as opt}
 					<button onclick={() => status = opt.val as GrowStatus}
 						class="px-2 py-2 rounded-lg text-xs transition-colors
-							{status === opt.val ? 'bg-gb-green text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}">
+							{status === opt.val ? 'grad-green-bg text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}">
 						{opt.label}
 					</button>
 				{/each}
@@ -421,7 +422,7 @@
 
 		<!-- Compliance-Warnung: Pflanzen-Limit (Soft, blockiert nicht) -->
 		{#if wouldExceedLimit}
-			<div class="bg-gb-warning/10 border border-gb-warning/30 rounded-xl p-3">
+			<Banner tone="warn">
 				<p class="text-sm font-medium text-gb-warning">⚠️ Über dem Pflanzen-Limit</p>
 				<p class="text-xs text-gb-text-muted mt-1 leading-relaxed">
 					Insgesamt <strong>{otherActivePlants + editedPlants}</strong> lebende Pflanzen in aktiven Grows.
@@ -429,7 +430,7 @@
 					Personen im Haushalt änderst du in den
 					<a href="/settings" class="text-gb-green underline">Einstellungen</a>.
 				</p>
-			</div>
+			</Banner>
 		{/if}
 
 		<!-- Buttons -->
@@ -441,9 +442,9 @@
 			</button>
 			<button onclick={saveGrow}
 				disabled={!strainsValid.ok}
-				class="bg-gb-green text-gb-bg font-semibold py-3 rounded-lg text-sm
-					hover:bg-gb-green-light transition-colors
-					disabled:opacity-30 disabled:cursor-not-allowed">
+				class="grad-green-bg glow-green-sh text-gb-bg font-semibold py-3 rounded-xl text-sm
+					transition-transform active:scale-[0.98]
+					disabled:opacity-30 disabled:cursor-not-allowed disabled:shadow-none">
 				💾 Speichern
 			</button>
 		</div>

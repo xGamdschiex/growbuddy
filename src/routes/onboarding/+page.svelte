@@ -92,13 +92,13 @@
 			<!-- Dots -->
 			<div class="flex justify-center gap-2 pt-4">
 				{#each slides as _, i}
-					<div class="w-2 h-2 rounded-full transition-all duration-300 {i === step ? 'bg-gb-green w-6' : 'bg-gb-border'}"></div>
+					<div class="w-2 h-2 rounded-full transition-all duration-300 {i === step ? 'grad-green-bg w-6' : 'bg-gb-border'}"></div>
 				{/each}
 			</div>
 
 			<div class="pt-6 space-y-3">
 				<button onclick={next}
-					class="w-full bg-gb-green text-gb-bg font-semibold py-3.5 rounded-xl text-sm hover:bg-gb-green/80 transition-colors"
+					class="w-full grad-green-bg glow-green-sh text-gb-bg font-semibold py-3.5 rounded-xl text-sm transition-transform active:scale-[0.98]"
 					style="min-height:48px">
 					{step === slides.length - 1 ? tr('onboarding.start') : tr('onboarding.next')}
 				</button>
@@ -121,7 +121,7 @@
 			<div class="space-y-3">
 				{#each experienceOptions as opt}
 					<button onclick={() => { experience = opt.val as typeof experience; next(); }}
-						class="w-full bg-gb-surface rounded-xl p-4 text-left hover:bg-gb-surface-2 transition-colors border-2
+						class="w-full bg-gb-surface rounded-2xl p-4 text-left hover:bg-gb-surface-2 transition-colors border-2
 							{experience === opt.val ? 'border-gb-green' : 'border-transparent'}">
 						<div class="flex items-center gap-3">
 							<span class="text-2xl">{opt.icon}</span>
@@ -146,7 +146,7 @@
 			<div class="space-y-3">
 				{#each goalOptions as opt}
 					<button onclick={() => { goal = opt.val as typeof goal; }}
-						class="w-full bg-gb-surface rounded-xl p-4 text-left hover:bg-gb-surface-2 transition-colors border-2
+						class="w-full bg-gb-surface rounded-2xl p-4 text-left hover:bg-gb-surface-2 transition-colors border-2
 							{goal === opt.val ? 'border-gb-green' : 'border-transparent'}">
 						<div class="flex items-center gap-3">
 							<span class="text-2xl">{opt.icon}</span>
@@ -162,7 +162,7 @@
 			{#if goal}
 				<div class="space-y-3 pt-2">
 					<button onclick={finish}
-						class="w-full bg-gb-green text-gb-bg font-semibold py-3.5 rounded-xl text-sm hover:bg-gb-green/80 transition-colors">
+						class="w-full grad-green-bg glow-green-sh text-gb-bg font-semibold py-3.5 rounded-xl text-sm transition-transform active:scale-[0.98]">
 						{tr('onboarding.free_btn')}
 					</button>
 				</div>

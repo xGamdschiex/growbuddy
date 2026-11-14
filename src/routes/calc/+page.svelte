@@ -18,6 +18,9 @@
 	import { getActiveStrainEntries } from '$lib/utils/grow-strains';
 	import FeedCurve from '$lib/components/FeedCurve.svelte';
 	import CountUp from '$lib/components/CountUp.svelte';
+	import Card from '$lib/components/ui/Card.svelte';
+	import Chip from '$lib/components/ui/Chip.svelte';
+	import Banner from '$lib/components/ui/Banner.svelte';
 	import { goto } from '$app/navigation';
 	import { onMount } from 'svelte';
 
@@ -347,31 +350,31 @@
 	</div>
 
 	{#if calcState.einfach_modus && !calcState.ever_used}
-		<div class="bg-gb-green/10 border border-gb-green/20 rounded-xl p-3 text-xs text-gb-text-muted">
-			<p class="font-medium text-gb-green mb-1">👋 {tr('calc.quickstart_title')}</p>
-			<p>{tr('calc.quickstart_desc')}</p>
-		</div>
+		<Banner tone="green">
+			<p class="font-medium mb-1">👋 {tr('calc.quickstart_title')}</p>
+			<p class="text-gb-text-muted">{tr('calc.quickstart_desc')}</p>
+		</Banner>
 	{/if}
 
 	<!-- Vorphase-Hinweis (Keimung o.ä. aus aktivem Grow) — kein Feedline-Schema -->
 	{#if prePhase}
-		<div class="bg-gb-info/10 border border-gb-info/20 rounded-xl p-3 text-xs text-gb-info">
+		<Banner tone="info">
 			🌱 {prePhase.phase} · Tag {prePhase.day} — jetzt nur Wasser & Luftfeuchte, noch kein Dünger/Tank. Unten siehst du die Veg-Vorschau.
-		</div>
+		</Banner>
 	{/if}
 
 	<!-- AutoPot: Tankbetrieb-Hinweis (vor dem Tank-Start von Hand gießen) -->
 	{#if tankHint}
-		<div class="bg-gb-water/10 border border-gb-water/20 rounded-xl p-3 text-xs text-gb-water">
+		<Banner tone="water">
 			🚰 Tankbetrieb ab {tankHint.date} (in {tankHint.daysLeft} T) — bis dahin von Hand gießen.
-		</div>
+		</Banner>
 	{/if}
 
 	<!-- Klon-Info: Dauer Klon-Schema + Resttage bis Veg -->
 	{#if cloneInfo}
-		<div class="bg-gb-accent/10 border border-gb-accent/20 rounded-xl p-3 text-xs text-gb-accent">
+		<Banner tone="purple">
 			✂️ Bewurzelter Steckling: {cloneInfo.days} Tage Eingewöhnung (Klon-Schema) ab dem Eintopfen, danach automatisch Veg.{#if cloneInfo.daysLeft != null} Noch {cloneInfo.daysLeft} T bis Veg.{/if}
-		</div>
+		</Banner>
 	{/if}
 
 	<!-- Feedline -->
@@ -482,10 +485,10 @@
 		<span class="text-[11px] px-2 py-0.5 rounded-full {calcState.eintopf_modus ? 'bg-gb-accent/25 text-gb-accent' : 'bg-gb-surface-2 text-gb-text-muted'}">{calcState.eintopf_modus ? 'AN' : 'AUS'}</span>
 	</button>
 	{#if calcState.eintopf_modus}
-		<div class="bg-gb-accent/10 border border-gb-accent/20 rounded-xl p-3 text-xs text-gb-text-muted leading-relaxed">
-			<p class="text-gb-accent font-medium mb-1">🧱 Kokos-Block + Perlit anfeuchten & puffern</p>
-			Dünger auf <b class="text-gb-text">50 % Faktor</b>, CalMag bleibt voll — Kokos bindet Ca/Mg, darum voll puffern. Block mit dieser Lösung durchtränken (grobes Ziel <b class="text-gb-text">EC ~1,2–1,5</b>, <b class="text-gb-text">pH 5,8–6,2</b>), 15–30 min ziehen lassen, Überschuss ablaufen lassen, dann eintopfen. Basis: Phase <b class="text-gb-text">Clone/Veg W1</b>.
-		</div>
+		<Banner tone="purple">
+			<p class="font-medium mb-1">🧱 Kokos-Block + Perlit anfeuchten & puffern</p>
+			<p class="text-gb-text-muted leading-relaxed">Dünger auf <b class="text-gb-text">50 % Faktor</b>, CalMag bleibt voll — Kokos bindet Ca/Mg, darum voll puffern. Block mit dieser Lösung durchtränken (grobes Ziel <b class="text-gb-text">EC ~1,2–1,5</b>, <b class="text-gb-text">pH 5,8–6,2</b>), 15–30 min ziehen lassen, Überschuss ablaufen lassen, dann eintopfen. Basis: Phase <b class="text-gb-text">Clone/Veg W1</b>.</p>
+		</Banner>
 	{/if}
 
 	<!-- Anbausystem (nur im Voll-Modus ODER wenn nicht topf) -->
@@ -629,31 +632,35 @@
 
 	<!-- Error -->
 	{#if error}
-		<div class="bg-gb-danger/10 border border-gb-danger/20 rounded-lg p-3 text-sm text-gb-danger">
+		<Banner tone="danger">
 			{error}
-		</div>
+		</Banner>
 	{/if}
 
 	<!-- Ergebnis -->
 	{#if result}
 		<!-- Stretch-Hinweis -->
 		{#if result.stretch_info}
-			<div class="bg-gb-accent/10 border border-gb-accent/20 rounded-lg p-3 text-xs text-gb-accent">
+			<Banner tone="purple">
 				ℹ️ {tr('calc.stretch_hint').replace('{requested}', String(result.stretch_info.requested_woche)).replace('{used}', String(result.stretch_info.used_woche)).replace('{strategy}', stretchLabel(result.stretch_info.strategy))}
-			</div>
+			</Banner>
 		{/if}
 
 		<!-- EC / pH Header -->
 		<div class="grid grid-cols-2 gap-3">
-			<div class="bg-gb-surface rounded-xl p-4 text-center">
-				<p class="text-xs text-gb-text-muted">{tr('calc.ec_target')}</p>
-				<p class="text-2xl font-bold text-gb-green"><CountUp value={result.ec_soll} decimals={calcState.ec_einheit === 'mS/cm' ? 2 : 0} /></p>
-				<p class="text-xs text-gb-text-muted">{calcState.ec_einheit}</p>
-			</div>
-			<div class="bg-gb-surface rounded-xl p-4 text-center">
-				<p class="text-xs text-gb-text-muted">{tr('calc.ph_target')}</p>
-				<p class="text-2xl font-bold text-gb-accent">{result.ph_ziel}</p>
-			</div>
+			<Card tone="green" glow pad="md">
+				<div class="text-center">
+					<p class="text-xs text-gb-text-muted">{tr('calc.ec_target')}</p>
+					<p class="text-2xl font-bold text-gb-green"><CountUp value={result.ec_soll} decimals={calcState.ec_einheit === 'mS/cm' ? 2 : 0} /></p>
+					<p class="text-xs text-gb-text-muted">{calcState.ec_einheit}</p>
+				</div>
+			</Card>
+			<Card tone="purple" glow pad="md">
+				<div class="text-center">
+					<p class="text-xs text-gb-text-muted">{tr('calc.ph_target')}</p>
+					<p class="text-2xl font-bold text-gb-accent">{result.ph_ziel}</p>
+				</div>
+			</Card>
 		</div>
 
 		<!-- EC-Verlauf über die Wochen — Überblick Aufbau → Peak → Flush, aktuelle Woche markiert -->
@@ -684,19 +691,16 @@
 
 		<!-- EC-Richtwert bei organischen Lines -->
 		{#if result.ec_ist_richtwert}
-			<div class="bg-gb-warning/10 border border-gb-warning/20 rounded-lg p-3 text-xs text-gb-warning">
+			<Banner tone="warn">
 				⚠️ {tr('calc.ec_richtwert')}
-			</div>
+			</Banner>
 		{/if}
 
 		<!-- Faktor Info -->
 		<div class="bg-gb-surface rounded-xl p-3 flex justify-between items-center text-sm">
 			<span class="text-gb-text-muted">{tr('calc.factor_label')}</span>
 			<span class="flex items-center gap-2">
-				<span class="text-[11px] px-2 py-0.5 rounded-full font-medium
-					{result.intensitaet_label === 'Flush' ? 'bg-gb-warning/20 text-gb-warning'
-					: result.intensitaet_label === 'Peak' ? 'bg-gb-green/20 text-gb-green'
-					: 'bg-gb-info/15 text-gb-info'}">{result.intensitaet_label}</span>
+				<Chip tone={result.intensitaet_label === 'Flush' ? 'warn' : result.intensitaet_label === 'Peak' ? 'green' : 'info'}>{result.intensitaet_label}</Chip>
 				<span class="font-semibold tabular-nums"><CountUp value={result.faktor_aktiv} />%</span>
 			</span>
 		</div>
@@ -734,9 +738,9 @@
 
 		<!-- EC Budget Warnung -->
 		{#if result.ec_budget_warnung}
-			<div class="bg-gb-warning/10 border border-gb-warning/20 rounded-lg p-3 text-sm text-gb-warning">
+			<Banner tone="warn">
 				{result.ec_budget_warnung}
-			</div>
+			</Banner>
 		{/if}
 
 		<!-- CalMag-Zielwerte (mg/L) für den Mischvorgang -->
@@ -744,9 +748,9 @@
 			<div class="bg-gb-surface rounded-xl p-3 space-y-2">
 				<div class="flex items-center justify-between">
 					<h3 class="text-sm font-medium">CalMag-Zielwerte</h3>
-					<span class="text-[11px] px-2 py-0.5 rounded-full {result.calmag.ratio_ok ? 'bg-gb-green/20 text-gb-green' : 'bg-gb-warning/20 text-gb-warning'}">
+					<Chip tone={result.calmag.ratio_ok ? 'green' : 'warn'}>
 						Ca:Mg {result.calmag.camg_ratio} {result.calmag.ratio_ok ? '✓' : '⚠'}
-					</span>
+					</Chip>
 				</div>
 				<div class="grid grid-cols-2 gap-2">
 					<div class="bg-gb-bg rounded-lg p-2">
@@ -768,8 +772,8 @@
 		     Quelle: result.mix_steps (Wasser → MonoMg → CalMag → Cleanse → Pulver → pH → EC).
 		     Produkt-Steps tragen die g/10L-Rate im Detail, rechts die Tankmenge. -->
 		<div class="space-y-2">
-			<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">{tr('calc.mix_section')}</h2>
-			<div class="bg-gb-surface rounded-xl p-4">
+			<h2 class="t-section">{tr('calc.mix_section')}</h2>
+			<Card pad="md">
 				{#each result.mix_steps as step, i}
 					<div class="flex items-stretch gap-3">
 						<!-- Nummern-Chip + Verbindungslinie (Timeline-Look) -->
@@ -788,7 +792,7 @@
 						</div>
 					</div>
 				{/each}
-			</div>
+			</Card>
 		</div>
 
 		<!-- Apply als Check-in (v1.3.80: Hint VOR dem Button als Beschreibung statt awkward -mt-2 darunter) -->
@@ -798,7 +802,8 @@
 			</p>
 			<button
 				onclick={openApply}
-				class="w-full bg-gb-green text-gb-bg font-semibold px-4 py-3.5 rounded-xl text-sm shadow-lg shadow-gb-green/20 active:scale-[0.98] transition-transform"
+				class="w-full text-gb-bg font-semibold px-4 py-3.5 rounded-xl text-sm active:scale-[0.98] transition-transform"
+				style="background:var(--grad-green);box-shadow:var(--glow-green)"
 			>
 				🧪 Nährlösung angemischt &amp; gegeben
 			</button>

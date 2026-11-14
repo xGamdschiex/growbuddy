@@ -23,6 +23,7 @@
 	import MultiSeriesChart, { type ChartSeries } from '$lib/components/MultiSeriesChart.svelte';
 	import HealthCard from '$lib/components/HealthCard.svelte';
 	import Lightbox from '$lib/components/Lightbox.svelte';
+	import Chip from '$lib/components/ui/Chip.svelte';
 	import { phaseTargetSegments, targetFor } from '$lib/utils/phase-targets';
 	import { CHART_COLORS } from '$lib/utils/chart-colors';
 	import { calcNutrientUsage, productSeries, productSeriesCumulative, calcUsageForecast, type ProductUsage } from '$lib/utils/nutrient-usage';
@@ -577,7 +578,7 @@
 			</div>
 		{:else}
 			<!-- v1.4.4: Übersichts-Header — Tag/Phase/Score/Yield kompakt -->
-			<div class="bg-gradient-to-br from-gb-surface to-gb-surface-2 rounded-xl p-4 space-y-3 border border-gb-border/50">
+			<div class="bg-gradient-to-br from-gb-surface to-gb-surface-2 rounded-2xl p-4 space-y-3 border border-gb-border/50">
 				<div class="flex items-baseline justify-between gap-3">
 					<div class="min-w-0 flex-1">
 						<p class="text-[10px] text-gb-text-muted uppercase tracking-wide">Aktuell</p>
@@ -635,7 +636,7 @@
 
 			<!-- Klima + Wasser-Werte als Grid -->
 			<div class="space-y-2">
-				<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">Klima &amp; Werte</h2>
+				<h2 class="t-section">Klima &amp; Werte</h2>
 				<div class="grid grid-cols-2 gap-2">
 					{#if tempStats.avg !== null}
 						<div class="bg-gb-surface rounded-xl p-3">
@@ -677,7 +678,7 @@
 
 			<!-- v1.4.3: Wasser & Dünger — Tab-Switch zwischen Gesamt / Veg / Bloom / ... -->
 			<div class="space-y-2">
-				<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide flex items-center justify-between gap-2">
+				<h2 class="t-section flex items-center justify-between gap-2">
 					<span>Wasser &amp; Dünger</span>
 					{#if nutrientUsage?.feedline}
 						<span class="text-[10px] font-normal normal-case tracking-normal text-gb-text-muted truncate ml-2 max-w-[60%]" title={nutrientUsage.feedline.name}>{nutrientUsage.feedline.name}</span>
@@ -691,8 +692,8 @@
 							{#each availableTabs as tab}
 								<button type="button" onclick={() => selectedTab = tab.key}
 									class="flex-1 text-xs font-medium px-3 rounded-lg transition-colors whitespace-nowrap
-										{selectedTab === tab.key ? 'bg-gb-green text-gb-bg' : 'text-gb-text-muted hover:text-gb-text'}"
-									style="min-height:36px">
+										{selectedTab === tab.key ? 'text-gb-bg' : 'text-gb-text-muted hover:text-gb-text'}"
+									style={selectedTab === tab.key ? 'min-height:36px;background:var(--grad-green)' : 'min-height:36px'}>
 									{tab.label}
 								</button>
 							{/each}
@@ -860,7 +861,7 @@
 			<!-- v1.4.4: Pro Phase — Tabelle mit Target-Coloring -->
 			{#if allPhases.length >= 1 && (allPhases.length >= 2 || phaseDays.length > 0)}
 				<div class="space-y-2">
-					<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">Pro Phase</h2>
+					<h2 class="t-section">Pro Phase</h2>
 					<div class="bg-gb-surface rounded-xl p-3 overflow-x-auto">
 						<table class="w-full text-xs">
 							<thead>
@@ -922,7 +923,7 @@
 			<!-- v1.4.4: Verlauf — mit Range-Toolbar (14d/30d/Phase/Gesamt + Pan) + Phase-Bänder -->
 			{#if plottableSeries.length >= 2}
 				<div class="space-y-2">
-					<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">Verlauf</h2>
+					<h2 class="t-section">Verlauf</h2>
 
 					<!-- v1.4.8: Range-Toolbar mit sliding-indicator (smooth Tab-Switch) -->
 					<div class="bg-gb-surface rounded-xl p-2 space-y-2">
@@ -977,7 +978,7 @@
 			<!-- v1.4.4: Pflanzen-Pflege — Foto-Timeline + Trainings-Events -->
 			{#if photoCheckins.length > 0 || trainingEvents.length > 0}
 				<div class="space-y-2">
-					<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">Pflanzen-Pflege</h2>
+					<h2 class="t-section">Pflanzen-Pflege</h2>
 
 					{#if photoCheckins.length > 0}
 						<div class="bg-gb-surface rounded-xl p-3 space-y-2">
@@ -1010,7 +1011,7 @@
 										<span class="text-[10px] text-gb-text-muted tabular-nums w-10 shrink-0">T{ev.day}</span>
 										<div class="flex flex-wrap gap-1 flex-1">
 											{#each ev.labels as label}
-												<span class="text-[11px] bg-gb-accent/15 text-gb-accent-light px-2 py-0.5 rounded-full font-medium">{label}</span>
+												<Chip tone="purple">{label}</Chip>
 											{/each}
 										</div>
 										<span class="text-[10px] text-gb-text-muted">{ev.phase} W{ev.week}</span>
@@ -1025,10 +1026,10 @@
 			<!-- v1.4.4: Highlights — Best-Day + Anomalien + Notes (v1.4.5) -->
 			{#if bestDay || anomalies.length > 0 || notesHighlights.length > 0}
 				<div class="space-y-2">
-					<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">Highlights</h2>
+					<h2 class="t-section">Highlights</h2>
 
 					{#if bestDay}
-						<div class="bg-gradient-to-br from-gb-green/10 to-gb-green/5 border border-gb-green/20 rounded-xl p-3">
+						<div class="bg-gradient-to-br from-gb-green/10 to-gb-green/5 border border-gb-green/20 rounded-2xl p-3">
 							<div class="flex items-baseline justify-between gap-2">
 								<p class="text-sm font-semibold text-gb-green">🏆 Bester Tag</p>
 								<span class="text-[10px] text-gb-text-muted tabular-nums">Tag {bestDay.day} · {bestDay.phase}</span>

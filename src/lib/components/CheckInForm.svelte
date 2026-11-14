@@ -18,7 +18,8 @@
 	import { t } from '$lib/i18n';
 	import { compressBatch, MAX_PHOTOS } from '$lib/utils/photo';
 	import { putOriginal } from '$lib/utils/photo-store';
-	import { calcVPD, getVPDStatus } from '$lib/data/science';
+	import { calcVPD } from '$lib/data/science';
+	import { vpdBandForWeek } from '$lib/utils/phase-targets';
 	import { clampNumber, RANGES } from '$lib/utils/validation';
 	import { toMsPerCm, fromMsPerCm, ecStep, ecPlaceholder, type ECEinheit } from '$lib/calc/units';
 	import { displayPrefs } from '$lib/stores/display-prefs';
@@ -26,6 +27,7 @@
 	import { currentPhasePosition } from '$lib/utils/phase';
 	import { hapticSuccess } from '$lib/utils/haptic';
 	import type { Grow, CheckIn } from '$lib/stores/grow';
+	import Banner from '$lib/components/ui/Banner.svelte';
 	import { onMount } from 'svelte';
 
 	interface Props {
@@ -143,23 +145,32 @@
 	let ciEcStep = $derived(String(ecStep(ciEcUnit)));
 	let ciEcPlaceholder = $derived(ecPlaceholder(ciEcUnit));
 
+	// v1.5.9: Wochen-/phasengenaues VPD-Ziel (vpdBandForWeek) statt der alten 2-Stufen-Logik.
+	// Nutzt die Auto-Position (ciPhase + ciWeek) → exakter Zielwert für genau den Check-in-Moment.
+	let ciVpdBand = $derived(vpdBandForWeek(ciPhase, ciWeek));
 	let ciVpd = $derived(ciTemp !== null && ciRh !== null ? calcVPD(ciTemp, ciRh) : null);
-	let ciVpdStatusVal = $derived(ciVpd !== null ? getVPDStatus(ciVpd, ciPhase === 'Bloom' || ciPhase === 'Flush' ? 'early_flower' : 'vegetative') : 'idle');
-	let ciVpdZones = $derived(
-		ciPhase === 'Bloom' || ciPhase === 'Flush'
-			? { opt: [1.2, 1.6], warn: [0.8, 2.0] }
-			: { opt: [0.8, 1.2], warn: [0.4, 1.6] }
+	let ciVpdStatusVal = $derived.by(() => {
+		if (ciVpd === null || !ciVpdBand) return 'idle';
+		const v = ciVpd;
+		if (v >= ciVpdBand.opt[0] && v <= ciVpdBand.opt[1]) return 'optimal';
+		if (v >= ciVpdBand.warn[0] && v <= ciVpdBand.warn[1]) return 'warn';
+		return 'crit';
+	});
+	// Gauge-Zonen aus dem Band (Fallback nur damit das Markup nie crasht — bei null wird die Gauge ausgeblendet).
+	let ciVpdZones = $derived<{ opt: [number, number]; warn: [number, number] }>(
+		ciVpdBand ?? { opt: [0.8, 1.2], warn: [0.4, 1.6] }
 	);
 	function ciToPct(k: number) { return Math.max(0, Math.min(100, ((k - 0) / (2.5 - 0)) * 100)); }
 	let ciVpdColor = $derived(
 		ciVpdStatusVal === 'optimal' ? 'var(--color-gb-green)' :
 		ciVpdStatusVal === 'warn' ? 'var(--color-gb-warning)' :
-		ciVpd === null ? 'var(--color-gb-text-dim)' : 'var(--color-gb-danger)'
+		ciVpdStatusVal === 'crit' ? 'var(--color-gb-danger)' :
+		'var(--color-gb-text-dim)'
 	);
 	let ciVpdLabel = $derived(
 		ciVpdStatusVal === 'optimal' ? 'optimal' :
 		ciVpdStatusVal === 'warn' ? 'grenzwertig' :
-		ciVpd === null ? '' : 'kritisch'
+		ciVpdStatusVal === 'crit' ? 'kritisch' : ''
 	);
 	let ciFeedlineLabel = $derived.by(() => {
 		if (!grow?.feedline_id) return null;
@@ -330,10 +341,9 @@
 		<button type="button" onclick={() => onCancel?.()} class="ci-close" aria-label={tr('checkin.cancel')}>✕</button>
 	</div>
 	{#if editingCi}
-		<div class="bg-gb-warning/10 border border-gb-warning/20 rounded-lg px-3 py-2 text-xs text-gb-warning flex items-center gap-2">
-			<span>✏️</span>
-			<span>Bearbeitest Check-in vom {formatDate(editingCi.created_at)} ({editingCi.phase} W{editingCi.week}T{editingCi.day})</span>
-		</div>
+		<Banner tone="warn">
+			<span class="flex items-center gap-2"><span>✏️</span><span>Bearbeitest Check-in vom {formatDate(editingCi.created_at)} ({editingCi.phase} W{editingCi.week}T{editingCi.day})</span></span>
+		</Banner>
 	{/if}
 
 	<!-- Fotos -->
@@ -403,26 +413,31 @@
 		</div>
 		<div class="ci-card2 ci-vpd">
 			<div class="ci-row ci-between ci-vpd-head">
-				<span class="ci-vpd-label">VPD · {ciPhase === 'Bloom' || ciPhase === 'Flush' ? 'Bloom' : 'Veg'}</span>
+				<span class="ci-vpd-label">VPD{#if ciVpdBand} · {ciVpdBand.stage}{/if}</span>
 				<span class="ci-vpd-val" style="color: {ciVpdColor}">
 					{ciVpd === null ? '— kPa' : `${ciVpd.toFixed(2)} kPa`}
 					{#if ciVpdLabel}<em class="ci-vpd-state">· {ciVpdLabel}</em>{/if}
 				</span>
 			</div>
-			<div class="ci-gauge">
-				<div class="ci-gauge-crit"></div>
-				<div class="ci-gauge-warn" style="left: {ciToPct(ciVpdZones.warn[0])}%; width: {ciToPct(ciVpdZones.warn[1]) - ciToPct(ciVpdZones.warn[0])}%;"></div>
-				<div class="ci-gauge-opt" style="left: {ciToPct(ciVpdZones.opt[0])}%; width: {ciToPct(ciVpdZones.opt[1]) - ciToPct(ciVpdZones.opt[0])}%;"></div>
-				{#if ciVpd !== null}
-					<div class="ci-gauge-cursor" style="left: calc({ciToPct(ciVpd)}% - 1.5px); background: {ciVpdColor}"></div>
-				{/if}
-			</div>
-			<div class="ci-scale">
-				<span>0.0</span><span>0.5</span><span>1.0</span><span>1.5</span><span>2.0</span><span>2.5</span>
-			</div>
-			<!-- v1.3.79: Hint wenn VPD nicht berechnet werden kann — User weiß sonst nicht warum der Cursor fehlt -->
-			{#if ciVpd === null}
-				<p class="ci-vpd-hint">Temp + RH eingeben für VPD-Berechnung</p>
+			{#if ciVpdBand}
+				<div class="ci-gauge">
+					<div class="ci-gauge-crit"></div>
+					<div class="ci-gauge-warn" style="left: {ciToPct(ciVpdZones.warn[0])}%; width: {ciToPct(ciVpdZones.warn[1]) - ciToPct(ciVpdZones.warn[0])}%;"></div>
+					<div class="ci-gauge-opt" style="left: {ciToPct(ciVpdZones.opt[0])}%; width: {ciToPct(ciVpdZones.opt[1]) - ciToPct(ciVpdZones.opt[0])}%;"></div>
+					{#if ciVpd !== null}
+						<div class="ci-gauge-cursor" style="left: calc({ciToPct(ciVpd)}% - 1.5px); background: {ciVpdColor}"></div>
+					{/if}
+				</div>
+				<div class="ci-scale">
+					<span>0.0</span><span>0.5</span><span>1.0</span><span>1.5</span><span>2.0</span><span>2.5</span>
+				</div>
+				<!-- v1.5.9: Zielwert für genau diesen Phase-/Wochen-Moment sichtbar -->
+				<p class="ci-vpd-hint">
+					{#if ciVpd === null}Temp + RH eingeben für VPD-Berechnung
+					{:else}🎯 Ziel: {ciVpdBand.opt[0]}–{ciVpdBand.opt[1]} kPa{/if}
+				</p>
+			{:else}
+				<p class="ci-vpd-hint">In Trocknung / Curing zählt die Luftfeuchte, nicht VPD.</p>
 			{/if}
 		</div>
 	</div>
@@ -584,12 +599,12 @@
 	}
 	.ci-card {
 		background: var(--color-gb-surface);
-		border-radius: 16px;
+		border-radius: var(--r-lg);
 		padding: 14px;
 	}
 	.ci-card2 {
 		background: var(--color-gb-surface-2);
-		border-radius: 12px;
+		border-radius: var(--r-md);
 		padding: 12px;
 	}
 	.ci-row { display: flex; gap: 8px; align-items: center; }
@@ -941,18 +956,18 @@
 	.ci-cta {
 		width: 100%;
 		min-height: 52px;
-		background: var(--color-gb-green);
+		background: var(--grad-green);
 		color: var(--color-gb-bg);
 		font-weight: 700;
 		font-size: 15px;
 		border: none;
-		border-radius: 14px;
+		border-radius: var(--r-md);
 		display: flex;
 		align-items: center;
 		justify-content: center;
 		gap: 8px;
 		cursor: pointer;
-		box-shadow: 0 10px 30px -10px rgba(34,197,94,0.55);
+		box-shadow: var(--glow-green);
 		font-family: inherit;
 	}
 	.ci-cta:active { transform: scale(0.98); }

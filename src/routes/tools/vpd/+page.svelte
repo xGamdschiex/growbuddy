@@ -47,7 +47,7 @@
 	</div>
 
 	<!-- VPD Ergebnis -->
-	<div class="bg-gb-surface rounded-xl p-6 text-center">
+	<div class="bg-gb-surface rounded-2xl p-6 text-center">
 		<p class="text-5xl font-bold {statusColor(status)}">{vpd.toFixed(2)}</p>
 		<p class="text-sm text-gb-text-muted mt-1">kPa</p>
 		<p class="text-sm font-medium mt-2 {statusColor(status)}">{statusLabel(status)}</p>
@@ -65,7 +65,7 @@
 				<button
 					onclick={() => phase = p.key}
 					class="px-3 rounded-lg text-sm transition-colors
-						{phase === p.key ? 'bg-gb-green text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted hover:text-gb-text'}"
+						{phase === p.key ? 'grad-green-bg text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted hover:text-gb-text'}"
 					style="min-height:44px"
 				>
 					{p.label}
@@ -112,7 +112,7 @@
 	</div>
 
 	<!-- Info -->
-	<div class="bg-gb-surface rounded-xl p-4 text-sm text-gb-text-muted space-y-2">
+	<div class="bg-gb-surface rounded-2xl p-4 text-sm text-gb-text-muted space-y-2">
 		<p><strong class="text-gb-text">{tr('vpd.what_is')}</strong></p>
 		<p>{tr('vpd.explanation')}</p>
 		<p><strong class="text-gb-text">{tr('vpd.low')}:</strong> {tr('vpd.too_low')}</p>

@@ -175,3 +175,38 @@ input[type="number"], input[type="text"], input[type="time"], textarea {
 	100% { opacity: 1; transform: scale(1); }
 }
 .pop { animation: pop 0.3s var(--ease-spring) both; }
+
+/* ═══ Design-System „Lebendig" — UI-Rework Phase 0 (additiv) ══════
+   Bestehende --color-gb-* bleiben unverändert; neue Primitive
+   (components/ui/*) und migrierte Screens bauen auf diesen Tokens auf. */
+:root {
+	/* Radius-Skala */
+	--r-sm: 10px;
+	--r-md: 14px;
+	--r-lg: 18px;   /* Standard-Karten */
+	--r-xl: 24px;
+	--r-pill: 999px;
+	/* Lebendig: Lime-Sekundärton, Grün→Lime-Verläufe, farbige Glows */
+	--color-gb-lime: #a3e635;
+	--grad-green: linear-gradient(155deg, #22c55e 0%, #a3e635 100%);
+	--grad-green-soft: linear-gradient(160deg, color-mix(in srgb, #22c55e 15%, var(--color-gb-surface)) 0%, var(--color-gb-surface) 70%);
+	--glow-green: 0 14px 34px -18px rgba(34, 197, 94, 0.65);
+	--glow-warn: 0 14px 34px -18px rgba(245, 158, 11, 0.6);
+	--glow-purple: 0 14px 34px -18px rgba(168, 85, 247, 0.6);
+	--glow-water: 0 14px 34px -18px rgba(14, 165, 233, 0.55);
+}
+
+/* Lebendig-Utilities: Verlaufs-Fläche + Glow als Klassen (für Tailwind-Klassen-Kontexte,
+   z.B. aktive Auswahl-Buttons / CTAs, wo kein scoped-Style passt). */
+.grad-green-bg { background: var(--grad-green); }
+.glow-green-sh { box-shadow: var(--glow-green); }
+
+/* ═══ Typo-Skala — UI-Rework Phase 3 (semantische Text-Rollen) ════
+   Zentralisiert wiederkehrende Rollen. `.t-section` ersetzt das bisher
+   überall kopierte „text-sm font-semibold …muted uppercase tracking-wide"
+   (zentral steuerbar; hier dezent verfeinert: 12px + mehr Laufweite). */
+.t-display { font-size: 1.75rem; font-weight: 800; line-height: 1.1; letter-spacing: -0.02em; }
+.t-h1 { font-size: 1.25rem; font-weight: 700; line-height: 1.25; letter-spacing: -0.01em; }
+.t-section { font-size: 0.75rem; font-weight: 600; line-height: 1rem; letter-spacing: 0.07em; text-transform: uppercase; color: var(--color-gb-text-muted); }
+.t-caption { font-size: 0.75rem; line-height: 1.4; color: var(--color-gb-text-muted); }
+.t-micro { font-size: 0.625rem; line-height: 1.3; color: var(--color-gb-text-dim); }

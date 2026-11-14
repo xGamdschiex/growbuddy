@@ -55,7 +55,7 @@
 {#if consistency}
 	<div class="bg-gb-surface rounded-xl p-4 space-y-3">
 		<div class="flex items-center justify-between">
-			<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">Health</h2>
+			<h2 class="t-section">Health</h2>
 			<span class="text-[10px] text-gb-text-muted/70">Tippe für Info</span>
 		</div>
 		<div class="grid grid-cols-3 gap-2">
@@ -66,7 +66,7 @@
 				<p class="text-2xl font-bold {consistency.percent !== null && consistency.percent >= 80 ? 'text-gb-green' : consistency.percent !== null && consistency.percent >= 50 ? 'text-gb-warning' : 'text-gb-text-muted'}">
 					{consistency.percent ?? '—'}{consistency.percent !== null ? '%' : ''}
 				</p>
-				<p class="text-[10px] text-gb-text-muted leading-tight mt-0.5">Konsistenz<br/><span class="text-[9px]">{consistency.daysWithCheckin}/{consistency.totalDays} Tage</span></p>
+				<p class="text-[10px] text-gb-text-muted leading-tight mt-0.5">Konsistenz<br/><span class="text-[10px]">{consistency.daysWithCheckin}/{consistency.totalDays} Tage</span></p>
 			</button>
 			<!-- VPD-Stress -->
 			<button type="button" onclick={() => openHealthInfo('vpd')}
@@ -76,10 +76,10 @@
 					<p class="text-2xl font-bold {vpdStress.okPercent !== null && vpdStress.okPercent >= 70 ? 'text-gb-green' : vpdStress.okPercent !== null && vpdStress.okPercent >= 40 ? 'text-gb-warning' : 'text-gb-danger'}">
 						{vpdStress.okPercent}%
 					</p>
-					<p class="text-[10px] text-gb-text-muted leading-tight mt-0.5">VPD optimal<br/><span class="text-[9px]">{vpdStress.ok}/{vpdStress.total} Tage</span></p>
+					<p class="text-[10px] text-gb-text-muted leading-tight mt-0.5">VPD optimal<br/><span class="text-[10px]">{vpdStress.ok}/{vpdStress.total} Tage</span></p>
 				{:else}
 					<p class="text-2xl font-bold text-gb-text-muted">—</p>
-					<p class="text-[10px] text-gb-text-muted leading-tight mt-0.5">VPD optimal<br/><span class="text-[9px]">noch keine Daten</span></p>
+					<p class="text-[10px] text-gb-text-muted leading-tight mt-0.5">VPD optimal<br/><span class="text-[10px]">noch keine Daten</span></p>
 				{/if}
 			</button>
 			<!-- Letzter Check-in -->

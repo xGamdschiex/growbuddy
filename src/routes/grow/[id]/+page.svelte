@@ -3,7 +3,6 @@
 	import { goto } from '$app/navigation';
 	import { growStore } from '$lib/stores/grow';
 	import { xpStore } from '$lib/stores/xp';
-	import { isPro } from '$lib/stores/pro';
 	import { toastStore } from '$lib/stores/toast';
 	import { t } from '$lib/i18n';
 	import type { CheckIn } from '$lib/stores/grow';
@@ -15,6 +14,9 @@
 	import CheckInForm from '$lib/components/CheckInForm.svelte';
 	import HealthCard from '$lib/components/HealthCard.svelte';
 	import HarvestPredictModal from '$lib/components/HarvestPredictModal.svelte';
+	import Card from '$lib/components/ui/Card.svelte';
+	import StatTile from '$lib/components/ui/StatTile.svelte';
+	import Chip from '$lib/components/ui/Chip.svelte';
 	import { getFeedLine } from '$lib/calc/feedlines/registry';
 	import { phaseDaysSummary, totalGrowDays, currentPhasePosition, dayKey, dayKeyMinusDays, daysBetween } from '$lib/utils/phase';
 	import { phaseStyle } from '$lib/utils/phase-colors';
@@ -44,7 +46,6 @@
 		const subs = [
 			t.subscribe(v => tr = v),
 			growStore.subscribe(v => growState = v),
-			isPro.subscribe(v => userIsPro = v),
 			displayPrefs.subscribe(v => ecEinheit = v.ec_einheit),
 		];
 		return () => subs.forEach(u => u());
@@ -59,8 +60,6 @@
 	let showCheckin = $state(false);
 	let editingCi: CheckIn | null = $state(null);
 
-	// Pro-Status
-	let userIsPro = $state(true);
 
 
 	// Chart-Daten (chronologisch sortiert)
@@ -421,28 +420,27 @@
 				{ label: '💨 Air Domes', ms: dayKeyMinusDays(pottedMs, -5) },
 				{ label: '🚰 Tankbetrieb', ms: dayKeyMinusDays(pottedMs, -8) }
 			]}
-			<div class="bg-gb-surface rounded-xl p-4 border border-gb-border/30">
+			<Card pad="md">
 				<p class="text-[10px] text-gb-text-muted uppercase tracking-wide font-semibold mb-2">🪣 AutoPot-Fahrplan</p>
 				<div class="space-y-1.5">
 					{#each milestones as m}
 						{@const diff = daysBetween(today, m.ms)}
 						<div class="flex items-center justify-between text-sm">
 							<span>{m.label}</span>
-							<span class="text-xs px-2 py-0.5 rounded-full {today >= m.ms ? 'bg-gb-green/20 text-gb-green' : 'bg-gb-info/15 text-gb-info'}">
+							<Chip tone={today >= m.ms ? 'green' : 'info'}>
 								{#if today > m.ms}erledigt{:else if today === m.ms}heute{:else}in {diff} T{/if}
-							</span>
+							</Chip>
 						</div>
 					{/each}
 				</div>
-			</div>
+			</Card>
 		{/if}
 
 		<!-- Harvest-Predict Card (Yield + Tage bis Harvest — erste Ernte wenn Multi-Strain) -->
 		{#if harvestPredict && grow.status === 'active'}
 			{@const displayDays = nextHarvestStrain?.daysUntilHarvest ?? harvestPredict.daysUntilHarvest}
-			<button type="button" onclick={() => showHarvestModal = true}
-				class="w-full bg-gb-surface rounded-xl p-4 border border-gb-border/30 text-left
-					hover:border-gb-green/30 transition-colors">
+			<button type="button" onclick={() => showHarvestModal = true} class="w-full text-left block">
+				<Card tone="green" glow interactive={false} pad="md">
 				<div class="flex items-center justify-between gap-3">
 					<div>
 						<p class="text-[10px] text-gb-text-muted uppercase tracking-wide font-semibold">🌿 Harvest-Predict</p>
@@ -469,6 +467,7 @@
 					</div>
 					<span class="text-gb-text-muted text-xl">›</span>
 				</div>
+				</Card>
 			</button>
 		{/if}
 
@@ -490,10 +489,11 @@
 		{#if grow.status === 'active'}
 			{#if !showCheckin}
 				<button onclick={openCheckin}
-					class="w-full font-semibold py-3 rounded-lg text-sm transition-colors
+					class="w-full font-semibold py-3 rounded-xl text-sm transition-colors
 						{checkedInToday
 							? 'bg-gb-surface border border-gb-green/40 text-gb-green hover:bg-gb-surface-2'
-							: 'bg-gb-green text-gb-bg hover:bg-gb-green-light'}">
+							: 'text-gb-bg'}"
+					style={checkedInToday ? '' : 'background:var(--grad-green);box-shadow:var(--glow-green)'}>
 					{checkedInToday ? '✓ Heute erledigt · Weiterer Check-in' : tr('grow.daily_checkin')}
 				</button>
 			{:else}
@@ -587,7 +587,8 @@
 
 		<!-- Harvested Score Display -->
 		{#if grow.status === 'harvested'}
-			<div class="bg-gb-green/10 border border-gb-green/20 rounded-xl p-4 text-center">
+			<Card tone="green" pad="md">
+			<div class="text-center">
 				<p class="text-sm text-gb-green mb-1">{tr('harvest.success')}</p>
 				<div class="flex justify-center gap-6">
 					{#if grow.yield_g}
@@ -615,27 +616,15 @@
 					</div>
 				{/if}
 			</div>
+			</Card>
 		{/if}
 
 		<!-- Stats -->
 		<div class="grid grid-cols-3 gap-3">
-			<div class="bg-gb-surface rounded-xl p-3 text-center">
-				<p class="text-2xl font-bold text-gb-green">{totalDays}</p>
-				<p class="text-xs text-gb-text-muted">{tr('grow.days')}</p>
-				{#if phaseDays.length >= 1}
-					<p class="text-[10px] text-gb-text-muted mt-0.5 leading-tight">
-						{phaseDays.map(p => `${p.phase} ${p.days}`).join(' · ')}
-					</p>
-				{/if}
-			</div>
-			<div class="bg-gb-surface rounded-xl p-3 text-center">
-				<p class="text-2xl font-bold">{checkins.length}</p>
-				<p class="text-xs text-gb-text-muted">{tr('grow.checkins')}</p>
-			</div>
-			<div class="bg-gb-surface rounded-xl p-3 text-center">
-				<p class="text-2xl font-bold">{grow.plant_count}</p>
-				<p class="text-xs text-gb-text-muted">{tr('grow.plants')}</p>
-			</div>
+			<StatTile emoji="📅" value={totalDays} label={tr('grow.days')} tone="green" glow={false}
+				sub={phaseDays.length >= 1 ? phaseDays.map(p => `${p.phase} ${p.days}`).join(' · ') : ''} />
+			<StatTile emoji="📸" value={checkins.length} label={tr('grow.checkins')} tone="water" glow={false} />
+			<StatTile emoji="🌱" value={grow.plant_count} label={tr('grow.plants')} tone="green" glow={false} />
 		</div>
 
 		<!-- Info-Grid -->
@@ -689,7 +678,7 @@
 		<!-- Quick-Stats (v1.3.55: slim — nur EC, VPD, Wasser. Volle Details auf /grow/[id]/stats) -->
 		{#if hasAggregates}
 			<div class="space-y-2">
-				<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">Quick-Stats</h2>
+				<h2 class="t-section">Quick-Stats</h2>
 				<div class="grid grid-cols-3 gap-2">
 					{#if ecStats.avg !== null}
 						<div class="bg-gb-surface rounded-xl p-3 text-center">
@@ -718,69 +707,45 @@
 			</div>
 		{/if}
 
-		<!-- Charts auf Übersicht (v1.3.57: nur VPD/EC/pH — Temp/RH/Wasser/Dünger in /stats) -->
-		{#if vpdData.length >= 2 || ecData.length >= 2 || phData.length >= 2}
-			{#if userIsPro}
-				<div class="space-y-2">
-					<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">{tr('charts.title')}</h2>
-					{#if vpdData.length >= 2}
-						<MiniChart data={vpdData} days={vpdSeries.days} phaseMarkers={vpdMarkers}
-							phaseTargets={vpdPhaseTargets} showMinMax
-							color={CHART_COLORS.vpd} label="VPD" unit=" kPa" />
-					{/if}
-					{#if ecData.length >= 2}
-						<MiniChart data={ecData} days={ecSeries.days} phaseMarkers={ecMarkers}
-							phaseTargets={ecPhaseTargets} showMinMax
-							color={CHART_COLORS.ec} label="EC" unit={ecUnitLabel} />
-					{/if}
-					{#if phData.length >= 2}
-						<MiniChart data={phData} days={phSeries.days} phaseMarkers={phMarkers}
-							phaseTargets={phPhaseTargets} showMinMax
-							color={CHART_COLORS.ph} label="pH" unit="" />
-					{/if}
-					<a href="/grow/{grow.id}/stats"
-						class="block text-center text-xs text-gb-text-muted hover:text-gb-text py-2">
-						Mehr Charts (Temp, RH, Wasser, Dünger) → Statistik
-					</a>
-				</div>
-			{:else}
-				<div class="space-y-2">
-					<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide flex items-center gap-2">
-						{tr('charts.title')}
-						<span class="text-[10px] bg-gb-accent/20 text-gb-accent px-2 py-0.5 rounded-full font-normal">Free Preview</span>
-					</h2>
-					{#if vpdData.length >= 2}
-						<MiniChart data={vpdData} days={vpdSeries.days} phaseMarkers={vpdMarkers}
-							phaseTargets={vpdPhaseTargets} showMinMax
-							color={CHART_COLORS.vpd} label="VPD" unit=" kPa" />
-					{:else if ecData.length >= 2}
-						<MiniChart data={ecData} days={ecSeries.days} phaseMarkers={ecMarkers}
-							phaseTargets={ecPhaseTargets} showMinMax
-							color={CHART_COLORS.ec} label="EC" unit={ecUnitLabel} />
-					{/if}
-
-					<div class="bg-gradient-to-br from-gb-accent/15 to-gb-accent/5 border border-gb-accent/30 rounded-xl p-4">
-						<div class="flex items-start gap-3">
-							<div class="text-2xl">📊</div>
-							<div class="flex-1">
-								<p class="font-semibold text-sm">+ 6 weitere Charts in Pro</p>
-								<p class="text-xs text-gb-text-muted mt-1 leading-relaxed">
-									Temp, RH, EC, pH, Wasser & Dünger — alle mit Phasen-Targets, Tap-Tooltips und Min/Max-Markern.
-								</p>
-								<a href="/pro" class="inline-block mt-3 bg-gb-accent text-white font-semibold text-xs px-4 py-2 rounded-lg"
-									style="min-height:36px; display:inline-flex; align-items:center;">
-									{tr('grow.unlock_pro')}
-								</a>
-							</div>
-						</div>
-					</div>
-				</div>
-			{/if}
+		<!-- Charts auf Übersicht (v1.5.9: Temp/RH/VPD/EC/pH direkt im Grow; Pro-Gate entfernt — friends-only) -->
+		{#if tempData.length >= 2 || rhData.length >= 2 || vpdData.length >= 2 || ecData.length >= 2 || phData.length >= 2}
+			<div class="space-y-2">
+				<h2 class="t-section">{tr('charts.title')}</h2>
+				{#if tempData.length >= 2}
+					<MiniChart data={tempData} days={tempSeries.days} phaseMarkers={tempMarkers}
+						phaseTargets={tempPhaseTargets} showMinMax
+						color={CHART_COLORS.temp} label="Temp" unit=" °C" />
+				{/if}
+				{#if rhData.length >= 2}
+					<MiniChart data={rhData} days={rhSeries.days} phaseMarkers={rhMarkers}
+						phaseTargets={rhPhaseTargets} showMinMax
+						color={CHART_COLORS.rh} label="RH" unit=" %" />
+				{/if}
+				{#if vpdData.length >= 2}
+					<MiniChart data={vpdData} days={vpdSeries.days} phaseMarkers={vpdMarkers}
+						phaseTargets={vpdPhaseTargets} showMinMax
+						color={CHART_COLORS.vpd} label="VPD" unit=" kPa" />
+				{/if}
+				{#if ecData.length >= 2}
+					<MiniChart data={ecData} days={ecSeries.days} phaseMarkers={ecMarkers}
+						phaseTargets={ecPhaseTargets} showMinMax
+						color={CHART_COLORS.ec} label="EC" unit={ecUnitLabel} />
+				{/if}
+				{#if phData.length >= 2}
+					<MiniChart data={phData} days={phSeries.days} phaseMarkers={phMarkers}
+						phaseTargets={phPhaseTargets} showMinMax
+						color={CHART_COLORS.ph} label="pH" unit="" />
+				{/if}
+				<a href="/grow/{grow.id}/stats"
+					class="block text-center text-xs text-gb-text-muted hover:text-gb-text py-2">
+					Mehr Charts (Wasser, Dünger) → Statistik
+				</a>
+			</div>
 		{/if}
 
 		<!-- Timeline -->
 		<div class="space-y-2">
-			<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">{tr('timeline.title', { count: checkins.length })}</h2>
+			<h2 class="t-section">{tr('timeline.title', { count: checkins.length })}</h2>
 
 			{#if checkins.length === 0}
 				<p class="text-gb-text-muted text-sm bg-gb-surface rounded-xl p-4 text-center">
@@ -818,10 +783,10 @@
 								<p class="text-xs text-gb-text-muted">{formatDate(ci.created_at)}</p>
 							</div>
 							<div class="flex items-center gap-2 text-xs">
-								{#if ci.watered}<span class="bg-gb-info/20 text-gb-info px-2 py-0.5 rounded">{ci.water_mode === 'reservoir' ? '🪣' : '💧'}</span>{/if}
-								{#if ci.dryback}<span class="bg-gb-warning/20 text-gb-warning px-2 py-0.5 rounded" title="Dry-Back">🏜️</span>{/if}
-								{#if ci.nutrients_given}<span class="bg-gb-green/20 text-gb-green px-2 py-0.5 rounded">🧪</span>{/if}
-								{#if ci.training}{#each ci.training.split(',') as trg}<span class="bg-gb-accent/20 text-gb-accent px-2 py-0.5 rounded">{trg.trim()}</span>{/each}{/if}
+								{#if ci.watered}<Chip tone="info">{ci.water_mode === 'reservoir' ? '🪣' : '💧'}</Chip>{/if}
+								{#if ci.dryback}<Chip tone="warn" title="Dry-Back">🏜️</Chip>{/if}
+								{#if ci.nutrients_given}<Chip tone="green">🧪</Chip>{/if}
+								{#if ci.training}{#each ci.training.split(',') as trg}<Chip tone="purple">{trg.trim()}</Chip>{/each}{/if}
 								{#if grow.status === 'active'}
 									<button onclick={() => startEdit(ci)}
 										class="text-gb-text-muted hover:text-gb-text rounded-lg flex items-center justify-center"

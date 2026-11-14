@@ -16,6 +16,7 @@
 	import SpacePicker from '$lib/components/SpacePicker.svelte';
 	import { joinedStrainName, totalPlantCount, validateStrains } from '$lib/utils/grow-strains';
 	import { WASSER_PROFILE } from '$lib/calc/schema';
+	import Banner from '$lib/components/ui/Banner.svelte';
 
 	let tr = $state<(key: string, params?: Record<string, string | number>) => string>((k) => k);
 	const feedlines = getAllFeedLines();
@@ -146,12 +147,12 @@
 		<div class="grid grid-cols-2 gap-2">
 			<button onclick={() => strainType = 'auto'}
 				class="px-3 py-2.5 rounded-lg text-sm transition-colors
-					{strainType === 'auto' ? 'bg-gb-green text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}">
+					{strainType === 'auto' ? 'grad-green-bg text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}">
 				{tr('general.auto')}
 			</button>
 			<button onclick={() => strainType = 'photo'}
 				class="px-3 py-2.5 rounded-lg text-sm transition-colors
-					{strainType === 'photo' ? 'bg-gb-green text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}">
+					{strainType === 'photo' ? 'grad-green-bg text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}">
 				{tr('general.photo')}
 			</button>
 		</div>
@@ -163,12 +164,12 @@
 		<div class="grid grid-cols-2 gap-2">
 			<button onclick={() => propagation = 'seedling'}
 				class="px-3 py-2.5 rounded-lg text-sm transition-colors
-					{propagation === 'seedling' ? 'bg-gb-green text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}">
+					{propagation === 'seedling' ? 'grad-green-bg text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}">
 				🌱 Seedling
 			</button>
 			<button onclick={() => propagation = 'steckling'}
 				class="px-3 py-2.5 rounded-lg text-sm transition-colors
-					{propagation === 'steckling' ? 'bg-gb-green text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}">
+					{propagation === 'steckling' ? 'grad-green-bg text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}">
 				✂️ Steckling
 			</button>
 		</div>
@@ -203,7 +204,7 @@
 			{#each [['soil', tr('grow.medium_soil')], ['coco', tr('grow.medium_coco')], ['hydro', tr('grow.medium_hydro')]] as [val, label]}
 				<button onclick={() => medium = val as Medium}
 					class="px-3 py-2.5 rounded-lg text-sm transition-colors
-						{medium === val ? 'bg-gb-green text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}">
+						{medium === val ? 'grad-green-bg text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}">
 					{label}
 				</button>
 			{/each}
@@ -237,7 +238,7 @@
 				<button onclick={() => selectSystem(opt.val as GrowSystem)}
 					disabled={opt.pro && !userIsPro}
 					class="px-3 py-2.5 rounded-lg text-sm text-left transition-colors
-						{system === opt.val ? 'bg-gb-green text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}
+						{system === opt.val ? 'grad-green-bg text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}
 						{opt.pro && !userIsPro ? 'opacity-50 cursor-not-allowed' : ''}">
 					<div class="flex items-center justify-between">
 						<span>{opt.label}</span>
@@ -318,18 +319,20 @@
 
 	<!-- Pro Limit Warning -->
 	{#if atLimit}
-		<div class="bg-gb-accent/10 border border-gb-accent/20 rounded-xl p-4 text-center">
-			<p class="font-semibold text-sm">{tr('grow.limit_reached')}</p>
-			<p class="text-xs text-gb-text-muted mt-1">{tr('grow.limit_desc', { max: lim.max_active_grows })}</p>
-			<a href="/pro" class="inline-block mt-3 bg-gb-accent text-white font-semibold text-sm px-5 py-2.5 rounded-lg hover:bg-gb-accent/80 transition-colors">
-				{tr('grow.unlock_pro')}
-			</a>
-		</div>
+		<Banner tone="purple">
+			<div class="text-center">
+				<p class="font-semibold text-sm text-gb-text">{tr('grow.limit_reached')}</p>
+				<p class="text-xs text-gb-text-muted mt-1">{tr('grow.limit_desc', { max: lim.max_active_grows })}</p>
+				<a href="/pro" class="inline-block mt-3 bg-gb-accent text-white font-semibold text-sm px-5 py-2.5 rounded-lg hover:bg-gb-accent/80 transition-colors">
+					{tr('grow.unlock_pro')}
+				</a>
+			</div>
+		</Banner>
 	{/if}
 
 	<!-- Compliance-Warnung: Pflanzen-Limit (Soft, blockiert nicht) -->
 	{#if wouldExceedLimit}
-		<div class="bg-gb-warning/10 border border-gb-warning/30 rounded-xl p-3">
+		<Banner tone="warn">
 			<p class="text-sm font-medium text-gb-warning">⚠️ Über dem Pflanzen-Limit</p>
 			<p class="text-xs text-gb-text-muted mt-1 leading-relaxed">
 				Mit diesem Grow hättest du <strong>{activePlants + newPlants}</strong> lebende Pflanzen.
@@ -337,16 +340,16 @@
 				Reduziere die Anzahl oder passe die Personen im Haushalt in den
 				<a href="/settings" class="text-gb-green underline">Einstellungen</a> an.
 			</p>
-		</div>
+		</Banner>
 	{/if}
 
 	<!-- Start Button -->
 	<button
 		onclick={startGrow}
 		disabled={!strainsValid.ok || atLimit}
-		class="w-full bg-gb-green text-gb-bg font-semibold py-3 rounded-lg text-sm
-			hover:bg-gb-green-light transition-colors
-			disabled:opacity-30 disabled:cursor-not-allowed"
+		class="w-full grad-green-bg glow-green-sh text-gb-bg font-semibold py-3 rounded-xl text-sm
+			transition-transform active:scale-[0.98]
+			disabled:opacity-30 disabled:cursor-not-allowed disabled:shadow-none"
 	>
 		{tr('grow.start')}
 	</button>

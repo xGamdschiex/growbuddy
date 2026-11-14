@@ -134,8 +134,8 @@
 
 	<!-- Erinnerungen -->
 	<div class="space-y-3">
-		<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">Erinnerungen</h2>
-		<div class="bg-gb-surface rounded-xl p-4 space-y-3">
+		<h2 class="t-section">Erinnerungen</h2>
+		<div class="bg-gb-surface rounded-2xl p-4 space-y-3">
 			<div class="flex items-center justify-between">
 				<div>
 					<p class="font-medium text-sm">Täglicher Check-in-Reminder</p>
@@ -190,8 +190,8 @@
 
 	<!-- Sprache -->
 	<div class="space-y-3">
-		<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">Sprache</h2>
-		<div class="bg-gb-surface rounded-xl p-4">
+		<h2 class="t-section">Sprache</h2>
+		<div class="bg-gb-surface rounded-2xl p-4">
 			<div class="flex items-center justify-between">
 				<div>
 					<p class="font-medium text-sm">App-Sprache</p>
@@ -200,12 +200,12 @@
 				<div class="flex gap-1">
 					<button onclick={() => locale.set('de')}
 						class="px-3 py-1.5 rounded-lg text-xs font-medium transition-colors
-							{currentLocale === 'de' ? 'bg-gb-green text-gb-bg' : 'bg-gb-bg text-gb-text-muted'}">
+							{currentLocale === 'de' ? 'grad-green-bg text-gb-bg' : 'bg-gb-bg text-gb-text-muted'}">
 						DE
 					</button>
 					<button onclick={() => locale.set('en')}
 						class="px-3 py-1.5 rounded-lg text-xs font-medium transition-colors
-							{currentLocale === 'en' ? 'bg-gb-green text-gb-bg' : 'bg-gb-bg text-gb-text-muted'}">
+							{currentLocale === 'en' ? 'grad-green-bg text-gb-bg' : 'bg-gb-bg text-gb-text-muted'}">
 						EN
 					</button>
 				</div>
@@ -215,8 +215,8 @@
 
 	<!-- Einheiten -->
 	<div class="space-y-3">
-		<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">Einheiten</h2>
-		<div class="bg-gb-surface rounded-xl p-4 space-y-3">
+		<h2 class="t-section">Einheiten</h2>
+		<div class="bg-gb-surface rounded-2xl p-4 space-y-3">
 			<div>
 				<p class="font-medium text-sm mb-2">EC-Anzeige</p>
 				<p class="text-xs text-gb-text-muted mb-3">Gilt für Check-in, Feed, Stats und Düngerrechner.</p>
@@ -224,7 +224,7 @@
 					{#each EC_EINHEITEN as u}
 						<button onclick={() => displayPrefs.setEcEinheit(u)}
 							class="px-3 py-2 rounded-lg text-xs font-medium transition-colors
-								{prefs.ec_einheit === u ? 'bg-gb-green text-gb-bg' : 'bg-gb-bg text-gb-text-muted border border-gb-border'}">
+								{prefs.ec_einheit === u ? 'grad-green-bg text-gb-bg' : 'bg-gb-bg text-gb-text-muted border border-gb-border'}">
 							{u}
 						</button>
 					{/each}
@@ -235,8 +235,8 @@
 
 	<!-- System-Faktor -->
 	<div class="space-y-3">
-		<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">System-Faktor</h2>
-		<div class="bg-gb-surface rounded-xl p-4 space-y-3">
+		<h2 class="t-section">System-Faktor</h2>
+		<div class="bg-gb-surface rounded-2xl p-4 space-y-3">
 			<p class="text-xs text-gb-text-muted">
 				Multiplikator auf die Dünger-Dosierung pro Anbausystem. Wissenschaftliche Defaults — nur ändern,
 				wenn dein Setup nachweislich abweicht.
@@ -267,8 +267,8 @@
 
 	<!-- Anbau & Recht -->
 	<div class="space-y-3">
-		<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">Anbau &amp; Recht</h2>
-		<div class="bg-gb-surface rounded-xl p-4 space-y-3">
+		<h2 class="t-section">Anbau &amp; Recht</h2>
+		<div class="bg-gb-surface rounded-2xl p-4 space-y-3">
 			<div class="flex items-center justify-between gap-3">
 				<div class="min-w-0">
 					<p class="font-medium text-sm">Erwachsene im Haushalt</p>
@@ -317,8 +317,8 @@
 
 	<!-- Speicher -->
 	<div class="space-y-3">
-		<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">Speicher</h2>
-		<div class="bg-gb-surface rounded-xl p-4 space-y-3">
+		<h2 class="t-section">Speicher</h2>
+		<div class="bg-gb-surface rounded-2xl p-4 space-y-3">
 			{#if storage}
 				<div class="space-y-1.5">
 					<div class="flex items-center justify-between text-xs">
@@ -342,8 +342,8 @@
 
 	<!-- Daten -->
 	<div class="space-y-3">
-		<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">Daten</h2>
-		<div class="bg-gb-surface rounded-xl p-4 space-y-3">
+		<h2 class="t-section">Daten</h2>
+		<div class="bg-gb-surface rounded-2xl p-4 space-y-3">
 			<div class="flex gap-3">
 				<button onclick={async () => {
 						try {
@@ -384,7 +384,7 @@
 			Danger Zone
 		</button>
 		{#if showDangerZone}
-			<div class="bg-gb-danger/5 border border-gb-danger/20 rounded-xl p-4 space-y-3">
+			<div class="bg-gb-danger/5 border border-gb-danger/20 rounded-2xl p-4 space-y-3">
 				<button onclick={resetOnboarding}
 					class="w-full bg-gb-warning/10 text-gb-warning font-medium text-sm py-2 rounded-lg hover:bg-gb-warning/20 transition-colors"
 					style="min-height:44px">
@@ -435,7 +435,7 @@
 					</button>
 					<button onclick={runConfirm}
 						disabled={!!pendingConfirm.typeToConfirm && confirmTypeText !== pendingConfirm.typeToConfirm}
-						class="flex-1 {pendingConfirm.danger ? 'bg-gb-danger text-white' : 'bg-gb-green text-gb-bg'} font-medium rounded-xl disabled:opacity-50"
+						class="flex-1 {pendingConfirm.danger ? 'bg-gb-danger text-white' : 'grad-green-bg text-gb-bg'} font-medium rounded-xl disabled:opacity-50"
 						style="min-height:48px">
 						{pendingConfirm.confirmLabel}
 					</button>

@@ -46,7 +46,7 @@
 			<h2 class="text-xs font-semibold text-gb-text-muted uppercase tracking-wide px-1">{group.title}</h2>
 			<div class="space-y-2 stagger-children">
 				{#each group.tools as tool}
-					<a href={tool.href} class="flex items-center gap-4 bg-gb-surface rounded-xl p-4 hover:bg-gb-surface-2 transition-colors">
+					<a href={tool.href} class="flex items-center gap-4 bg-gb-surface rounded-2xl p-4 hover:bg-gb-surface-2 transition-colors">
 						<span class="w-11 h-11 rounded-xl flex items-center justify-center text-2xl shrink-0 {ICON_TINT[tool.color] ?? ICON_TINT.green}">{tool.icon}</span>
 						<div class="min-w-0 flex-1">
 							<p class="font-medium">

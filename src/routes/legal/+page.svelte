@@ -20,26 +20,26 @@
 	</div>
 
 	<!-- Tabs -->
-	<div class="bg-gb-surface rounded-xl p-1 flex gap-1">
+	<div class="bg-gb-surface rounded-2xl p-1 flex gap-1">
 		<button onclick={() => tab = 'impressum'}
 			class="flex-1 py-2.5 rounded-lg text-xs font-medium transition-colors
-				{tab === 'impressum' ? 'bg-gb-green text-gb-bg' : 'text-gb-text-muted'}">
+				{tab === 'impressum' ? 'grad-green-bg text-gb-bg' : 'text-gb-text-muted'}">
 			{tr('legal.impressum')}
 		</button>
 		<button onclick={() => tab = 'datenschutz'}
 			class="flex-1 py-2.5 rounded-lg text-xs font-medium transition-colors
-				{tab === 'datenschutz' ? 'bg-gb-green text-gb-bg' : 'text-gb-text-muted'}">
+				{tab === 'datenschutz' ? 'grad-green-bg text-gb-bg' : 'text-gb-text-muted'}">
 			{tr('legal.privacy')}
 		</button>
 		<button onclick={() => tab = 'cannabis'}
 			class="flex-1 py-2.5 rounded-lg text-xs font-medium transition-colors
-				{tab === 'cannabis' ? 'bg-gb-green text-gb-bg' : 'text-gb-text-muted'}">
+				{tab === 'cannabis' ? 'grad-green-bg text-gb-bg' : 'text-gb-text-muted'}">
 			{tr('legal.cannabis')}
 		</button>
 	</div>
 
 	{#if tab === 'impressum'}
-		<div class="bg-gb-surface rounded-xl p-5 space-y-4 text-sm leading-relaxed">
+		<div class="bg-gb-surface rounded-2xl p-5 space-y-4 text-sm leading-relaxed">
 			<h2 class="font-bold text-lg">Impressum</h2>
 
 			<div>
@@ -83,7 +83,7 @@
 			</div>
 		</div>
 	{:else if tab === 'datenschutz'}
-		<div class="bg-gb-surface rounded-xl p-5 space-y-4 text-sm leading-relaxed">
+		<div class="bg-gb-surface rounded-2xl p-5 space-y-4 text-sm leading-relaxed">
 			<h2 class="font-bold text-lg">Datenschutzerklärung</h2>
 
 			<div>
@@ -152,7 +152,7 @@
 		</div>
 	{:else}
 		<!-- Cannabis-Recht (DE KCanG) — vereinfachte Zusammenfassung, keine Rechtsberatung -->
-		<div class="bg-gb-surface rounded-xl p-5 space-y-4 text-sm leading-relaxed">
+		<div class="bg-gb-surface rounded-2xl p-5 space-y-4 text-sm leading-relaxed">
 			<h2 class="font-bold text-lg">Cannabis-Recht (Deutschland)</h2>
 			<p class="text-gb-text-muted">
 				Seit dem 1. April 2024 (Konsumcannabisgesetz, KCanG) ist der private Eigenanbau

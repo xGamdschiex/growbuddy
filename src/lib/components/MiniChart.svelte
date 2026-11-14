@@ -255,7 +255,7 @@
 						stroke="currentColor" stroke-width="1" stroke-dasharray="3 3"
 						class="text-gb-text-muted" opacity="0.5" />
 					<text x={pts[marker.atIndex].x + 3} y={PADDING + 8}
-						class="text-[9px] fill-gb-text-muted" font-size="9">{marker.label}</text>
+						class="text-[10px] fill-gb-text-muted" font-size="9">{marker.label}</text>
 				{/if}
 			{/each}
 

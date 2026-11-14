@@ -347,7 +347,7 @@
 	</div>
 
 	{#if line}
-		<div class="bg-gb-surface rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+		<div class="bg-gb-surface rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
 			<div>
 				{#if overrideCount > 0}
 					<span class="text-gb-accent font-semibold">✏️ {tr('schema.overrides_count', { n: overrideCount, s: overrideCount === 1 ? '' : 's', line: line.name })}</span>
@@ -365,7 +365,7 @@
 		</div>
 
 		<!-- Custom-Produkte (v1.4.23) -->
-		<div class="bg-gb-surface rounded-xl p-3 space-y-3">
+		<div class="bg-gb-surface rounded-2xl p-3 space-y-3">
 			<div class="flex items-center justify-between">
 				<h2 class="text-sm font-bold uppercase tracking-wide">Eigene Produkte</h2>
 				{#if !showAddProduct}
@@ -402,7 +402,7 @@
 						<button onclick={() => { showAddProduct = false; newProductName = ''; }}
 							class="text-xs px-3 py-1.5 text-gb-text-muted">Abbrechen</button>
 						<button onclick={addProductSubmit}
-							class="text-xs bg-gb-green text-gb-bg rounded-lg px-3 py-1.5 font-semibold">Hinzufügen</button>
+							class="text-xs grad-green-bg text-gb-bg rounded-lg px-3 py-1.5 font-semibold">Hinzufügen</button>
 					</div>
 				</div>
 			{/if}
@@ -445,7 +445,7 @@
 			{#if rows.length > 0}
 				<div class="space-y-2">
 					<button onclick={() => openPhase = openPhase === phaseConf.name ? '' : phaseConf.name}
-						class="w-full bg-gb-surface rounded-xl p-3 flex items-center justify-between text-left hover:bg-gb-surface/80"
+						class="w-full bg-gb-surface rounded-2xl p-3 flex items-center justify-between text-left hover:bg-gb-surface/80"
 						aria-expanded={openPhase === phaseConf.name}>
 						<div>
 							<h2 class="text-sm font-bold uppercase tracking-wide">
@@ -469,7 +469,7 @@
 								{@const eff = (void overridesState, applyRowOverride(line.id, origRow))}
 								{@const rowHasOv = hasRowOverride(line.id, phaseConf.name, w) || (overridesState.cells[line.id]?.[phaseConf.name]?.[w] !== undefined)}
 								{@const addedHere = isAddedRow(phaseConf.name, w)}
-								<div class="bg-gb-surface rounded-xl p-3 space-y-3 {rowHasOv || addedHere ? 'ring-1 ring-gb-accent/40' : ''}">
+								<div class="bg-gb-surface rounded-2xl p-3 space-y-3 {rowHasOv || addedHere ? 'ring-1 ring-gb-accent/40' : ''}">
 									<div class="flex items-baseline justify-between">
 										<h3 class="text-sm font-semibold">Woche {w}
 											{#if addedHere}<span class="ml-2 text-[10px] text-gb-green">+ eigene Woche</span>
@@ -663,7 +663,7 @@
 			{/if}
 		{/each}
 
-		<div class="bg-gb-surface rounded-xl p-3 flex justify-between text-xs">
+		<div class="bg-gb-surface rounded-2xl p-3 flex justify-between text-xs">
 			<a href="/calc/schema?line={selectedId}" class="text-gb-info hover:underline">← {tr('schema.btn_back_viewer')}</a>
 			<a href="/calc" class="text-gb-info hover:underline">{tr('schema.btn_to_calc')} →</a>
 		</div>

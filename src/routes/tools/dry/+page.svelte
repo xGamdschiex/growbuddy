@@ -51,13 +51,13 @@
 	<div class="grid grid-cols-2 gap-2">
 		<button onclick={() => mode = 'drying'}
 			class="rounded-lg text-sm transition-colors
-				{mode === 'drying' ? 'bg-gb-green text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}"
+				{mode === 'drying' ? 'grad-green-bg text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}"
 			style="min-height:44px">
 			{tr('dry.drying')}
 		</button>
 		<button onclick={() => mode = 'curing'}
 			class="rounded-lg text-sm transition-colors
-				{mode === 'curing' ? 'bg-gb-green text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}"
+				{mode === 'curing' ? 'grad-green-bg text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}"
 			style="min-height:44px">
 			{tr('dry.curing')}
 		</button>
@@ -65,7 +65,7 @@
 
 	{#if mode === 'drying'}
 		<!-- Timer -->
-		<div class="bg-gb-surface rounded-xl p-6 text-center">
+		<div class="bg-gb-surface rounded-2xl p-6 text-center">
 			{#if startedAt}
 				<p class="text-5xl font-bold {elapsedDays >= DRYING_PARAMS.days_min ? 'text-gb-green' : 'text-gb-text'}">
 					{tr('dry.day', { day: elapsedDays })}
@@ -83,7 +83,7 @@
 			{:else}
 				<p class="text-gb-text-muted mb-4">{tr('dry.start_info')}</p>
 				<button onclick={start}
-					class="bg-gb-green text-gb-bg font-semibold px-6 py-3 rounded-lg text-sm hover:bg-gb-green-light transition-colors">
+					class="grad-green-bg text-gb-bg font-semibold px-6 py-3 rounded-xl text-sm transition-transform active:scale-95">
 					{tr('dry.start_btn')}
 				</button>
 			{/if}
@@ -114,7 +114,7 @@
 		</div>
 
 		<!-- Regeln -->
-		<div class="bg-gb-surface rounded-xl p-4 space-y-2 text-sm">
+		<div class="bg-gb-surface rounded-2xl p-4 space-y-2 text-sm">
 			<h3 class="font-semibold">{tr('dry.rules')}</h3>
 			<ul class="space-y-1 text-gb-text-muted">
 				<li>• {DRYING_PARAMS.temp_min}–{DRYING_PARAMS.temp_max}°C, {DRYING_PARAMS.rh_min}–{DRYING_PARAMS.rh_max}% RH</li>
@@ -127,7 +127,7 @@
 
 	{:else}
 		<!-- Curing Info -->
-		<div class="bg-gb-surface rounded-xl p-4 space-y-3 text-sm">
+		<div class="bg-gb-surface rounded-2xl p-4 space-y-3 text-sm">
 			<h3 class="font-semibold">{tr('dry.curing_guide')}</h3>
 			<p class="text-gb-text-muted">{CURING_PARAMS.container}</p>
 			<p class="text-gb-text-muted">{tr('dry.target_rh')} {CURING_PARAMS.target_rh.min}–{CURING_PARAMS.target_rh.max}%</p>
