@@ -7,8 +7,8 @@
 	 */
 	import { onMount } from 'svelte';
 	import { t } from '$lib/i18n';
-	import { AUTO_LIMITS, devicesStore, INITIAL_DEVICES_STATE, pendingKey } from '$lib/stores/devices';
-	import type { AutoCfg, DeviceHistory, DeviceInfo, DevicesState } from '$lib/stores/devices';
+	import { AUTO_LIMITS, devicesStore, INITIAL_DEVICES_STATE, pendingKey, timerEnd, VPD_LIMITS } from '$lib/stores/devices';
+	import type { AutoCfg, DeviceHistory, DeviceInfo, DevicesState, TimerCfg } from '$lib/stores/devices';
 	import { growStore, activeGrows } from '$lib/stores/grow';
 	import type { Grow, GrowState } from '$lib/stores/grow';
 	import { toastStore } from '$lib/stores/toast';
@@ -124,6 +124,52 @@
 			autoDraft = null;
 			hapticSuccess();
 			toastStore.success(tr('devices.auto_ok'));
+		} else if (res.reason !== 'superseded') {
+			hapticError();
+			const key = res.reason ? REASONS[res.reason] : undefined;
+			toastStore.warning(tr('devices.cmd_failed', { reason: key ? tr(key) : (res.reason ?? '?') }));
+		}
+	}
+
+	// ─── VPD-Steuerung ───────────────────────────────────────────────────
+	/** undefined = unverändert, null = aus, Zahl = Ziel-Minimum */
+	let vpdDraft = $state<number | null | undefined>(undefined);
+
+	async function saveVpd(d: DeviceInfo) {
+		if (vpdDraft === undefined) return;
+		hapticLight();
+		const res = await devicesStore.sendVpd(d.key, vpdDraft);
+		if (res.ok) {
+			vpdDraft = undefined;
+			hapticSuccess();
+			toastStore.success(tr('devices.vpd_ok'));
+		} else if (res.reason !== 'superseded') {
+			hapticError();
+			const key = res.reason ? REASONS[res.reason] : undefined;
+			toastStore.warning(tr('devices.cmd_failed', { reason: key ? tr(key) : (res.reason ?? '?') }));
+		}
+	}
+
+	// ─── Lampen-Zeitschaltung ────────────────────────────────────────────
+	let timerDraft = $state<TimerCfg | null>(null);
+	const LIGHT_OPTIONS = [720, 840, 960, 1080, 1140, 1200, 1260, 1320, 1440];
+
+	function fmtHours(min: number): string {
+		return `${min / 60}`.replace('.', ',') + ' h';
+	}
+
+	function canTimer(d: DeviceInfo): boolean {
+		return d.online && d.linked && d.caps.timer && !dev.error && dev.bridge?.online === true && dev.bridge.pausedS === 0;
+	}
+
+	async function saveTimer(d: DeviceInfo) {
+		if (!timerDraft) return;
+		hapticLight();
+		const res = await devicesStore.sendTimer(d.key, timerDraft);
+		if (res.ok) {
+			timerDraft = null;
+			hapticSuccess();
+			toastStore.success(tr('devices.timer_ok'));
 		} else if (res.reason !== 'superseded') {
 			hapticError();
 			const key = res.reason ? REASONS[res.reason] : undefined;
@@ -299,16 +345,16 @@
 				<div class="border-t border-gb-border pt-3 space-y-2">
 					<p class="font-medium text-sm">{tr('devices.auto_title')}</p>
 					<p class="text-xs text-gb-text-muted">{tr('devices.auto_hint')}</p>
-					{#each [{ k: 'rh_max', label: 'devices.auto_rh_max', unit: '%', lo: Math.max(AUTO_LIMITS.rh[0] + 2, cfg.rh_min + 2), hi: AUTO_LIMITS.rh[1] }, { k: 't_max', label: 'devices.auto_t_max', unit: '°C', lo: Math.max(AUTO_LIMITS.t[0] + 2, cfg.t_min + 2), hi: AUTO_LIMITS.t[1] }] as row}
+					{#each [{ k: 'rh_max', label: 'devices.auto_rh_max', unit: '%', lo: Math.max(AUTO_LIMITS.rh[0] + 2, cfg.rh_min + 2), hi: AUTO_LIMITS.rh[1], byVpd: d.vpdMin !== null }, { k: 't_max', label: 'devices.auto_t_max', unit: '°C', lo: Math.max(AUTO_LIMITS.t[0] + 2, cfg.t_min + 2), hi: AUTO_LIMITS.t[1], byVpd: false }] as row}
 						{@const v = cfg[row.k as 'rh_max' | 't_max']}
 						<div class="flex items-center justify-between gap-2">
-							<span class="text-sm">{tr(row.label)}</span>
+							<span class="text-sm">{tr(row.label)}{#if row.byVpd}<span class="block text-xs text-gb-text-muted">{tr('devices.vpd_controls')}</span>{/if}</span>
 							<div class="flex items-center gap-2">
-								<button type="button" aria-label="−" disabled={!canAuto(d) || v <= row.lo}
+								<button type="button" aria-label="−" disabled={!canAuto(d) || row.byVpd || v <= row.lo}
 									onclick={() => (autoDraft = { ...cfg, [row.k]: v - 1 })}
 									class="w-11 h-11 rounded-lg bg-gb-surface-2 text-lg font-semibold disabled:opacity-40">−</button>
 								<span class="w-16 text-center font-semibold tabular-nums">{v} {row.unit}</span>
-								<button type="button" aria-label="+" disabled={!canAuto(d) || v >= row.hi}
+								<button type="button" aria-label="+" disabled={!canAuto(d) || row.byVpd || v >= row.hi}
 									onclick={() => (autoDraft = { ...cfg, [row.k]: v + 1 })}
 									class="w-11 h-11 rounded-lg bg-gb-surface-2 text-lg font-semibold disabled:opacity-40">+</button>
 							</div>
@@ -321,6 +367,86 @@
 							<button type="button" onclick={() => saveAuto(d)} disabled={autoPending || !canAuto(d)}
 								class="flex-1 bg-gb-green text-gb-bg font-semibold rounded-xl text-sm disabled:opacity-50" style="min-height:44px">
 								{autoPending ? tr('devices.pending') : tr('devices.auto_save')}
+							</button>
+						</div>
+					{/if}
+				</div>
+			{/if}
+
+			{#if d.kind === 'fan' && d.caps.vpd}
+				{@const vpdPending = !!dev.pending[pendingKey(d.key, 'vpd')]}
+				{@const shown = vpdDraft ?? d.vpdMin}
+				<div class="border-t border-gb-border pt-3 space-y-2">
+					<div class="flex items-center justify-between gap-2">
+						<p class="font-medium text-sm">{tr('devices.vpd_title')}</p>
+						<button type="button" role="switch" aria-checked={shown !== null} aria-label={tr('devices.vpd_title')}
+							disabled={!canAuto(d) || vpdPending}
+							onclick={() => (vpdDraft = shown === null ? (vpdTarget?.min ?? 0.8) : null)}
+							class="relative w-12 h-7 rounded-full transition-colors disabled:opacity-50 {shown !== null ? 'bg-gb-green' : 'bg-gb-surface-2'}">
+							<span class="absolute top-1 w-5 h-5 rounded-full bg-white transition-all {shown !== null ? 'left-6' : 'left-1'}"></span>
+						</button>
+					</div>
+					<p class="text-xs text-gb-text-muted">{tr('devices.vpd_hint')}</p>
+					{#if shown !== null}
+						<div class="flex items-center justify-between gap-2">
+							<span class="text-sm">{tr('devices.vpd_min')}</span>
+							<div class="flex items-center gap-2">
+								<button type="button" aria-label="−" disabled={!canAuto(d) || shown <= VPD_LIMITS[0]}
+									onclick={() => (vpdDraft = Math.round((shown - 0.05) * 100) / 100)}
+									class="w-11 h-11 rounded-lg bg-gb-surface-2 text-lg font-semibold disabled:opacity-40">−</button>
+								<span class="w-20 text-center font-semibold tabular-nums">{shown.toFixed(2)} kPa</span>
+								<button type="button" aria-label="+" disabled={!canAuto(d) || shown >= VPD_LIMITS[1]}
+									onclick={() => (vpdDraft = Math.round((shown + 0.05) * 100) / 100)}
+									class="w-11 h-11 rounded-lg bg-gb-surface-2 text-lg font-semibold disabled:opacity-40">+</button>
+							</div>
+						</div>
+						{#if vpdTarget}
+							<p class="text-xs text-gb-text-muted">{tr('devices.vpd_suggest', { min: vpdTarget.min, max: vpdTarget.max, phase: phase ?? '' })}</p>
+						{/if}
+					{/if}
+					{#if vpdDraft !== undefined && vpdDraft !== d.vpdMin}
+						<div class="flex gap-2 pt-1">
+							<button type="button" onclick={() => (vpdDraft = undefined)} disabled={vpdPending}
+								class="flex-1 bg-gb-bg border border-gb-border rounded-xl text-sm" style="min-height:44px">{tr('general.cancel')}</button>
+							<button type="button" onclick={() => saveVpd(d)} disabled={vpdPending || !canAuto(d)}
+								class="flex-1 bg-gb-green text-gb-bg font-semibold rounded-xl text-sm disabled:opacity-50" style="min-height:44px">
+								{vpdPending ? tr('devices.pending') : tr('devices.auto_save')}
+							</button>
+						</div>
+					{/if}
+				</div>
+			{/if}
+
+			{#if d.kind === 'lamp' && d.caps.timer && d.timerCfg}
+				{@const tcfg = timerDraft ?? d.timerCfg}
+				{@const timerPending = !!dev.pending[pendingKey(d.key, 'timer')]}
+				<div class="border-t border-gb-border pt-3 space-y-2">
+					<p class="font-medium text-sm">{tr('devices.timer_title')}</p>
+					<p class="text-sm">
+						{tr('devices.timer_now', { start: tcfg.start, end: timerEnd(tcfg), on: fmtHours(tcfg.minutes), off: fmtHours(1440 - tcfg.minutes) })}
+					</p>
+					<div class="grid grid-cols-2 gap-2">
+						<label class="text-xs text-gb-text-muted">{tr('devices.timer_start')}
+							<input type="time" step="900" value={tcfg.start} disabled={!canTimer(d)}
+								onchange={(e) => { const v = e.currentTarget.value; if (/^\d\d:\d\d$/.test(v)) timerDraft = { ...tcfg, start: v }; }}
+								class="mt-1 w-full bg-gb-bg border border-gb-border rounded-lg px-3 text-sm text-gb-text" style="min-height:44px" />
+						</label>
+						<label class="text-xs text-gb-text-muted">{tr('devices.timer_hours')}
+							<select value={tcfg.minutes} disabled={!canTimer(d)}
+								onchange={(e) => (timerDraft = { ...tcfg, minutes: Number(e.currentTarget.value) })}
+								class="mt-1 w-full bg-gb-bg border border-gb-border rounded-lg px-3 text-sm text-gb-text" style="min-height:44px">
+								{#each LIGHT_OPTIONS as m}<option value={m}>{fmtHours(m)} / {fmtHours(1440 - m)}</option>{/each}
+							</select>
+						</label>
+					</div>
+					<p class="text-xs text-gb-text-muted">{tr('devices.timer_hint')}</p>
+					{#if timerDraft && (timerDraft.start !== d.timerCfg.start || timerDraft.minutes !== d.timerCfg.minutes)}
+						<div class="flex gap-2 pt-1">
+							<button type="button" onclick={() => (timerDraft = null)} disabled={timerPending}
+								class="flex-1 bg-gb-bg border border-gb-border rounded-xl text-sm" style="min-height:44px">{tr('general.cancel')}</button>
+							<button type="button" onclick={() => saveTimer(d)} disabled={timerPending || !canTimer(d)}
+								class="flex-1 bg-gb-green text-gb-bg font-semibold rounded-xl text-sm disabled:opacity-50" style="min-height:44px">
+								{timerPending ? tr('devices.pending') : tr('devices.auto_save')}
 							</button>
 						</div>
 					{/if}

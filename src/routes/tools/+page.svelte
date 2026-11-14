@@ -15,6 +15,13 @@
 			],
 		},
 		{
+			title: 'Grows',
+			tools: [
+				{ href: '/grow/new', icon: '🌱', key: 'home.new_grow', descKey: 'home.start_grow', color: 'green' },
+				{ href: '/insights', icon: '📈', key: 'tools.insights', descKey: 'tools.insights_desc', color: 'info' },
+			],
+		},
+		{
 			title: 'Rechner',
 			tools: [
 				{ href: '/calc', icon: '🧪', key: 'tools.calc', descKey: 'tools.calc_desc', color: 'accent' },

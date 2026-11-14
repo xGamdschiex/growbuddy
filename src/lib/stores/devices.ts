@@ -13,7 +13,32 @@ import { writable, get } from 'svelte/store';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { bridgeOnline, historyWindow, type HistoryPoint, type HistoryRange } from '$lib/utils/devices';
 
-export type DeviceAction = 'power' | 'level' | 'auto';
+export type DeviceAction = 'power' | 'level' | 'auto' | 'vpd' | 'timer';
+
+export interface TimerCfg {
+	/** Lichtbeginn in Ortszeit "HH:MM" */
+	start: string;
+	/** Lichtdauer in Minuten (60–1440, 15er-Schritte) */
+	minutes: number;
+}
+
+export const VPD_LIMITS = [0.4, 1.6] as const;
+
+export function validTimer(c: TimerCfg): boolean {
+	return /^([01]\d|2[0-3]):[0-5]\d$/.test(c.start) && Number.isInteger(c.minutes) && c.minutes >= 60 && c.minutes <= 1440 && c.minutes % 15 === 0;
+}
+
+function parseTimer(v: any): TimerCfg | null {
+	const t = { start: v?.start, minutes: v?.minutes };
+	return typeof t.start === 'string' && typeof t.minutes === 'number' && validTimer(t) ? t : null;
+}
+
+/** Lichtende "HH:MM" aus Start + Dauer */
+export function timerEnd(c: TimerCfg): string {
+	const [h, m] = c.start.split(':').map(Number);
+	const end = (h * 60 + m + c.minutes) % 1440;
+	return `${String(Math.floor(end / 60)).padStart(2, '0')}:${String(end % 60).padStart(2, '0')}`;
+}
 
 /** Lüfter-Automatik: läuft, wenn Feuchte bzw. Temperatur über dem Maximum liegt (Hysterese ±1). */
 export interface AutoCfg {
@@ -23,7 +48,7 @@ export interface AutoCfg {
 	rh_max: number;
 }
 
-export const AUTO_LIMITS = { t: [-18, 38], rh: [20, 95] } as const;
+export const AUTO_LIMITS = { t: [-18, 45], rh: [20, 95] } as const;
 export type DeviceGate = 'loading' | 'ok' | 'pair';
 
 export interface DeviceInfo {
@@ -43,7 +68,11 @@ export interface DeviceInfo {
 	min: number;
 	max: number;
 	/** Was die Bridge für dieses Modell freigibt (nur am echten Gerät bestätigte Befehle) */
-	caps: { power: boolean; level: boolean; auto: boolean };
+	caps: { power: boolean; level: boolean; auto: boolean; vpd: boolean; timer: boolean };
+	/** VPD-Steuerung (Bridge führt rF-Max nach): Ziel-Minimum in kPa, null = aus */
+	vpdMin: number | null;
+	/** Lampen-Zeitschaltung in Ortszeit (die Lampe meldet sie nicht selbst zurück) */
+	timerCfg: TimerCfg | null;
 	/** Zuletzt gesetzte Automatik-Grenzen (Gerät meldet sie nicht selbst zurück) */
 	autoCfg: AutoCfg | null;
 	rpm: number | null;
@@ -217,8 +246,12 @@ function mapDevice(raw: any, bridgeUp: boolean): DeviceInfo {
 			power: st.caps?.power === true,
 			level: st.caps?.level === true,
 			auto: st.caps?.auto === true,
+			vpd: st.caps?.vpd === true,
+			timer: st.caps?.timer === true,
 		},
 		autoCfg: parseAuto(st.auto_cfg),
+		vpdMin: num(st.vpd_min),
+		timerCfg: parseTimer(st.timer_cfg),
 		rpm: num(st.rpm),
 		tempC: num(st.temp_c),
 		rh: num(st.rh),
@@ -475,6 +508,28 @@ function createDevicesStore() {
 				p_rh_max: cfg.rh_max,
 			});
 		},
+
+		/** VPD-Steuerung: Ziel-Minimum in kPa, null = aus. Die Bridge führt dann rF-Max laufend nach. */
+		sendVpd(deviceKey: string, vpdMin: number | null): Promise<CommandResult> {
+			if (vpdMin !== null && !(vpdMin >= VPD_LIMITS[0] && vpdMin <= VPD_LIMITS[1])) {
+				return Promise.resolve({ ok: false, reason: 'invalid limits' });
+			}
+			return enqueue(deviceKey, 'vpd', vpdMin ?? 0, 'client_vpd', {
+				p_device_key: deviceKey,
+				p_vpd_min: vpdMin === null ? null : Math.round(vpdMin * 100) / 100,
+			});
+		},
+
+		/** Lampen-Zeitschaltung: Start in Ortszeit ("HH:MM"), Lichtdauer in Minuten. */
+		sendTimer(deviceKey: string, cfg: TimerCfg): Promise<CommandResult> {
+			if (!validTimer(cfg)) return Promise.resolve({ ok: false, reason: 'invalid limits' });
+			return enqueue(deviceKey, 'timer', cfg.minutes, 'client_timer', {
+				p_device_key: deviceKey,
+				p_start: cfg.start,
+				p_minutes: cfg.minutes,
+			});
+		},
+
 		/** Verlauf, serverseitig auf das Raster des Zeitraums verdichtet. */
 		async history(range: HistoryRange): Promise<DeviceHistory | null> {
 			const s = get(store);

@@ -12,6 +12,9 @@
 	import { phaseStyle } from '$lib/utils/phase-colors';
 	import { summarizeStrains } from '$lib/utils/grow-strains';
 	import { phaseHex, growProgressPct } from '$lib/utils/grow-progress';
+	import { devicesStore, INITIAL_DEVICES_STATE } from '$lib/stores/devices';
+	import type { DevicesState } from '$lib/stores/devices';
+	import { calcVPD } from '$lib/data/science';
 
 	let tr = $state<(key: string, params?: Record<string, string | number>) => string>((k) => k);
 	let storeVal: any = $state({ grows: [] });
@@ -23,6 +26,7 @@
 	let multiplier = $state(1);
 	let danger = $state(false);
 	let longestStreak = $state(0);
+	let dev = $state<DevicesState>(INITIAL_DEVICES_STATE);
 	let compliance = $state<{ adults: number; limit: number; current: number; over: boolean; remaining: number }>({ adults: 1, limit: 3, current: 0, over: false, remaining: 3 });
 
 	onMount(() => {
@@ -38,6 +42,8 @@
 			streakMultiplier.subscribe(v => multiplier = v),
 			streakInDanger.subscribe(v => danger = v),
 			streakStore.subscribe(v => longestStreak = v.longest_streak),
+			devicesStore.subscribe(v => dev = v),
+			devicesStore.start(),
 		];
 		return () => subs.forEach(u => u());
 	});
@@ -121,6 +127,42 @@
 				</Card>
 			</button>
 		{/if}
+	{/if}
+
+	<!-- Zelt live (nur mit gekoppelter Bridge) -->
+	{#if dev.gate === 'ok' && dev.bridge}
+		{@const fan = dev.devices.find((d) => d.kind === 'fan')}
+		{@const lamp = dev.devices.find((d) => d.kind === 'lamp')}
+		{@const tc = fan?.online ? fan.tempC : null}
+		{@const rh = fan?.online ? fan.rh : null}
+		{@const vpd = tc !== null && rh !== null ? calcVPD(tc, rh) : null}
+		<Card href="/tools/devices" pad="md">
+			<div class="flex items-center justify-between mb-2">
+				<p class="text-sm font-semibold">{tr('home.tent_live')}</p>
+				<span class="flex items-center gap-1.5 text-[11px] text-gb-text-muted">
+					<span class="w-2 h-2 rounded-full {dev.bridge.online && !dev.error ? 'bg-gb-green' : 'bg-gb-danger'}"></span>
+					{dev.bridge.online && !dev.error ? tr('home.tent_online') : tr('home.tent_offline')}
+				</span>
+			</div>
+			<div class="grid grid-cols-3 gap-2 text-center">
+				<div>
+					<p class="text-xl font-bold tabular-nums text-gb-warning">{tc !== null ? tc.toFixed(1) : '–'}<span class="text-xs font-medium">°C</span></p>
+					<p class="text-[11px] text-gb-text-muted">{tr('devices.metric_temp')}</p>
+				</div>
+				<div>
+					<p class="text-xl font-bold tabular-nums text-gb-info">{rh !== null ? rh.toFixed(0) : '–'}<span class="text-xs font-medium">%</span></p>
+					<p class="text-[11px] text-gb-text-muted">{tr('devices.metric_rh')}</p>
+				</div>
+				<div>
+					<p class="text-xl font-bold tabular-nums">{vpd !== null ? vpd.toFixed(2) : '–'}<span class="text-xs font-medium"> kPa</span></p>
+					<p class="text-[11px] text-gb-text-muted">VPD</p>
+				</div>
+			</div>
+			<p class="text-[11px] text-gb-text-muted mt-2 truncate">
+				{#if lamp?.online}💡 {lamp.on ? `${tr('devices.on')} ${lamp.level ?? '–'} %` : tr('devices.off')}{/if}
+				{#if fan?.online} · 🌀 {fan.level ?? '–'} % · {fan.on ? `${fan.rpm ?? '–'} U/min` : tr('devices.fan_idle')}{/if}
+			</p>
+		</Card>
 	{/if}
 
 	<!-- Quick Stats -->
@@ -231,42 +273,6 @@
 			</div>
 		</Card>
 	{/if}
-
-	<!-- Quick Actions -->
-	<div class="space-y-2">
-		<h2 class="t-section">{tr('home.quick_actions')}</h2>
-		<!-- Grow-Aktionen → Tools (Calc, VPD) → Browse (Insights) -->
-		<div class="grid grid-cols-2 gap-3 stagger-children">
-			<Card href="/grow/new" tone="green" glow pad="md">
-				<svg class="w-6 h-6 text-gb-green mb-2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-					<path d="M12 5v14m-7-7h14" />
-				</svg>
-				<p class="font-medium text-sm">{tr('home.new_grow')}</p>
-				<p class="text-xs text-gb-text-muted">{tr('home.start_grow')}</p>
-			</Card>
-			<Card href="/calc" tone="purple" pad="md">
-				<svg class="w-6 h-6 text-gb-accent mb-2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-					<path d="M9 3h6m-5 0v6.5L4 18a1 1 0 001 1h14a1 1 0 001-1l-6-8.5V3m-4 0h4" />
-				</svg>
-				<p class="font-medium text-sm">{tr('home.calc')}</p>
-				<p class="text-xs text-gb-text-muted">{tr('home.calc_sub')}</p>
-			</Card>
-			<Card href="/tools/vpd" tone="warn" pad="md">
-				<svg class="w-6 h-6 text-gb-warning mb-2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-					<path d="M12 9v3m0 0v3m0-3h3m-3 0H9m12 0a9 9 0 11-18 0 9 9 0 0118 0z" />
-				</svg>
-				<p class="font-medium text-sm">{tr('home.vpd')}</p>
-				<p class="text-xs text-gb-text-muted">{tr('home.vpd_sub')}</p>
-			</Card>
-			<Card href="/insights" tone="water" pad="md">
-				<svg class="w-6 h-6 text-gb-water mb-2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-					<path d="M3 3v18h18M7 14l4-4 4 4 5-5" />
-				</svg>
-				<p class="font-medium text-sm">Insights</p>
-				<p class="text-xs text-gb-text-muted">Strain-Stats &amp; Trends</p>
-			</Card>
-		</div>
-	</div>
 
 	<!-- Last Harvests -->
 	{#if harvested.length > 0}

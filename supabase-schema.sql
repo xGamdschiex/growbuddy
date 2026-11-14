@@ -1500,3 +1500,111 @@ $$;
 
 revoke execute on function public.client_auto(text, text, integer, integer, integer, integer) from public, anon, authenticated;
 grant execute on function public.client_auto(text, text, integer, integer, integer, integer) to anon, authenticated;
+
+-- ─── GERÄTE-RELAY v1.6.2: VPD-Steuerung, Lampen-Zeitschaltung, Temperatur-Max bis 45 °C ──
+-- Setzt v1.6.1 voraus. Idempotent.
+
+alter table device_commands drop constraint if exists device_commands_action_check;
+alter table device_commands add constraint device_commands_action_check
+  check (action in ('power', 'level', 'auto', 'vpd', 'timer'));
+
+-- Intern: Befehl mit Parametern einreihen (Freigabe per state.caps, Ratenlimit, ältere gleichartige ablösen)
+create or replace function public.device_enqueue(p_bridge uuid, p_device_key text, p_action text, p_params jsonb)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_state jsonb;
+  v_id uuid;
+begin
+  select d.state into v_state from public.device_state d
+   where d.bridge_id = p_bridge and d.device_key = p_device_key;
+  if not found then
+    raise exception 'unknown device';
+  end if;
+  if coalesce(v_state #>> array['caps', p_action], 'false') <> 'true' then
+    raise exception 'unsupported';
+  end if;
+  if (select count(*) from public.device_commands c
+       where c.bridge_id = p_bridge and c.created_at > now() - interval '1 minute') >= 30 then
+    raise exception 'rate limit';
+  end if;
+  perform pg_advisory_xact_lock(hashtextextended(p_bridge::text || '|' || p_device_key || '|' || p_action, 0));
+  update public.device_commands c
+     set status = 'failed', error = 'superseded', done_at = now()
+   where c.bridge_id = p_bridge and c.device_key = p_device_key and c.action = p_action and c.status = 'pending';
+  insert into public.device_commands (bridge_id, device_key, action, value, params, created_at)
+  values (p_bridge, p_device_key, p_action, 0, p_params, clock_timestamp())
+  returning id into v_id;
+  update public.device_bridges
+     set watch_until = greatest(coalesce(watch_until, now()), now() + interval '20 seconds')
+   where id = p_bridge;
+  return v_id;
+end;
+$$;
+revoke execute on function public.device_enqueue(uuid, text, text, jsonb) from public, anon, authenticated;
+
+-- Lüfter-Grenzen: T-Max jetzt bis 45 °C (vom Gerät angenommen)
+create or replace function public.client_auto(p_client text, p_device_key text,
+                                              p_t_min integer, p_t_max integer, p_rh_min integer, p_rh_max integer)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_bridge uuid := public.device_client_bridge(p_client);
+begin
+  if p_t_min is null or p_t_max is null or p_rh_min is null or p_rh_max is null
+     or p_t_min < -18 or p_t_max > 45 or p_t_min > p_t_max - 2
+     or p_rh_min < 20 or p_rh_max > 95 or p_rh_min > p_rh_max - 2 then
+    raise exception 'invalid limits';
+  end if;
+  return public.device_enqueue(v_bridge, p_device_key, 'auto',
+    jsonb_build_object('t_min', p_t_min, 't_max', p_t_max, 'rh_min', p_rh_min, 'rh_max', p_rh_max));
+end;
+$$;
+
+-- VPD-Steuerung: Ziel-VPD-Minimum (kPa) oder NULL = aus. Die Bridge führt rF-Max nach.
+create or replace function public.client_vpd(p_client text, p_device_key text, p_vpd_min numeric)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_bridge uuid := public.device_client_bridge(p_client);
+begin
+  if p_vpd_min is not null and (p_vpd_min < 0.4 or p_vpd_min > 1.6) then
+    raise exception 'invalid limits';
+  end if;
+  return public.device_enqueue(v_bridge, p_device_key, 'vpd',
+    jsonb_build_object('vpd_min', round(p_vpd_min, 2)));
+end;
+$$;
+
+-- Lampen-Zeitschaltung: Start in Ortszeit "HH:MM", Lichtdauer in Minuten (60–1440, 15er-Schritte)
+create or replace function public.client_timer(p_client text, p_device_key text, p_start text, p_minutes integer)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_bridge uuid := public.device_client_bridge(p_client);
+begin
+  if p_start is null or p_start !~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'
+     or p_minutes is null or p_minutes < 60 or p_minutes > 1440 or p_minutes % 15 <> 0 then
+    raise exception 'invalid limits';
+  end if;
+  return public.device_enqueue(v_bridge, p_device_key, 'timer',
+    jsonb_build_object('start', p_start, 'minutes', p_minutes));
+end;
+$$;
+
+revoke execute on function public.client_vpd(text, text, numeric) from public, anon, authenticated;
+revoke execute on function public.client_timer(text, text, text, integer) from public, anon, authenticated;
+grant execute on function public.client_vpd(text, text, numeric) to anon, authenticated;
+grant execute on function public.client_timer(text, text, text, integer) to anon, authenticated;

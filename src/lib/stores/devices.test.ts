@@ -8,7 +8,7 @@ import { get } from 'svelte/store';
 const h = vi.hoisted(() => ({ rpc: vi.fn() }));
 vi.mock('@supabase/supabase-js', () => ({ createClient: () => ({ rpc: h.rpc }) }));
 
-import { devicesStore, newClientToken, pendingKey } from './devices';
+import { devicesStore, newClientToken, pendingKey, timerEnd } from './devices';
 
 const NOW = 1_800_000_000;
 function poll(over: Record<string, unknown> = {}, commands: unknown[] = []) {
@@ -170,6 +170,29 @@ describe('devicesStore', () => {
 		h.rpc.mockResolvedValueOnce(poll({}, [{ id: 'cmd-a', status: 'done', error: null }]));
 		expect(await devicesStore.sendAuto('F1', cfg)).toEqual({ ok: true });
 		expect(h.rpc).toHaveBeenCalledWith('client_auto', { p_client: token, p_device_key: 'F1', p_t_min: -18, p_t_max: 30, p_rh_min: 40, p_rh_max: 58 });
+	});
+
+	it('VPD-Steuerung an/aus und Zeitschaltung gehen an die passenden Funktionen', async () => {
+		await pair();
+		expect((await devicesStore.sendVpd('F1', 2.5)).ok).toBe(false);
+		h.rpc.mockResolvedValueOnce({ data: 'cmd-v', error: null });
+		h.rpc.mockResolvedValueOnce(poll({}, [{ id: 'cmd-v', status: 'done', error: null }]));
+		expect(await devicesStore.sendVpd('F1', 0.85)).toEqual({ ok: true });
+		expect(h.rpc).toHaveBeenCalledWith('client_vpd', { p_client: token, p_device_key: 'F1', p_vpd_min: 0.85 });
+		h.rpc.mockResolvedValueOnce({ data: 'cmd-o', error: null });
+		h.rpc.mockResolvedValueOnce(poll({}, [{ id: 'cmd-o', status: 'done', error: null }]));
+		expect(await devicesStore.sendVpd('F1', null)).toEqual({ ok: true });
+		expect(h.rpc).toHaveBeenCalledWith('client_vpd', { p_client: token, p_device_key: 'F1', p_vpd_min: null });
+		expect((await devicesStore.sendTimer('L1', { start: '14:00', minutes: 50 })).ok).toBe(false);
+		h.rpc.mockResolvedValueOnce({ data: 'cmd-t', error: null });
+		h.rpc.mockResolvedValueOnce(poll({}, [{ id: 'cmd-t', status: 'done', error: null }]));
+		expect(await devicesStore.sendTimer('L1', { start: '06:00', minutes: 720 })).toEqual({ ok: true });
+		expect(h.rpc).toHaveBeenCalledWith('client_timer', { p_client: token, p_device_key: 'L1', p_start: '06:00', p_minutes: 720 });
+	});
+
+	it('Lichtende aus Start + Dauer', () => {
+		expect(timerEnd({ start: '14:00', minutes: 1200 })).toBe('10:00');
+		expect(timerEnd({ start: '06:30', minutes: 720 })).toBe('18:30');
 	});
 
 	it('Verlauf fragt ein am Raster ausgerichtetes Fenster ab', async () => {

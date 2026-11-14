@@ -60,9 +60,22 @@ class CodecTest(unittest.TestCase):
         ok = {"t_min": -18, "t_max": 30, "rh_min": 40, "rh_max": 58}
         self.assertEqual(mh.check_auto(ok), ok)
         self.assertEqual(mh.check_auto({**ok, "rh_max": "58"}), ok)
-        for bad in (None, "x", {}, {**ok, "rh_max": 41}, {**ok, "rh_max": 99}, {**ok, "t_max": 45},
+        for bad in (None, "x", {}, {**ok, "rh_max": 41}, {**ok, "rh_max": 99}, {**ok, "t_max": 46},
                     {**ok, "t_min": -30}, {**ok, "rh_min": "viel"}):
             self.assertIsNone(mh.check_auto(bad), bad)
+
+    def test_timer_and_vpd_helpers(self):
+        self.assertEqual(mh.cmd_timer("32527", LAMP_ID, "13:00", 1200), f"60|0|32527|{LAMP_ID}|1|13:00,1200|0".encode())
+        self.assertEqual(mh.check_timer({"start": "06:30", "minutes": "720"}), {"start": "06:30", "minutes": 720})
+        for bad in (None, {}, {"start": "6:30", "minutes": 720}, {"start": "24:00", "minutes": 720},
+                    {"start": "06:30", "minutes": 30}, {"start": "06:30", "minutes": 1500}, {"start": "06:30", "minutes": 700}):
+            self.assertIsNone(mh.check_timer(bad), bad)
+        self.assertEqual(br.local_to_utc("14:00", "Europe/Berlin", br.datetime(2026, 11, 14, tzinfo=br.timezone.utc)), "13:00")
+        self.assertEqual(br.local_to_utc("14:00", "Europe/Berlin", br.datetime(2026, 7, 1, tzinfo=br.timezone.utc)), "12:00")
+        self.assertEqual(mh.rh_for_vpd(25.0, 1.0), 57)  # 25 °C Luft, Blatt 23 °C, VPD >= 1.0 kPa
+        self.assertEqual(mh.rh_for_vpd(25.0, 0.4), 76)
+        self.assertEqual(mh.rh_for_vpd(15.0, 1.6), 40)  # Untergrenze
+        self.assertEqual((mh.check_vpd("0.8"), mh.check_vpd(0.2), mh.check_vpd("x")), (0.8, None, None))
 
     def test_level_is_clamped(self):
         self.assertEqual(mh.clamp_level("lamp", 3), 10)
@@ -71,9 +84,9 @@ class CodecTest(unittest.TestCase):
         self.assertTrue(mh.cmd_level("fan", "32527", FAN_ID, 0).endswith(b"|25"))
 
     def test_only_side_effect_free_actions_are_enabled(self):
-        self.assertEqual(mh.caps("MZF002"), {"power": False, "level": True, "auto": True})  # Stufe/Grenzen: Automatik bleibt an
-        self.assertEqual(mh.caps("MARS"), {"power": False, "level": False, "auto": False})  # Dimmen würde die Zeitschaltung abschalten
-        self.assertEqual(mh.caps("UNBEKANNT"), {"power": False, "level": False, "auto": False})
+        self.assertEqual(mh.caps("MZF002"), {"power": False, "level": True, "auto": True, "vpd": True, "timer": False})  # Stufe/Grenzen: Automatik bleibt an
+        self.assertEqual(mh.caps("MARS"), {"power": False, "level": False, "auto": False, "vpd": False, "timer": True})  # Dimmen würde die Zeitschaltung abschalten
+        self.assertEqual(mh.caps("UNBEKANNT"), {"power": False, "level": False, "auto": False, "vpd": False, "timer": False})
 
     def test_parse_fan_status(self):
         st = mh.parse_status(status(FAN_ID, on=0, level=35, temp="22", rh="58.9", rpm=0).decode())
@@ -248,6 +261,25 @@ class LinkTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.lamp.command("auto", 0, cfg), (False, "unsupported"))
         self.assertEqual(len(self.fan.conn.written), 1)
 
+    async def test_lamp_timer_is_sent_in_utc_and_remembered(self):
+        saved = []
+        self.lamp.on_auto = lambda: saved.append(dict(self.lamp.timer_cfg))
+        with mock.patch.object(br, "local_to_utc", lambda hhmm: "05:00"):
+            self.assertEqual(await self.lamp.command("timer", 0, {"start": "06:00", "minutes": 720}), (True, None))
+        self.assertEqual(self.lamp.conn.written, [f"60|0|32527|{LAMP_ID}|1|05:00,720|0".encode()])
+        self.assertEqual((self.lamp.timer_cfg, self.lamp.timer_utc), ({"start": "06:00", "minutes": 720}, "05:00"))
+        self.assertEqual(saved, [{"start": "06:00", "minutes": 720}])
+        self.assertEqual(self.lamp.snapshot()["state"]["timer_cfg"], {"start": "06:00", "minutes": 720})
+        self.assertEqual(await self.lamp.command("timer", 0, {"start": "06:00", "minutes": 10}), (False, "invalid"))
+        self.assertEqual(await self.fan.command("timer", 0, {"start": "06:00", "minutes": 720}), (False, "unsupported"))
+
+    async def test_vpd_target_is_stored_without_writing(self):
+        self.assertEqual(await self.fan.command("vpd", 0, {"vpd_min": 0.9}), (True, None))
+        self.assertEqual((self.fan.vpd_min, self.fan.conn.written), (0.9, []))
+        self.assertEqual(await self.fan.command("vpd", 0, {"vpd_min": 3}), (False, "invalid"))
+        self.assertEqual(await self.fan.command("vpd", 0, {"vpd_min": None}), (True, None))
+        self.assertIsNone(self.fan.snapshot()["state"]["vpd_min"])
+
     async def test_actions_with_side_effects_never_write(self):
         self.assertEqual(await self.fan.command("power", 0), (False, "unsupported"))  # würde die Automatik abschalten
         self.assertEqual(await self.lamp.command("level", 50), (False, "unsupported"))  # würde die Zeitschaltung abschalten
@@ -271,7 +303,7 @@ class LinkTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("passwort", blob)
         state = self.fan.snapshot(3)["state"]
         self.assertEqual((state["mode"], state["auto"], state["rpm"], state["fw"], state["clock_skew_s"]), ("auto", True, 1620, "1.8", 3))
-        self.assertEqual(self.lamp.snapshot()["state"]["caps"], {"power": False, "level": False, "auto": False})
+        self.assertEqual(self.lamp.snapshot()["state"]["caps"], {"power": False, "level": False, "auto": False, "vpd": False, "timer": True})
 
     async def test_debug_log_is_redacted(self):
         with self.assertLogs("bridge", level="DEBUG") as logs:
@@ -326,6 +358,19 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         # Verzeichnis fehlt → still nichts tun
         self.bridge.status_file = br.Path("/nonexistent-gb/status.json")
         await self.bridge.status_step()
+
+    async def test_vpd_step_moves_rh_max(self):
+        await self.connect_all()
+        fan = self.bridge.links[FAN_ID]
+        fan.vpd_min = 1.0
+        self.backend.conns[FAN].on_data(status(FAN_ID, temp="25", rh="60"))
+        await self.bridge.vpd_step()
+        self.assertEqual(self.backend.conns[FAN].written[-1], f"55|0|32527|{FAN_ID}|1|0,100|40,57|0".encode())
+        self.assertEqual(fan.auto_cfg["rh_max"], 57)
+        n = len(self.backend.conns[FAN].written)
+        self.backend.conns[FAN].on_data(status(FAN_ID, temp="27", rh="60"))
+        await self.bridge.vpd_step()  # Mindestabstand: noch nicht erneut senden
+        self.assertEqual(len(self.backend.conns[FAN].written), n)
 
     async def test_backoff_after_failed_connect(self):
         self.backend.fail_connect = True

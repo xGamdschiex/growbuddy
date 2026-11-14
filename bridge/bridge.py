@@ -57,6 +57,9 @@ WRITE_GAP_S = 0.3
 CLOCK_TOLERANCE_S = 60  # ab dieser Abweichung die Geräteuhr neu stellen
 CLOCK_RETRY_S = 600.0
 MAX_DEVICES = 4
+TZ_NAME = os.environ.get("GB_TZ", "Europe/Berlin")  # Ortszeit der Lampen-Zeitschaltung (Gerät rechnet in UTC)
+VPD_STEP_S = 60.0  # so oft prüft die VPD-Steuerung
+VPD_MIN_GAP_S = 300.0  # frühestens so oft wird rF-Max neu an den Lüfter geschickt
 
 MEAN_KEYS = ("temp_c", "rh", "fan_rpm")
 LAST_KEYS = ("fan_pct", "lamp_pct", "lamp_on")
@@ -100,6 +103,17 @@ class Config:
 
 
 # ─── Zeit, Aggregation, Puffer (reine Logik) ─────────────────────────────
+
+
+def local_to_utc(hhmm: str, tz: str | None = None, at: datetime | None = None) -> str:
+    """Ortszeit "HH:MM" → UTC "HH:MM" für das heutige Datum (Sommer-/Winterzeit beachtet)."""
+    from zoneinfo import ZoneInfo
+
+    zone = ZoneInfo(tz or TZ_NAME)
+    day = (at or datetime.now(zone)).astimezone(zone)
+    h, m = (int(x) for x in hhmm.split(":"))
+    local = day.replace(hour=h, minute=m, second=0, microsecond=0)
+    return local.astimezone(timezone.utc).strftime("%H:%M")
 
 
 class Clock:
@@ -280,8 +294,14 @@ class DeviceLink:
         self._write_lock = asyncio.Lock()
         self._last_write = -1e9
         # Lüfter-Automatik: das Gerät meldet die Grenzen nicht zurück → letzter gesetzter Stand (Bridge speichert ihn)
-        self.auto_cfg: dict[str, int] | None = dict(mh.AUTO_DEFAULT) if mh.caps(ident.model).get("auto") else None
-        self.on_auto: Callable[[], None] | None = None
+        caps = mh.caps(ident.model)
+        self.auto_cfg: dict[str, int] | None = dict(mh.AUTO_DEFAULT) if caps.get("auto") else None
+        self.vpd_min: float | None = None  # VPD-Steuerung aktiv, wenn gesetzt
+        self.vpd_sent_at = -1e9
+        # Lampe: Zeitschaltung in Ortszeit + zuletzt ans Gerät gesendeter UTC-Start (für Sommer-/Winterzeit)
+        self.timer_cfg: dict | None = dict(mh.TIMER_DEFAULT) if caps.get("timer") else None
+        self.timer_utc: str | None = None
+        self.on_auto: Callable[[], None] | None = None  # Einstellungen speichern
 
     @property
     def connected(self) -> bool:
@@ -365,6 +385,9 @@ class DeviceLink:
             state["rh"] = st.rh if st else None
             state["rpm"] = st.rpm if st else None
             state["auto_cfg"] = self.auto_cfg
+            state["vpd_min"] = self.vpd_min
+        if self.timer_cfg is not None:
+            state["timer_cfg"] = self.timer_cfg
         return {"device_key": self.ident.dev_id, "kind": kind, "name": self.ident.model, "state": state}
 
     async def _write(self, data: bytes) -> str | None:
@@ -397,7 +420,32 @@ class DeviceLink:
             return False, "unsupported"
         kind, dev_id = self.ident.kind, self.ident.dev_id
         auto_cfg: dict[str, int] | None = None
-        if action == "auto":
+        timer_cfg: dict | None = None
+        timer_utc = ""
+        if action == "vpd":
+            # Nur Einstellung der Bridge; den Lüfter stellt danach vpd_step() über rF-Max nach.
+            raw = params.get("vpd_min") if isinstance(params, dict) else None
+            vpd = None if raw is None else mh.check_vpd(raw)
+            if raw is not None and vpd is None:
+                return False, "invalid"
+            self.vpd_min, self.vpd_sent_at = vpd, -1e9
+            if self.on_auto:
+                self.on_auto()
+            return True, None
+        if action == "timer":
+            timer_cfg = mh.check_timer(params)
+            if timer_cfg is None:
+                return False, "invalid"
+            timer_utc = local_to_utc(timer_cfg["start"])
+            data = mh.cmd_timer(self.product, dev_id, timer_utc, timer_cfg["minutes"])
+            seen_t = {"n": 0}
+
+            # Die Lampe meldet den Plan nicht zurück: bestätigt, wenn danach eine frische Meldung "Zeitschaltung an" kommt
+            def confirmed() -> bool:
+                seen_t["n"] += 1
+                return seen_t["n"] > 1 and self.status is not None and self.status.mode == "auto"
+
+        elif action == "auto":
             auto_cfg = mh.check_auto(params)
             if auto_cfg is None:
                 return False, "invalid"
@@ -443,8 +491,10 @@ class DeviceLink:
                 pass
         if auto_cfg is not None:
             self.auto_cfg = auto_cfg
-            if self.on_auto:
-                self.on_auto()
+        if timer_cfg is not None:
+            self.timer_cfg, self.timer_utc = timer_cfg, timer_utc
+        if (auto_cfg is not None or timer_cfg is not None) and self.on_auto:
+            self.on_auto()
         return True, None
 
 
@@ -558,10 +608,8 @@ class Bridge:
                 if len(self.links) >= MAX_DEVICES:
                     continue
                 link = self.links[ident.dev_id] = DeviceLink(ident, self._mono, self.route_line)
-                saved = mh.check_auto(self._auto_saved().get(ident.dev_id))
-                if link.auto_cfg is not None:
-                    link.auto_cfg = saved or link.auto_cfg
-                    link.on_auto = self._save_auto
+                self._restore_settings(link)
+                link.on_auto = self._save_settings
                 log.info("Gerät gefunden: %s (%s)", ident.model, ident.kind)
             link.found, link.rssi = f, f.rssi
             seen.add(ident.dev_id)
@@ -638,6 +686,8 @@ class Bridge:
                     ok, err = False, f"error ({type(e).__name__})"
             log.info("Befehl %s=%s an %s: %s", cmd.get("action"), cmd.get("value"), link.ident.model if link else "?", "ok" if ok else err)
             self.acks.append({"id": cmd.get("id"), "ok": ok, "error": err})
+            if ok and cmd.get("action") == "vpd":
+                await self.vpd_step()  # neues Ziel sofort anwenden
 
     async def sync_once(self) -> float:
         """Ein Abgleich mit der Datenbank. Rückgabe: Sekunden bis zum nächsten."""
@@ -707,25 +757,76 @@ class Bridge:
                 log.warning("Abgleich fehlgeschlagen (%s: %s) – neuer Versuch in %.0f s", type(e).__name__, e, delay)
             await asyncio.sleep(delay)
 
+    # ─── Geräte-Einstellungen, die die Geräte nicht zurückmelden (Grenzen, VPD-Ziel, Zeitschaltung) ───
     @property
-    def _auto_file(self) -> Path:
-        return self.cfg.path.parent / "fan-auto.json"
+    def _settings_file(self) -> Path:
+        return self.cfg.path.parent / "settings.json"
 
-    def _auto_saved(self) -> dict:
+    def _settings(self) -> dict:
         try:
-            data = json.loads(self._auto_file.read_text(encoding="utf-8"))
+            data = json.loads(self._settings_file.read_text(encoding="utf-8"))
             return data if isinstance(data, dict) else {}
         except (OSError, ValueError):
             return {}
 
-    def _save_auto(self) -> None:
-        data = {k: l.auto_cfg for k, l in self.links.items() if l.auto_cfg is not None}
+    def _restore_settings(self, link: DeviceLink) -> None:
+        s = self._settings().get(link.ident.dev_id)
+        s = s if isinstance(s, dict) else {}
+        if link.auto_cfg is not None:
+            link.auto_cfg = mh.check_auto(s.get("auto")) or link.auto_cfg
+            link.vpd_min = mh.check_vpd(s.get("vpd_min")) if s.get("vpd_min") is not None else None
+        if link.timer_cfg is not None:
+            saved = mh.check_timer(s.get("timer"))
+            if saved:
+                link.timer_cfg = saved
+                link.timer_utc = s.get("timer_utc") if isinstance(s.get("timer_utc"), str) else None
+            elif link.timer_cfg == mh.TIMER_DEFAULT:
+                link.timer_utc = "13:00"  # so hat die Mars-App die Lampe programmiert (14:00 MEZ)
+
+    def _save_settings(self) -> None:
+        data = {}
+        for k, l in self.links.items():
+            entry: dict[str, Any] = {}
+            if l.auto_cfg is not None:
+                entry.update(auto=l.auto_cfg, vpd_min=l.vpd_min)
+            if l.timer_cfg is not None:
+                entry.update(timer=l.timer_cfg, timer_utc=l.timer_utc)
+            if entry:
+                data[k] = entry
         try:
-            tmp = self._auto_file.with_suffix(".tmp")
+            tmp = self._settings_file.with_suffix(".tmp")
             tmp.write_text(json.dumps(data), encoding="utf-8")
-            os.replace(tmp, self._auto_file)
+            os.replace(tmp, self._settings_file)
         except OSError as e:
-            log.warning("Automatik-Grenzen nicht gespeichert (%s)", e)
+            log.warning("Geräte-Einstellungen nicht gespeichert (%s)", e)
+
+    async def vpd_step(self) -> None:
+        """VPD-Steuerung: rF-Max des Lüfters so nachführen, dass der VPD nicht unter das Ziel fällt."""
+        for link in self.links.values():
+            st = link.status
+            if link.vpd_min is None or link.auto_cfg is None or not link.connected or not link.fresh or st is None:
+                continue
+            if st.temp_c is None or st.mode != "auto" or self.paused:
+                continue
+            target = mh.rh_for_vpd(st.temp_c, link.vpd_min)
+            cur = link.auto_cfg
+            if target == cur["rh_max"] or self._mono() - link.vpd_sent_at < VPD_MIN_GAP_S:
+                continue
+            new = {**cur, "rh_max": target, "rh_min": min(cur["rh_min"], target - 2)}
+            link.vpd_sent_at = self._mono()
+            ok, err = await link.command("auto", 0, new)
+            log.info("VPD-Steuerung: %.1f °C, Ziel ≥ %.2f kPa → rF-Max %s → %s: %s",
+                     st.temp_c, link.vpd_min, cur["rh_max"], target, "ok" if ok else err)
+
+    async def timer_step(self) -> None:
+        """Sommer-/Winterzeit: Zeitschaltung neu senden, wenn sich der UTC-Start der Ortszeit verschoben hat."""
+        for link in self.links.values():
+            if link.timer_cfg is None or link.timer_utc is None or not link.connected or self.paused:
+                continue
+            if local_to_utc(link.timer_cfg["start"]) == link.timer_utc:
+                continue
+            ok, err = await link.command("timer", 0, link.timer_cfg)
+            log.info("Zeitumstellung: Lampen-Zeitschaltung %s neu gesetzt: %s", link.timer_cfg["start"], "ok" if ok else err)
 
     def local_status(self) -> dict:
         return {
@@ -749,6 +850,8 @@ class Bridge:
         await asyncio.gather(
             self._loop("Bluetooth", self.ble_step, 2.0),
             self._loop("Status", self.status_step, 2.0),
+            self._loop("VPD", self.vpd_step, VPD_STEP_S),
+            self._loop("Zeitschaltung", self.timer_step, 600.0),
             self._loop("Messwerte", self.sample_step, SAMPLE_S),
             self._sync_loop(),
         )

@@ -40,12 +40,22 @@ LEVEL_MAX = 100
 MODELS: dict[str, str] = {"MARS": "lamp", "MZF002": "fan"}
 
 # Modell → Aktionen, die am echten Gerät ohne schädliche Nebenwirkung bestätigt sind.
-VERIFIED: dict[str, frozenset[str]] = {"MZF002": frozenset({"level", "auto"})}
+VERIFIED: dict[str, frozenset[str]] = {"MZF002": frozenset({"level", "auto", "vpd"}), "MARS": frozenset({"timer"})}
 
-# Lüfter-Automatik: erlaubte Bereiche (wie in der Original-App) und deren Ausgangswerte
+# Lüfter-Automatik: erlaubte Bereiche und Ausgangswerte. T-Max 45 °C (113 °F) nimmt das Gerät an (2026-11-14);
+# die Original-App bot nur bis 38 °C an.
 AUTO_DEFAULT = {"t_min": -18, "t_max": 38, "rh_min": 40, "rh_max": 60}
-AUTO_T_RANGE = (-18, 38)
+AUTO_T_RANGE = (-18, 45)
 AUTO_RH_RANGE = (20, 95)
+
+# VPD-Steuerung (macht die Bridge): Ziel-VPD-Minimum → rF-Max wird laufend aus der Temperatur berechnet
+VPD_RANGE = (0.4, 1.6)
+VPD_RH_RANGE = (40, 90)
+
+# Lampen-Zeitschaltung (Befehl 60): Start in UTC + Dauer in Minuten. Die Lampe meldet sie nicht zurück.
+# Ausgangswert laut Nutzer: 14:00–10:00 Ortszeit (= 13:00 UTC im Winter, 1200 min).
+TIMER_DEFAULT = {"start": "14:00", "minutes": 1200}
+_HHMM_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 
 _NAME_RE = re.compile(r"^MZ_([A-Za-z0-9]+)_(\d+)_([0-9A-Fa-f]{12})$")
 _ID_RE = re.compile(r"^[0-9A-F]{12}$")
@@ -93,7 +103,43 @@ def parse_name(name: str | None) -> Ident | None:
 def caps(model: str) -> dict[str, bool]:
     """Was die App für dieses Modell anbieten darf."""
     ok = VERIFIED.get(model.upper(), frozenset())
-    return {"power": "power" in ok, "level": "level" in ok, "auto": "auto" in ok}
+    return {"power": "power" in ok, "level": "level" in ok, "auto": "auto" in ok, "vpd": "vpd" in ok, "timer": "timer" in ok}
+
+
+def check_timer(cfg: object) -> dict | None:
+    """Zeitschaltung prüfen: Start "HH:MM" (Ortszeit), Lichtdauer 1–24 h in 15-min-Schritten."""
+    if not isinstance(cfg, dict) or not isinstance(cfg.get("start"), str) or not _HHMM_RE.match(cfg["start"]):
+        return None
+    try:
+        minutes = int(cfg["minutes"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not 60 <= minutes <= 1440 or minutes % 15:
+        return None
+    return {"start": cfg["start"], "minutes": minutes}
+
+
+def cmd_timer(product: str, dev_id: str, start_utc: str, minutes: int) -> bytes:
+    """Lampen-Zeitschaltung setzen – Format wie die Original-App (Start in UTC)."""
+    return f"60|0|{product}|{dev_id}|1|{start_utc},{minutes}|0".encode("ascii")
+
+
+def check_vpd(v: object) -> float | None:
+    try:
+        x = round(float(v), 2)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return x if VPD_RANGE[0] <= x <= VPD_RANGE[1] else None
+
+
+def _svp(t: float) -> float:
+    return 0.6108 * 2.718281828459045 ** (17.27 * t / (t + 237.3))
+
+
+def rh_for_vpd(temp_c: float, vpd_min: float, leaf_offset: float = -2.0) -> int:
+    """Höchste rF, bei der der VPD (Blatt 2 °C kühler, wie in der App) noch ≥ vpd_min ist."""
+    rh = (_svp(temp_c + leaf_offset) - vpd_min) / _svp(temp_c) * 100
+    return max(VPD_RH_RANGE[0], min(VPD_RH_RANGE[1], int(rh)))
 
 
 def check_auto(cfg: object) -> dict[str, int] | None:
