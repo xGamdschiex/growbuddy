@@ -206,3 +206,18 @@ export function currentPhasePosition(grow: Grow, checkins: CheckIn[]): CurrentPo
 	const day = ((daysIn - 1) % 7) + 1;
 	return { phase: current.phase, week, day, daysIn };
 }
+
+/**
+ * Zeitfenster einer Hauptphase für Auswertungen (Klima-Graph):
+ * - veg: Start der Veg-Phase bis zum Start der nächsten Phase (oder jetzt)
+ * - bloom: Start der Blüte bis jetzt (Flush/Reife gehören zur Blüte)
+ * null, wenn die Phase (noch) nicht erreicht ist.
+ */
+export function phaseWindow(bounds: PhaseBoundary[], kind: 'veg' | 'bloom', nowMs: number): { fromMs: number; toMs: number } | null {
+	const sorted = [...bounds].sort((a, b) => a.start_ms - b.start_ms);
+	const i = sorted.findIndex((b) => b.phase === (kind === 'veg' ? 'Veg' : 'Bloom'));
+	if (i < 0 || sorted[i].start_ms >= nowMs) return null;
+	const next = kind === 'veg' ? sorted.slice(i + 1).find((b) => b.start_ms > sorted[i].start_ms) : undefined;
+	const toMs = Math.min(nowMs, next ? next.start_ms : nowMs);
+	return toMs > sorted[i].start_ms ? { fromMs: sorted[i].start_ms, toMs } : null;
+}

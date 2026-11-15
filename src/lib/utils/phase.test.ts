@@ -250,3 +250,23 @@ describe('planBoundaries (v1.4.30) — geplante Timeline ohne Check-ins', () => 
 		expect(b[0].phase).toBe('Veg');
 	});
 });
+
+import { phaseWindow } from './phase';
+
+describe('phaseWindow', () => {
+	const b = [
+		{ phase: 'Clone', start_ms: 0 },
+		{ phase: 'Veg', start_ms: 100 },
+		{ phase: 'Bloom', start_ms: 500 },
+		{ phase: 'Flush', start_ms: 900 },
+	];
+	it('Veg endet mit der nächsten Phase, Blüte läuft inkl. Flush bis jetzt', () => {
+		expect(phaseWindow(b, 'veg', 1000)).toEqual({ fromMs: 100, toMs: 500 });
+		expect(phaseWindow(b, 'bloom', 1000)).toEqual({ fromMs: 500, toMs: 1000 });
+	});
+	it('laufende Veg bis jetzt, Blüte noch nicht erreicht → null', () => {
+		expect(phaseWindow(b.slice(0, 2), 'veg', 300)).toEqual({ fromMs: 100, toMs: 300 });
+		expect(phaseWindow(b.slice(0, 2), 'bloom', 300)).toBeNull();
+		expect(phaseWindow(b, 'bloom', 400)).toBeNull(); // geplant, aber noch Zukunft
+	});
+});

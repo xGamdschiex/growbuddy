@@ -40,7 +40,7 @@ describe('clampLevel', () => {
 
 describe('Zeitraster', () => {
 	it('bleibt je Zeitraum unter 500 Punkten (Server-Limit) und nie feiner als 5 min', () => {
-		for (const r of ['24h', '7d', '30d'] as const) {
+		for (const r of ['6h', '12h', '24h', '7d', '30d'] as const) {
 			const { spanS, bucketS } = pickBucket(r);
 			expect(spanS / bucketS).toBeLessThanOrEqual(360);
 			expect(bucketS).toBeGreaterThanOrEqual(300);
@@ -110,5 +110,16 @@ describe('darkBands', () => {
 	it('leer oder ganz an → keine Bänder', () => {
 		expect(darkBands([], box)).toEqual([]);
 		expect(darkBands([true, null, true], box)).toEqual([]);
+	});
+});
+
+import { climateAverages } from './devices';
+
+describe('climateAverages', () => {
+	it('mittelt nur vorhandene Werte', () => {
+		const p = (t: number | null, rh: number | null) => ({ t: 0, temp_c: t, rh, fan_pct: null, fan_rpm: null, lamp_pct: null, lamp_on: null });
+		const avg = climateAverages([p(20, 50), p(24, null), p(null, 70)], (t, rh) => t + rh);
+		expect(avg).toEqual({ temp: 22, rh: 60, vpd: 70 });
+		expect(climateAverages([], () => 0)).toEqual({ temp: null, rh: null, vpd: null });
 	});
 });

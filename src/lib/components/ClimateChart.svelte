@@ -1,17 +1,21 @@
 <script lang="ts">
 	/**
-	 * Klima-Verlauf der Pi-Bridge (Temperatur / Luftfeuchte / VPD) mit Zeitraum-Wahl, Antippen-Wert
-	 * und Ø-VPD der letzten 24 h. Genutzt auf der Startseite und unter Tools → Geräte.
+	 * Klima-Verlauf der Pi-Bridge (Temperatur / Luftfeuchte / VPD) mit Zeitraum-Wahl (6 h … 30 T, Veg, Blüte
+	 * des Zelt-Grows), Ø-Werten je Zeitraum, Dunkelphasen und Antippen-Wert. Startseite + Tools → Geräte.
 	 */
-	import { untrack } from 'svelte';
-	import { devicesStore } from '$lib/stores/devices';
+	import { onMount, untrack } from 'svelte';
+	import { devicesStore, linkedGrowId } from '$lib/stores/devices';
 	import type { DeviceHistory, DevicesState } from '$lib/stores/devices';
+	import { growStore } from '$lib/stores/grow';
+	import type { GrowState } from '$lib/stores/grow';
 	import { calcVPD } from '$lib/data/science';
 	import { CHART_COLORS } from '$lib/utils/chart-colors';
-	import { darkBands, fillGaps, linePath, nearestIndex, xAt, yAt, yDomain } from '$lib/utils/devices';
+	import { climateAverages, darkBands, fillGaps, linePath, nearestIndex, xAt, yAt, yDomain } from '$lib/utils/devices';
 	import type { HistoryRange } from '$lib/utils/devices';
+	import { phaseBoundaries, phaseWindow } from '$lib/utils/phase';
 
 	type Metric = 'temp' | 'rh' | 'vpd';
+	type Range = HistoryRange | 'veg' | 'bloom';
 	type Tr = (key: string, params?: Record<string, string | number>) => string;
 
 	let { dev, tr, compact = false }: { dev: DevicesState; tr: Tr; compact?: boolean } = $props();
@@ -23,52 +27,56 @@
 		rh: { color: CHART_COLORS.rh, unit: '%', digits: 1, label: 'devices.metric_rh' },
 		vpd: { color: CHART_COLORS.vpd, unit: ' kPa', digits: 2, label: 'devices.metric_vpd' },
 	};
-	const RANGES: HistoryRange[] = ['24h', '7d', '30d'];
+	const RANGES: Range[] = ['6h', '12h', '24h', '7d', '30d', 'veg', 'bloom'];
 
-	let range = $state<HistoryRange>('24h');
+	let range = $state<Range>('24h');
 	let metric = $state<Metric>(isCompact ? 'vpd' : 'temp');
 	let hist = $state<DeviceHistory | null>(null);
-	let day24 = $state<DeviceHistory | null>(null);
 	let hover = $state<number | null>(null);
+	let grows = $state<GrowState>({ grows: [], checkins: [] });
 	let bridgeId = $derived(dev.bridge?.id ?? null);
 	let slot = $derived(Math.floor(dev.now / 300)); // alle 5 min kommt eine neue Zeile
 	let histReq = 0;
-	let avgReq = 0;
+
+	onMount(() => growStore.subscribe((v) => (grows = v)));
+
+	// Veg/Blüte: Phasen des Grows, der im Zelt steht
+	let tentGrow = $derived.by(() => {
+		const active = grows.grows.filter((g) => g.status === 'active');
+		const id = linkedGrowId(dev, active.map((g) => g.id));
+		return active.find((g) => g.id === id) ?? null;
+	});
+	let windows = $derived.by(() => {
+		if (!tentGrow) return { veg: null, bloom: null };
+		const b = phaseBoundaries(tentGrow, grows.checkins);
+		const now = slot > 0 ? slot * 300 * 1000 : Date.now(); // auf 5 min gerundet
+		return { veg: phaseWindow(b, 'veg', now), bloom: phaseWindow(b, 'bloom', now) };
+	});
+	// Fenster nur in 5-min-Schritten neu berechnen (sonst lädt jeder 3-s-Poll den Verlauf neu)
+	let windowKey = $derived(JSON.stringify(windows));
+	// Gewählte Phase nicht (mehr) verfügbar → zurück auf 24 h
+	$effect(() => {
+		if ((range === 'veg' || range === 'bloom') && !windows[range]) range = '24h';
+	});
 
 	$effect(() => {
 		const id = bridgeId;
 		const r = range;
 		void slot;
+		void windowKey;
+		const w = r === 'veg' || r === 'bloom' ? untrack(() => windows[r]) : null;
 		if (!id) {
 			hist = null;
 			return;
 		}
 		const my = ++histReq;
-		devicesStore.history(r).then((h) => {
+		const req = w ? devicesStore.historyBetween(w.fromMs / 1000, w.toMs / 1000) : devicesStore.history(r as HistoryRange);
+		req.then((h) => {
 			if (my === histReq) hist = h;
 		});
 	});
 
-	// Ø-VPD immer über die letzten 24 h, unabhängig vom gewählten Zeitraum
-	$effect(() => {
-		const id = bridgeId;
-		void slot;
-		if (!id) {
-			day24 = null;
-			return;
-		}
-		const my = ++avgReq;
-		devicesStore.history('24h').then((h) => {
-			if (my === avgReq) day24 = h;
-		});
-	});
-
-	let vpdAvg = $derived.by(() => {
-		const vals = (day24?.points ?? [])
-			.filter((p) => p.temp_c !== null && p.rh !== null)
-			.map((p) => calcVPD(p.temp_c as number, p.rh as number));
-		return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
-	});
+	let avg = $derived(climateAverages(hist?.points ?? [], calcVPD));
 
 	let chart = $derived.by(() => {
 		if (!hist) return null;
@@ -81,7 +89,9 @@
 		});
 		const domain = yDomain(values);
 		const lamp = slots.map((p) => p?.lamp_on ?? null);
-		return { values, lamp, slots, domain, path: domain ? linePath(values, domain, BOX) : '', dark: darkBands(lamp, BOX) };
+		// Hell/Dunkel nur bei Raster ≤ 2 h sinnvoll (gröber verschmiert die Dunkelphasen)
+		const dark = hist.bucketS <= 7200 ? darkBands(lamp, BOX) : [];
+		return { values, lamp, slots, domain, path: domain ? linePath(values, domain, BOX) : '', dark };
 	});
 
 	function slotTime(i: number): number {
@@ -96,8 +106,15 @@
 		return new Date(s * 1000).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' });
 	}
 
+	let shortRange = $derived(range === '6h' || range === '12h' || range === '24h');
+
 	function axisLabel(i: number): string {
-		return range === '24h' ? clock(slotTime(i)) : day(slotTime(i));
+		return shortRange ? clock(slotTime(i)) : day(slotTime(i));
+	}
+
+	function avgOf(k: Metric): string {
+		const v = avg[k];
+		return v === null ? '–' : v.toFixed(METRICS[k].digits) + METRICS[k].unit;
 	}
 
 	function pick(e: PointerEvent) {
@@ -109,24 +126,22 @@
 </script>
 
 <div class="space-y-3">
-	<div class="flex items-center justify-between gap-2">
-		<p class="text-xs text-gb-text-muted">
-			{tr('devices.vpd_avg')}
-			<span class="font-semibold" style="color: {CHART_COLORS.vpd}">{vpdAvg !== null ? vpdAvg.toFixed(2) + ' kPa' : '–'}</span>
-		</p>
-		<div class="flex gap-1">
-			{#each RANGES as r}
-				<button onclick={() => { range = r; hover = null; }}
-					class="px-3 rounded-lg text-xs transition-colors {range === r ? 'bg-gb-green text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}"
-					style="min-height:32px">{tr(`devices.range_${r}`)}</button>
-			{/each}
-		</div>
+	<div class="grid grid-cols-7 gap-1">
+		{#each RANGES as r}
+			{@const off = (r === 'veg' || r === 'bloom') && !windows[r]}
+			<button onclick={() => { range = r; hover = null; }} disabled={off}
+				class="rounded-lg text-xs transition-colors {range === r ? 'bg-gb-green text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'} {off ? 'opacity-40' : ''}"
+				style="min-height:32px">{tr(`devices.range_${r}`)}</button>
+		{/each}
 	</div>
 	<div class="grid grid-cols-3 gap-2">
 		{#each Object.entries(METRICS) as [key, m]}
 			<button onclick={() => { metric = key as Metric; hover = null; }}
-				class="rounded-lg text-xs transition-colors {metric === key ? 'font-semibold text-gb-text' : 'text-gb-text-muted'} bg-gb-surface-2"
-				style="min-height:36px; {metric === key ? `box-shadow: inset 0 -2px 0 ${m.color}` : ''}">{tr(m.label)}</button>
+				class="rounded-lg text-xs transition-colors py-1.5 {metric === key ? 'font-semibold text-gb-text' : 'text-gb-text-muted'} bg-gb-surface-2"
+				style="min-height:44px; {metric === key ? `box-shadow: inset 0 -2px 0 ${m.color}` : ''}">
+				<span class="block">{tr(m.label)}</span>
+				<span class="block text-[11px] font-normal tabular-nums" style="color: {m.color}">Ø {avgOf(key as Metric)}</span>
+			</button>
 		{/each}
 	</div>
 
@@ -137,7 +152,7 @@
 		<div class="flex items-baseline justify-between text-xs text-gb-text-muted">
 			<span>{chart.domain.max.toFixed(m.digits)}{m.unit}</span>
 			{#if hover !== null && hv !== null}
-				<span><span class="font-semibold" style="color: {m.color}">{hv.toFixed(m.digits)}{m.unit}</span> · {range === '24h' ? '' : day(slotTime(hover)) + ' '}{clock(slotTime(hover))}{#if chart.slots[hover]?.lamp_on === false} · 🌙{:else if chart.slots[hover]?.lamp_on} · 💡 {chart.slots[hover]?.lamp_pct ?? ''}{chart.slots[hover]?.lamp_pct != null ? ' %' : ''}{/if}</span>
+				<span><span class="font-semibold" style="color: {m.color}">{hv.toFixed(m.digits)}{m.unit}</span> · {shortRange ? '' : day(slotTime(hover)) + ' '}{clock(slotTime(hover))}{#if chart.slots[hover]?.lamp_on === false} · 🌙{:else if chart.slots[hover]?.lamp_on} · 💡 {chart.slots[hover]?.lamp_pct ?? ''}{chart.slots[hover]?.lamp_pct != null ? ' %' : ''}{/if}</span>
 			{/if}
 		</div>
 		<svg viewBox="0 0 {BOX.width} {BOX.height}" class="w-full select-none touch-none" style="height: {BOX.height}px"

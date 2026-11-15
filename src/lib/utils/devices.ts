@@ -3,7 +3,7 @@
  * Zeiten sind Sekunden seit Epoch nach DB-Uhr, nicht nach Handy-Uhr.
  */
 
-export type HistoryRange = '24h' | '7d' | '30d';
+export type HistoryRange = '6h' | '12h' | '24h' | '7d' | '30d';
 
 export interface HistoryPoint {
 	t: number;
@@ -38,6 +38,8 @@ export function clampLevel(value: number, min: number, max: number): number {
 
 /** Zeitraum → Spanne + Raster: höchstens 360 Punkte, nie feiner als die 5-Minuten-Zeilen der Bridge. */
 export function pickBucket(range: HistoryRange): { spanS: number; bucketS: number } {
+	if (range === '6h') return { spanS: 6 * 3600, bucketS: 300 };
+	if (range === '12h') return { spanS: 12 * 3600, bucketS: 300 };
 	if (range === '24h') return { spanS: 86400, bucketS: 300 };
 	if (range === '7d') return { spanS: 7 * 86400, bucketS: 1800 };
 	return { spanS: 30 * 86400, bucketS: 7200 };
@@ -134,6 +136,15 @@ export function darkBands(lampOn: (boolean | null | undefined)[], box: ChartBox)
 		}
 	}
 	return out;
+}
+
+/** Mittelwerte Temperatur / rF / VPD über die vorhandenen Messpunkte (VPD je Punkt, dann gemittelt). */
+export function climateAverages(points: HistoryPoint[], vpdOf: (t: number, rh: number) => number): { temp: number | null; rh: number | null; vpd: number | null } {
+	const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
+	const temps = points.map((p) => p.temp_c).filter((v): v is number => v !== null && Number.isFinite(v));
+	const rhs = points.map((p) => p.rh).filter((v): v is number => v !== null && Number.isFinite(v));
+	const vpds = points.filter((p) => p.temp_c !== null && p.rh !== null).map((p) => vpdOf(p.temp_c as number, p.rh as number));
+	return { temp: mean(temps), rh: mean(rhs), vpd: mean(vpds) };
 }
 
 /** Nächster vorhandener Wert zu einer Position 0..1 auf der x-Achse (für den Tipp-Tooltip). */
