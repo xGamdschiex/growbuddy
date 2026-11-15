@@ -15,6 +15,7 @@
 	import { devicesStore, INITIAL_DEVICES_STATE } from '$lib/stores/devices';
 	import type { DevicesState } from '$lib/stores/devices';
 	import { calcVPD } from '$lib/data/science';
+	import ClimateChart from '$lib/components/ClimateChart.svelte';
 
 	let tr = $state<(key: string, params?: Record<string, string | number>) => string>((k) => k);
 	let storeVal: any = $state({ grows: [] });
@@ -136,9 +137,9 @@
 		{@const tc = fan?.online ? fan.tempC : null}
 		{@const rh = fan?.online ? fan.rh : null}
 		{@const vpd = tc !== null && rh !== null ? calcVPD(tc, rh) : null}
-		<Card href="/tools/devices" pad="md">
+		<Card pad="md">
 			<div class="flex items-center justify-between mb-2">
-				<p class="text-sm font-semibold">{tr('home.tent_live')}</p>
+				<a href="/tools/devices" class="text-sm font-semibold hover:text-gb-green">{tr('home.tent_live')} →</a>
 				<span class="flex items-center gap-1.5 text-[11px] text-gb-text-muted">
 					<span class="w-2 h-2 rounded-full {dev.bridge.online && !dev.error ? 'bg-gb-green' : 'bg-gb-danger'}"></span>
 					{dev.bridge.online && !dev.error ? tr('home.tent_online') : tr('home.tent_offline')}
@@ -162,6 +163,9 @@
 				{#if lamp?.online}💡 {lamp.on ? `${tr('devices.on')} ${lamp.level ?? '–'} %` : tr('devices.off')}{/if}
 				{#if fan?.online} · 🌀 {fan.level ?? '–'} % · {fan.on ? `${fan.rpm ?? '–'} U/min` : tr('devices.fan_idle')}{/if}
 			</p>
+			<div class="mt-3 pt-3 border-t border-gb-border">
+				<ClimateChart {dev} {tr} compact />
+			</div>
 		</Card>
 	{/if}
 

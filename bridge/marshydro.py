@@ -40,7 +40,11 @@ LEVEL_MAX = 100
 MODELS: dict[str, str] = {"MARS": "lamp", "MZF002": "fan"}
 
 # Modell → Aktionen, die am echten Gerät ohne schädliche Nebenwirkung bestätigt sind.
-VERIFIED: dict[str, frozenset[str]] = {"MZF002": frozenset({"level", "auto", "vpd"}), "MARS": frozenset({"timer"})}
+VERIFIED: dict[str, frozenset[str]] = {"MZF002": frozenset({"level", "auto", "vpd"}), "MARS": frozenset({"timer", "ramp"})}
+
+# Sonnenauf-/-untergang (macht die Bridge): Dauer je 0–120 min (0 = aus), Ziel-Helligkeit 10–100 %.
+# Dimmen (Befehl 2) schaltet die Zeitschaltung ab → die Bridge setzt sie nach jeder Rampe wieder (Befehl 60).
+RAMP_DEFAULT = {"rise": 0, "set": 0, "level": 36}
 
 # Lüfter-Automatik: erlaubte Bereiche und Ausgangswerte. T-Max 45 °C (113 °F) nimmt das Gerät an (2026-11-14);
 # die Original-App bot nur bis 38 °C an.
@@ -103,7 +107,33 @@ def parse_name(name: str | None) -> Ident | None:
 def caps(model: str) -> dict[str, bool]:
     """Was die App für dieses Modell anbieten darf."""
     ok = VERIFIED.get(model.upper(), frozenset())
-    return {"power": "power" in ok, "level": "level" in ok, "auto": "auto" in ok, "vpd": "vpd" in ok, "timer": "timer" in ok}
+    return {"power": "power" in ok, "level": "level" in ok, "auto": "auto" in ok, "vpd": "vpd" in ok,
+            "timer": "timer" in ok, "ramp": "ramp" in ok}
+
+
+def check_ramp(cfg: object) -> dict[str, int] | None:
+    if not isinstance(cfg, dict):
+        return None
+    try:
+        out = {k: int(cfg[k]) for k in ("rise", "set", "level")}
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not (0 <= out["rise"] <= 120 and 0 <= out["set"] <= 120 and LEVEL_MIN["lamp"] <= out["level"] <= LEVEL_MAX):
+        return None
+    return out
+
+
+def ramp_target(minute: float, light_min: int, cfg: dict[str, int]) -> tuple[int, bool]:
+    """Soll-Helligkeit `minute` Minuten nach Lichtbeginn. Rückgabe: (Prozent, in einer Rampe?)."""
+    lo, hi = LEVEL_MIN["lamp"], cfg["level"]
+    if light_min >= 1440 or hi <= lo:
+        return hi, False
+    rise, sset = min(cfg["rise"], light_min // 2), min(cfg["set"], light_min // 2)
+    if rise and minute < rise:
+        return round(lo + (hi - lo) * minute / rise), True
+    if sset and minute >= light_min - sset:
+        return max(lo, round(lo + (hi - lo) * (light_min - minute) / sset)), True
+    return hi, False
 
 
 def check_timer(cfg: object) -> dict | None:

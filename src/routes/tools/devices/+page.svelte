@@ -8,7 +8,7 @@
 	import { onMount } from 'svelte';
 	import { t } from '$lib/i18n';
 	import { AUTO_LIMITS, devicesStore, INITIAL_DEVICES_STATE, pendingKey, timerEnd, VPD_LIMITS } from '$lib/stores/devices';
-	import type { AutoCfg, DeviceHistory, DeviceInfo, DevicesState, TimerCfg } from '$lib/stores/devices';
+	import type { AutoCfg, DeviceInfo, DevicesState, RampCfg, TimerCfg } from '$lib/stores/devices';
 	import { growStore, activeGrows } from '$lib/stores/grow';
 	import type { Grow, GrowState } from '$lib/stores/grow';
 	import { toastStore } from '$lib/stores/toast';
@@ -16,14 +16,12 @@
 	import { classifyValue, targetFor } from '$lib/utils/phase-targets';
 	import type { MetricKey } from '$lib/utils/phase-targets';
 	import { currentPhasePosition } from '$lib/utils/phase';
-	import { CHART_COLORS } from '$lib/utils/chart-colors';
 	import { hapticLight, hapticSuccess, hapticError } from '$lib/utils/haptic';
-	import { fillGaps, formatPairCode, linePath, nearestIndex, normalizePairCode, xAt, yAt, yDomain } from '$lib/utils/devices';
-	import type { HistoryRange } from '$lib/utils/devices';
+	import { formatPairCode, normalizePairCode } from '$lib/utils/devices';
 	import Skeleton from '$lib/components/Skeleton.svelte';
+	import ClimateChart from '$lib/components/ClimateChart.svelte';
 
 	type Tr = (key: string, params?: Record<string, string | number>) => string;
-	type Metric = 'temp' | 'rh' | 'vpd';
 
 	let tr = $state<Tr>((k) => k);
 	let dev = $state<DevicesState>(INITIAL_DEVICES_STATE);
@@ -150,6 +148,24 @@
 		}
 	}
 
+	// ─── Sonnenauf-/-untergang ───────────────────────────────────────────
+	let rampDraft = $state<RampCfg | null>(null);
+
+	async function saveRamp(d: DeviceInfo) {
+		if (!rampDraft) return;
+		hapticLight();
+		const res = await devicesStore.sendRamp(d.key, rampDraft);
+		if (res.ok) {
+			rampDraft = null;
+			hapticSuccess();
+			toastStore.success(tr('devices.ramp_ok'));
+		} else if (res.reason !== 'superseded') {
+			hapticError();
+			const key = res.reason ? REASONS[res.reason] : undefined;
+			toastStore.warning(tr('devices.cmd_failed', { reason: key ? tr(key) : (res.reason ?? '?') }));
+		}
+	}
+
 	// ─── Lampen-Zeitschaltung ────────────────────────────────────────────
 	let timerDraft = $state<TimerCfg | null>(null);
 	const LIGHT_OPTIONS = [720, 840, 960, 1080, 1140, 1200, 1260, 1320, 1440];
@@ -199,73 +215,6 @@
 		}
 	}
 
-	// ─── Verlauf ─────────────────────────────────────────────────────────
-	const BOX = { width: 320, height: 150, padX: 10, padTop: 12, padBottom: 20 };
-	const METRICS: Record<Metric, { color: string; unit: string; digits: number; label: string }> = {
-		temp: { color: CHART_COLORS.temp, unit: '°C', digits: 1, label: 'devices.metric_temp' },
-		rh: { color: CHART_COLORS.rh, unit: '%', digits: 0, label: 'devices.metric_rh' },
-		vpd: { color: CHART_COLORS.vpd, unit: ' kPa', digits: 2, label: 'devices.metric_vpd' },
-	};
-	const RANGES: HistoryRange[] = ['24h', '7d', '30d'];
-
-	let range = $state<HistoryRange>('24h');
-	let metric = $state<Metric>('temp');
-	let hist = $state<DeviceHistory | null>(null);
-	let hover = $state<number | null>(null);
-	let bridgeId = $derived(dev.bridge?.id ?? null);
-	let slot = $derived(Math.floor(dev.now / 300)); // alle 5 min kommt eine neue Zeile
-	let histReq = 0;
-
-	$effect(() => {
-		const id = bridgeId;
-		const r = range;
-		void slot;
-		if (!id) {
-			hist = null;
-			return;
-		}
-		const my = ++histReq;
-		devicesStore.history(r).then((h) => {
-			if (my === histReq) hist = h;
-		});
-	});
-
-	let chart = $derived.by(() => {
-		if (!hist) return null;
-		const slots = fillGaps(hist.points, hist.fromS, hist.toS, hist.bucketS);
-		const values = slots.map((p) => {
-			if (!p) return null;
-			if (metric === 'temp') return p.temp_c;
-			if (metric === 'rh') return p.rh;
-			return p.temp_c !== null && p.rh !== null ? calcVPD(p.temp_c, p.rh) : null;
-		});
-		const domain = yDomain(values);
-		return { values, domain, path: domain ? linePath(values, domain, BOX) : '' };
-	});
-
-	function slotTime(i: number): number {
-		return hist ? hist.fromS + i * hist.bucketS : 0;
-	}
-
-	function clock(s: number): string {
-		return new Date(s * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
-	}
-
-	function day(s: number): string {
-		return new Date(s * 1000).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' });
-	}
-
-	function axisLabel(i: number): string {
-		return range === '24h' ? clock(slotTime(i)) : day(slotTime(i));
-	}
-
-	function pick(e: PointerEvent) {
-		if (!chart) return;
-		const rect = (e.currentTarget as SVGSVGElement).getBoundingClientRect();
-		const x = ((e.clientX - rect.left) / rect.width) * BOX.width;
-		hover = nearestIndex(chart.values, (x - BOX.padX) / (BOX.width - 2 * BOX.padX));
-	}
-
 	// ─── Bridge ──────────────────────────────────────────────────────────
 	let confirmUnpair = $state(false);
 	let busy = $state(false);
@@ -289,6 +238,14 @@
 		busy = false;
 		if (res.ok && res.code) invite = { code: res.code, until: (dev.now || Date.now() / 1000) + (res.expiresS ?? 900) };
 		else toastStore.warning(tr('devices.cloud_error'));
+	}
+
+	function clock(s: number): string {
+		return new Date(s * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+	}
+
+	function day(s: number): string {
+		return new Date(s * 1000).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' });
 	}
 
 	function lastSeenText(s: number): string {
@@ -417,6 +374,43 @@
 				</div>
 			{/if}
 
+			{#if d.kind === 'lamp' && d.caps.ramp && d.rampCfg}
+				{@const rc = rampDraft ?? d.rampCfg}
+				{@const rampPending = !!dev.pending[pendingKey(d.key, 'ramp')]}
+				<div class="border-t border-gb-border pt-3 space-y-2">
+					<p class="font-medium text-sm">{tr('devices.ramp_title')}</p>
+					<p class="text-xs text-gb-text-muted">{tr('devices.ramp_hint')}</p>
+					{#each [{ k: 'level', label: 'devices.ramp_level', step: 2, lo: 10, hi: 100, fmt: (v: number) => `${v} %` }, { k: 'rise', label: 'devices.ramp_rise', step: 5, lo: 0, hi: 120, fmt: (v: number) => (v ? `${v} min` : tr('devices.off')) }, { k: 'set', label: 'devices.ramp_set', step: 5, lo: 0, hi: 120, fmt: (v: number) => (v ? `${v} min` : tr('devices.off')) }] as row}
+						{@const v = rc[row.k as keyof RampCfg]}
+						<div class="flex items-center justify-between gap-2">
+							<span class="text-sm">{tr(row.label)}</span>
+							<div class="flex items-center gap-2">
+								<button type="button" aria-label="−" disabled={!canTimer(d) || v <= row.lo}
+									onclick={() => (rampDraft = { ...rc, [row.k]: Math.max(row.lo, v - row.step) })}
+									class="w-11 h-11 rounded-lg bg-gb-surface-2 text-lg font-semibold disabled:opacity-40">−</button>
+								<span class="w-16 text-center font-semibold tabular-nums">{row.fmt(v)}</span>
+								<button type="button" aria-label="+" disabled={!canTimer(d) || v >= row.hi}
+									onclick={() => (rampDraft = { ...rc, [row.k]: Math.min(row.hi, v + row.step) })}
+									class="w-11 h-11 rounded-lg bg-gb-surface-2 text-lg font-semibold disabled:opacity-40">+</button>
+							</div>
+						</div>
+					{/each}
+					{#if rc.set > 0}
+						<p class="text-xs text-gb-warning">⚠️ {tr('devices.ramp_set_warn')}</p>
+					{/if}
+					{#if rampDraft && (rampDraft.rise !== d.rampCfg.rise || rampDraft.set !== d.rampCfg.set || rampDraft.level !== d.rampCfg.level)}
+						<div class="flex gap-2 pt-1">
+							<button type="button" onclick={() => (rampDraft = null)} disabled={rampPending}
+								class="flex-1 bg-gb-bg border border-gb-border rounded-xl text-sm" style="min-height:44px">{tr('general.cancel')}</button>
+							<button type="button" onclick={() => saveRamp(d)} disabled={rampPending || !canTimer(d)}
+								class="flex-1 bg-gb-green text-gb-bg font-semibold rounded-xl text-sm disabled:opacity-50" style="min-height:44px">
+								{rampPending ? tr('devices.pending') : tr('devices.auto_save')}
+							</button>
+						</div>
+					{/if}
+				</div>
+			{/if}
+
 			{#if d.kind === 'lamp' && d.caps.timer && d.timerCfg}
 				{@const tcfg = timerDraft ?? d.timerCfg}
 				{@const timerPending = !!dev.pending[pendingKey(d.key, 'timer')]}
@@ -461,7 +455,7 @@
 				<p class="text-xs text-gb-green">✓ {tr(d.kind === 'lamp' ? 'devices.lamp_auto' : 'devices.fan_auto')}</p>
 			{/if}
 
-			{#if d.kind === 'lamp' && !d.caps.level}
+			{#if d.kind === 'lamp' && !d.caps.level && !d.caps.ramp}
 				<p class="text-xs text-gb-text-muted">{tr('devices.lamp_locked')}</p>
 			{:else if d.caps.level && !d.linked}
 				<p class="text-xs text-gb-warning">{tr('devices.no_link')}</p>
@@ -553,55 +547,8 @@
 
 		<!-- Verlauf -->
 		<div class="bg-gb-surface rounded-xl p-4 space-y-3">
-			<div class="flex items-center justify-between gap-2">
-				<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">{tr('devices.history')}</h2>
-				<div class="flex gap-1">
-					{#each RANGES as r}
-						<button onclick={() => { range = r; hover = null; }}
-							class="px-3 rounded-lg text-xs transition-colors {range === r ? 'bg-gb-green text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}"
-							style="min-height:36px">{tr(`devices.range_${r}`)}</button>
-					{/each}
-				</div>
-			</div>
-			<div class="grid grid-cols-3 gap-2">
-				{#each Object.entries(METRICS) as [key, m]}
-					<button onclick={() => { metric = key as Metric; hover = null; }}
-						class="rounded-lg text-xs transition-colors {metric === key ? 'font-semibold text-gb-text' : 'text-gb-text-muted'} bg-gb-surface-2"
-						style="min-height:40px; {metric === key ? `box-shadow: inset 0 -2px 0 ${m.color}` : ''}">{tr(m.label)}</button>
-				{/each}
-			</div>
-
-			{#if chart?.domain}
-				{@const m = METRICS[metric]}
-				{@const n = chart.values.length}
-				{@const hv = hover !== null ? chart.values[hover] : null}
-				<div class="flex items-baseline justify-between text-xs text-gb-text-muted">
-					<span>{chart.domain.max.toFixed(m.digits)}{m.unit}</span>
-					{#if hover !== null && hv !== null}
-						<span><span class="font-semibold" style="color: {m.color}">{hv.toFixed(m.digits)}{m.unit}</span> · {range === '24h' ? '' : day(slotTime(hover)) + ' '}{clock(slotTime(hover))}</span>
-					{/if}
-				</div>
-				<svg viewBox="0 0 {BOX.width} {BOX.height}" class="w-full select-none touch-none" style="height: {BOX.height}px"
-					role="img" aria-label="{tr('devices.history')}: {tr(m.label)}"
-					onpointerdown={pick} onpointermove={(e) => { if (e.pointerType !== 'mouse' || e.buttons) pick(e); }}
-					onpointerleave={() => (hover = null)} onpointercancel={() => (hover = null)}>
-					<line x1={BOX.padX} x2={BOX.width - BOX.padX} y1={BOX.height - BOX.padBottom} y2={BOX.height - BOX.padBottom}
-						stroke="currentColor" class="text-gb-border" stroke-width="1" />
-					<path d={chart.path} fill="none" stroke={m.color} stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-					{#if hover !== null && hv !== null}
-						<line x1={xAt(hover, n, BOX)} x2={xAt(hover, n, BOX)} y1={BOX.padTop} y2={BOX.height - BOX.padBottom} stroke={m.color} stroke-width="1" opacity="0.4" />
-						<circle cx={xAt(hover, n, BOX)} cy={yAt(hv, chart.domain, BOX)} r="4" fill={m.color} stroke={CHART_COLORS.bgStroke} stroke-width="2" />
-					{/if}
-					<text x={BOX.padX} y={BOX.height - 5} font-size="9" class="fill-gb-text-muted">{axisLabel(0)}</text>
-					<text x={BOX.width / 2} y={BOX.height - 5} font-size="9" text-anchor="middle" class="fill-gb-text-muted">{axisLabel(Math.floor(n / 2))}</text>
-					<text x={BOX.width - BOX.padX} y={BOX.height - 5} font-size="9" text-anchor="end" class="fill-gb-text-muted">{axisLabel(n - 1)}</text>
-				</svg>
-				<p class="text-xs text-gb-text-muted">{chart.domain.min.toFixed(m.digits)}{m.unit}</p>
-			{:else if hist}
-				<p class="text-sm text-gb-text-muted py-6 text-center">{tr('devices.history_empty')}</p>
-			{:else}
-				<div class="h-24 rounded-lg bg-gb-surface-2 animate-pulse"></div>
-			{/if}
+			<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide">{tr('devices.history')}</h2>
+			<ClimateChart {dev} {tr} />
 		</div>
 
 		<!-- Bridge -->

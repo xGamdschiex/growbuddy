@@ -6,6 +6,7 @@ Die Statuszeilen entsprechen im Aufbau dem Mitschnitt der echten Geräte. Gerät
 WLAN-Zugangsdaten sind erfunden (das Repo ist öffentlich).
 """
 
+import asyncio
 import json
 import logging
 import time
@@ -77,6 +78,20 @@ class CodecTest(unittest.TestCase):
         self.assertEqual(mh.rh_for_vpd(15.0, 1.6), 40)  # Untergrenze
         self.assertEqual((mh.check_vpd("0.8"), mh.check_vpd(0.2), mh.check_vpd("x")), (0.8, None, None))
 
+    def test_ramp_curve(self):
+        cfg = {"rise": 30, "set": 60, "level": 36}
+        self.assertEqual(mh.ramp_target(0, 1200, cfg), (10, True))
+        self.assertEqual(mh.ramp_target(15, 1200, cfg), (23, True))
+        self.assertEqual(mh.ramp_target(30, 1200, cfg), (36, False))
+        self.assertEqual(mh.ramp_target(600, 1200, cfg), (36, False))
+        self.assertEqual(mh.ramp_target(1170, 1200, cfg), (23, True))
+        self.assertEqual(mh.ramp_target(1199.9, 1200, cfg), (10, True))
+        self.assertEqual(mh.ramp_target(5, 1200, {"rise": 0, "set": 0, "level": 50}), (50, False))
+        self.assertEqual(mh.ramp_target(5, 1440, cfg), (36, False))  # Dauerlicht: keine Rampe
+        self.assertIsNone(mh.check_ramp({"rise": 200, "set": 0, "level": 36}))
+        self.assertIsNone(mh.check_ramp({"rise": 10, "set": 0, "level": 5}))
+        self.assertEqual(mh.check_ramp({"rise": "10", "set": 0, "level": 36}), {"rise": 10, "set": 0, "level": 36})
+
     def test_level_is_clamped(self):
         self.assertEqual(mh.clamp_level("lamp", 3), 10)
         self.assertEqual(mh.clamp_level("fan", 3), 25)
@@ -84,9 +99,9 @@ class CodecTest(unittest.TestCase):
         self.assertTrue(mh.cmd_level("fan", "32527", FAN_ID, 0).endswith(b"|25"))
 
     def test_only_side_effect_free_actions_are_enabled(self):
-        self.assertEqual(mh.caps("MZF002"), {"power": False, "level": True, "auto": True, "vpd": True, "timer": False})  # Stufe/Grenzen: Automatik bleibt an
-        self.assertEqual(mh.caps("MARS"), {"power": False, "level": False, "auto": False, "vpd": False, "timer": True})  # Dimmen würde die Zeitschaltung abschalten
-        self.assertEqual(mh.caps("UNBEKANNT"), {"power": False, "level": False, "auto": False, "vpd": False, "timer": False})
+        self.assertEqual(mh.caps("MZF002"), {"power": False, "level": True, "auto": True, "vpd": True, "timer": False, "ramp": False})  # Stufe/Grenzen: Automatik bleibt an
+        self.assertEqual(mh.caps("MARS"), {"power": False, "level": False, "auto": False, "vpd": False, "timer": True, "ramp": True})  # Dimmen würde die Zeitschaltung abschalten
+        self.assertEqual(mh.caps("UNBEKANNT"), {"power": False, "level": False, "auto": False, "vpd": False, "timer": False, "ramp": False})
 
     def test_parse_fan_status(self):
         st = mh.parse_status(status(FAN_ID, on=0, level=35, temp="22", rh="58.9", rpm=0).decode())
@@ -193,6 +208,9 @@ class FakeConn:
         cmd, _flag, _product, dev_id, *value = data.decode().split("|")
         if self.reply and cmd == "2":
             self.on_data(status(dev_id, level=int(value[0])))
+        if self.reply and cmd in ("55", "60"):  # Grenzen/Zeitplan kommen nicht zurück, nur die nächsten Statusmeldungen
+            self.on_data(status(dev_id, level=40 if dev_id == FAN_ID else 36))
+            asyncio.get_running_loop().call_later(0.01, lambda: self.on_data(status(dev_id, level=40 if dev_id == FAN_ID else 36)))
 
     async def close(self):
         self.connected = False
@@ -303,7 +321,7 @@ class LinkTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("passwort", blob)
         state = self.fan.snapshot(3)["state"]
         self.assertEqual((state["mode"], state["auto"], state["rpm"], state["fw"], state["clock_skew_s"]), ("auto", True, 1620, "1.8", 3))
-        self.assertEqual(self.lamp.snapshot()["state"]["caps"], {"power": False, "level": False, "auto": False, "vpd": False, "timer": True})
+        self.assertEqual(self.lamp.snapshot()["state"]["caps"], {"power": False, "level": False, "auto": False, "vpd": False, "timer": True, "ramp": True})
 
     async def test_debug_log_is_redacted(self):
         with self.assertLogs("bridge", level="DEBUG") as logs:
@@ -371,6 +389,51 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.backend.conns[FAN].on_data(status(FAN_ID, temp="27", rh="60"))
         await self.bridge.vpd_step()  # Mindestabstand: noch nicht erneut senden
         self.assertEqual(len(self.backend.conns[FAN].written), n)
+
+    def at(self, hh, mm):  # Ortszeit Berlin im Winter = UTC+1
+        return br.datetime(2026, 11, 15, hh - 1, mm, tzinfo=br.timezone.utc)
+
+    async def lamp_ready(self, ramp, level=36, on=1, mode="auto"):
+        await self.connect_all()
+        lamp = self.bridge.links[LAMP_ID]
+        lamp.ramp_cfg, lamp.timer_cfg, lamp.timer_utc = ramp, {"start": "14:00", "minutes": 1200}, "13:00"
+        self.backend.conns[LAMP].on_data(status(LAMP_ID, on=on, level=level, mode=mode))
+        self.backend.conns[LAMP].written.clear()
+        return lamp
+
+    async def test_ramp_dims_only_when_on_and_restores_timer(self):
+        await self.lamp_ready({"rise": 30, "set": 60, "level": 36})
+        await self.bridge.ramp_step(self.at(14, 15))  # Sonnenaufgang Mitte
+        self.assertEqual(self.backend.conns[LAMP].written, [f"2|0|32527|{LAMP_ID}|23".encode()])
+        self.backend.conns[LAMP].written.clear()
+        await self.bridge.ramp_step(self.at(15, 0))  # Plateau: Ziel + Zeitschaltung
+        w = self.backend.conns[LAMP].written
+        self.assertEqual(w[0], f"2|0|32527|{LAMP_ID}|36".encode())
+        self.assertTrue(w[1].startswith(f"60|0|32527|{LAMP_ID}|1|".encode()))
+
+    async def test_lamp_off_is_never_touched(self):
+        await self.lamp_ready({"rise": 30, "set": 60, "level": 36}, on=0)
+        await self.bridge.ramp_step(self.at(14, 10))
+        self.assertEqual(self.backend.conns[LAMP].written, [])
+
+    async def test_manual_lamp_in_dark_gets_timer_back(self):
+        await self.lamp_ready({"rise": 0, "set": 0, "level": 36}, level=10, mode="cmd")
+        await self.bridge.ramp_step(self.at(11, 0))  # Dunkelphase 10:00–14:00
+        w = self.backend.conns[LAMP].written
+        self.assertEqual(len(w), 1)
+        self.assertTrue(w[0].startswith(f"60|0|32527|{LAMP_ID}|1|".encode()))
+
+    async def test_plateau_without_ramp_does_nothing_when_all_fine(self):
+        await self.lamp_ready({"rise": 0, "set": 0, "level": 36})
+        await self.bridge.ramp_step(self.at(20, 0))
+        self.assertEqual(self.backend.conns[LAMP].written, [])
+
+    async def test_local_command_uses_same_checks(self):
+        await self.connect_all()
+        self.assertEqual(await self.bridge.local_command({"action": "level", "device_key": FAN_ID, "value": 45}), {"ok": True, "error": None})
+        self.assertEqual((await self.bridge.local_command({"action": "level", "device_key": LAMP_ID, "value": 45}))["ok"], False)
+        self.assertEqual((await self.bridge.local_command({"action": "power", "device_key": FAN_ID, "value": 0}))["error"], "unsupported")
+        self.assertEqual((await self.bridge.local_command({"action": "level", "device_key": "X"}))["error"], "unknown device")
 
     async def test_backoff_after_failed_connect(self):
         self.backend.fail_connect = True

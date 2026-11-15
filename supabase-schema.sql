@@ -1608,3 +1608,32 @@ revoke execute on function public.client_vpd(text, text, numeric) from public, a
 revoke execute on function public.client_timer(text, text, text, integer) from public, anon, authenticated;
 grant execute on function public.client_vpd(text, text, numeric) to anon, authenticated;
 grant execute on function public.client_timer(text, text, text, integer) to anon, authenticated;
+
+-- ─── GERÄTE-RELAY v1.6.3: Sonnenauf-/-untergang + Ziel-Helligkeit der Lampe ──
+-- Setzt v1.6.2 voraus. Idempotent.
+
+alter table device_commands drop constraint if exists device_commands_action_check;
+alter table device_commands add constraint device_commands_action_check
+  check (action in ('power', 'level', 'auto', 'vpd', 'timer', 'ramp'));
+
+-- Rampen: Dauer je 0–120 min (0 = aus), Ziel-Helligkeit 10–100 %. Die Bridge fährt die Rampen.
+create or replace function public.client_ramp(p_client text, p_device_key text, p_rise integer, p_set integer, p_level integer)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_bridge uuid := public.device_client_bridge(p_client);
+begin
+  if p_rise is null or p_set is null or p_level is null
+     or p_rise < 0 or p_rise > 120 or p_set < 0 or p_set > 120 or p_level < 10 or p_level > 100 then
+    raise exception 'invalid limits';
+  end if;
+  return public.device_enqueue(v_bridge, p_device_key, 'ramp',
+    jsonb_build_object('rise', p_rise, 'set', p_set, 'level', p_level));
+end;
+$$;
+
+revoke execute on function public.client_ramp(text, text, integer, integer, integer) from public, anon, authenticated;
+grant execute on function public.client_ramp(text, text, integer, integer, integer) to anon, authenticated;

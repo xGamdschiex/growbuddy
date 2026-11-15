@@ -59,6 +59,8 @@ CLOCK_RETRY_S = 600.0
 MAX_DEVICES = 4
 TZ_NAME = os.environ.get("GB_TZ", "Europe/Berlin")  # Ortszeit der Lampen-Zeitschaltung (Gerät rechnet in UTC)
 VPD_STEP_S = 60.0  # so oft prüft die VPD-Steuerung
+RAMP_STEP_S = 15.0  # Sonnenauf-/-untergang + Lampen-Wächter
+LOCAL_PORT =int(os.environ.get("GB_LOCAL_PORT", "8765"))  # Steuerung vom Zelt-Display, nur 127.0.0.1
 VPD_MIN_GAP_S = 300.0  # frühestens so oft wird rF-Max neu an den Lüfter geschickt
 
 MEAN_KEYS = ("temp_c", "rh", "fan_rpm")
@@ -301,6 +303,7 @@ class DeviceLink:
         # Lampe: Zeitschaltung in Ortszeit + zuletzt ans Gerät gesendeter UTC-Start (für Sommer-/Winterzeit)
         self.timer_cfg: dict | None = dict(mh.TIMER_DEFAULT) if caps.get("timer") else None
         self.timer_utc: str | None = None
+        self.ramp_cfg: dict[str, int] | None = dict(mh.RAMP_DEFAULT) if caps.get("ramp") else None
         self.on_auto: Callable[[], None] | None = None  # Einstellungen speichern
 
     @property
@@ -388,6 +391,8 @@ class DeviceLink:
             state["vpd_min"] = self.vpd_min
         if self.timer_cfg is not None:
             state["timer_cfg"] = self.timer_cfg
+        if self.ramp_cfg is not None:
+            state["ramp_cfg"] = self.ramp_cfg
         return {"device_key": self.ident.dev_id, "kind": kind, "name": self.ident.model, "state": state}
 
     async def _write(self, data: bytes) -> str | None:
@@ -407,6 +412,28 @@ class DeviceLink:
                 self._last_write = self._mono()
         return None
 
+    async def lamp_level(self, pct: int) -> tuple[bool, str | None]:
+        """Nur für Sonnenauf-/-untergang: Lampe dimmen (schaltet die Zeitschaltung ab!) – nur wenn sie AN ist."""
+        st = self.status
+        if self.ident.kind != "lamp" or st is None or st.on is not True or not self.fresh:
+            return False, "lamp not on"
+        want = mh.clamp_level("lamp", pct)
+        self._changed.clear()
+        err = await self._write(mh.cmd_level("lamp", self.product, self.ident.dev_id, want))
+        if err:
+            return False, err
+        deadline = self._mono() + CONFIRM_S
+        while not (self.status is not None and self.status.level == want):
+            left = deadline - self._mono()
+            if left <= 0:
+                return False, "no confirmation"
+            self._changed.clear()
+            try:
+                await asyncio.wait_for(self._changed.wait(), left)
+            except asyncio.TimeoutError:
+                pass
+        return True, None
+
     async def set_time(self, unix_utc: float) -> None:
         err = await self._write(mh.cmd_set_time(self.product, unix_utc))
         self.time_set_at = self._mono()
@@ -422,6 +449,15 @@ class DeviceLink:
         auto_cfg: dict[str, int] | None = None
         timer_cfg: dict | None = None
         timer_utc = ""
+        if action == "ramp":
+            # Nur Einstellung der Bridge; die Rampen fährt ramp_step().
+            ramp = mh.check_ramp(params)
+            if ramp is None:
+                return False, "invalid"
+            self.ramp_cfg = ramp
+            if self.on_auto:
+                self.on_auto()
+            return True, None
         if action == "vpd":
             # Nur Einstellung der Bridge; den Lüfter stellt danach vpd_step() über rF-Max nach.
             raw = params.get("vpd_min") if isinstance(params, dict) else None
@@ -549,6 +585,7 @@ class Bridge:
         self.status_file: Path = STATUS_FILE
         self._started = mono()
         self._ble_lock = asyncio.Lock()
+        self._local_lock = asyncio.Lock()
         self._next_discovery = 0.0
         self._hint_at = -1e9
         self._ignored: set[str] = set()
@@ -782,6 +819,8 @@ class Bridge:
                 link.timer_utc = s.get("timer_utc") if isinstance(s.get("timer_utc"), str) else None
             elif link.timer_cfg == mh.TIMER_DEFAULT:
                 link.timer_utc = "13:00"  # so hat die Mars-App die Lampe programmiert (14:00 MEZ)
+        if link.ramp_cfg is not None:
+            link.ramp_cfg = mh.check_ramp(s.get("ramp")) or link.ramp_cfg
 
     def _save_settings(self) -> None:
         data = {}
@@ -791,6 +830,8 @@ class Bridge:
                 entry.update(auto=l.auto_cfg, vpd_min=l.vpd_min)
             if l.timer_cfg is not None:
                 entry.update(timer=l.timer_cfg, timer_utc=l.timer_utc)
+            if l.ramp_cfg is not None:
+                entry.update(ramp=l.ramp_cfg)
             if entry:
                 data[k] = entry
         try:
@@ -818,6 +859,63 @@ class Bridge:
             log.info("VPD-Steuerung: %.1f °C, Ziel ≥ %.2f kPa → rF-Max %s → %s: %s",
                      st.temp_c, link.vpd_min, cur["rh_max"], target, "ok" if ok else err)
 
+    async def ramp_step(self, now: datetime | None = None) -> None:
+        """Sonnenauf-/-untergang + Wächter der Lampe.
+
+        - Dunkelphase und Lampe im Handbetrieb → sofort Zeitschaltung setzen (Lampe geht aus).
+        - Rampe → in kleinen Schritten dimmen (nur wenn die Lampe AN ist; eine aus-Lampe wird nie angefasst).
+        - Plateau → Ziel-Helligkeit + Zeitschaltung sicherstellen.
+        """
+        from zoneinfo import ZoneInfo
+
+        for link in self.links.values():
+            if link.ramp_cfg is None or link.timer_cfg is None or link.timer_utc is None:
+                continue
+            st = link.status
+            if not link.connected or not link.fresh or st is None or self.paused:
+                continue
+            local = (now or datetime.now(timezone.utc)).astimezone(ZoneInfo(TZ_NAME))
+            h, m = (int(x) for x in link.timer_cfg["start"].split(":"))
+            minute = ((local.hour * 60 + local.minute + local.second / 60) - (h * 60 + m)) % 1440
+            light_min = link.timer_cfg["minutes"]
+            in_light = minute < light_min
+            if not in_light:
+                if st.mode == "cmd":
+                    ok, err = await link.command("timer", 0, link.timer_cfg)
+                    log.warning("Lampe in der Dunkelphase im Handbetrieb → Zeitschaltung gesetzt: %s", "ok" if ok else err)
+                continue
+            if st.on is not True:
+                continue  # Lampe aus (z. B. Zeitschaltung der Lampe geht anders) → nie einschalten
+            want, ramping = mh.ramp_target(minute, light_min, link.ramp_cfg)
+            if ramping:
+                if st.level != want:
+                    ok, err = await link.lamp_level(want)
+                    if not ok:
+                        log.warning("Rampe: Dimmen auf %s %% fehlgeschlagen (%s) → Zeitschaltung zurück", want, err)
+                        await link.command("timer", 0, link.timer_cfg)
+                continue
+            if st.level != want or st.mode == "cmd":
+                ok, err = (True, None)
+                if st.level != want:
+                    ok, err = await link.lamp_level(want)
+                ok2, err2 = await link.command("timer", 0, link.timer_cfg)
+                log.info("Lampe auf %s %% + Zeitschaltung: %s / %s", want, "ok" if ok else err, "ok" if ok2 else err2)
+
+    def _watchdog(self) -> None:
+        """systemd-Wächter: hängt die Bridge, startet systemd sie neu (danach setzt ramp_step die Lampe zurück)."""
+        addr = os.environ.get("NOTIFY_SOCKET")
+        if not addr:
+            return
+        import socket
+
+        if addr.startswith("@"):
+            addr = "\0" + addr[1:]
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+                s.sendto(b"WATCHDOG=1", addr)
+        except OSError:
+            pass
+
     async def timer_step(self) -> None:
         """Sommer-/Winterzeit: Zeitschaltung neu senden, wenn sich der UTC-Start der Ortszeit verschoben hat."""
         for link in self.links.values():
@@ -839,6 +937,7 @@ class Bridge:
 
     async def status_step(self) -> None:
         """Status atomar in eine Datei schreiben (Display-Dienst liest sie)."""
+        self._watchdog()
         if not self.status_file.parent.is_dir():
             return
         tmp = self.status_file.with_suffix(".tmp")
@@ -846,11 +945,54 @@ class Bridge:
         os.chmod(tmp, 0o644)
         os.replace(tmp, self.status_file)
 
+    async def local_command(self, req: dict) -> dict:
+        """Befehl vom Zelt-Display (lokal): gleiche Freigaben/Prüfungen wie Befehle aus der App."""
+        action = str(req.get("action", ""))
+        link = self.links.get(str(req.get("device_key", "")))
+        if link is None:
+            return {"ok": False, "error": "unknown device"}
+        if self.paused:
+            return {"ok": False, "error": "paused"}
+        if action not in ("level", "auto", "vpd", "timer", "ramp"):
+            return {"ok": False, "error": "unsupported"}
+        try:
+            value = int(req.get("value") or 0)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "invalid"}
+        async with self._local_lock:
+            ok, err = await link.command(action, value, req.get("params"))
+        log.info("Display-Befehl %s an %s: %s", action, link.ident.model, "ok" if ok else err)
+        if ok and action == "vpd":
+            await self.vpd_step()
+        return {"ok": ok, "error": err}
+
+    async def _serve_local(self) -> None:
+        """Steuer-Schnittstelle nur für diesen Rechner (127.0.0.1): eine JSON-Zeile rein, eine raus."""
+
+        async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            try:
+                line = await asyncio.wait_for(reader.readline(), 5)
+                req = json.loads(line or b"{}")
+                resp = await self.local_command(req if isinstance(req, dict) else {})
+            except Exception as e:  # noqa: BLE001
+                resp = {"ok": False, "error": type(e).__name__}
+            try:
+                writer.write((json.dumps(resp) + "\n").encode())
+                await writer.drain()
+            finally:
+                writer.close()
+
+        server = await asyncio.start_server(handle, "127.0.0.1", LOCAL_PORT)
+        async with server:
+            await server.serve_forever()
+
     async def run(self) -> None:
         await asyncio.gather(
+            self._serve_local(),
             self._loop("Bluetooth", self.ble_step, 2.0),
             self._loop("Status", self.status_step, 2.0),
             self._loop("VPD", self.vpd_step, VPD_STEP_S),
+            self._loop("Lampe", self.ramp_step, RAMP_STEP_S),
             self._loop("Zeitschaltung", self.timer_step, 600.0),
             self._loop("Messwerte", self.sample_step, SAMPLE_S),
             self._sync_loop(),

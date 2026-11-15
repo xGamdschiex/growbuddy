@@ -81,6 +81,9 @@ Environment=PYTHONUNBUFFERED=1
 ExecStart=$APP/venv/bin/python $APP/bridge.py
 Restart=always
 RestartSec=5
+# Wächter: hängt die Bridge (kein Lebenszeichen für 60 s), startet systemd sie neu → Lampe wird zurückgesetzt
+WatchdogSec=60
+NotifyAccess=main
 StateDirectory=growbuddy-bridge
 StateDirectoryMode=0700
 RuntimeDirectory=growbuddy-bridge

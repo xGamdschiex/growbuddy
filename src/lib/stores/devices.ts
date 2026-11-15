@@ -13,7 +13,23 @@ import { writable, get } from 'svelte/store';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { bridgeOnline, historyWindow, type HistoryPoint, type HistoryRange } from '$lib/utils/devices';
 
-export type DeviceAction = 'power' | 'level' | 'auto' | 'vpd' | 'timer';
+export type DeviceAction = 'power' | 'level' | 'auto' | 'vpd' | 'timer' | 'ramp';
+
+/** Sonnenauf-/-untergang: Dauer je 0–120 min (0 = aus), Ziel-Helligkeit 10–100 %. Die Bridge fährt die Rampen. */
+export interface RampCfg {
+	rise: number;
+	set: number;
+	level: number;
+}
+
+export function validRamp(r: RampCfg): boolean {
+	return [r.rise, r.set, r.level].every(Number.isInteger) && r.rise >= 0 && r.rise <= 120 && r.set >= 0 && r.set <= 120 && r.level >= 10 && r.level <= 100;
+}
+
+function parseRamp(v: any): RampCfg | null {
+	const r = { rise: v?.rise, set: v?.set, level: v?.level };
+	return typeof r.rise === 'number' && typeof r.set === 'number' && typeof r.level === 'number' && validRamp(r) ? r : null;
+}
 
 export interface TimerCfg {
 	/** Lichtbeginn in Ortszeit "HH:MM" */
@@ -68,7 +84,9 @@ export interface DeviceInfo {
 	min: number;
 	max: number;
 	/** Was die Bridge für dieses Modell freigibt (nur am echten Gerät bestätigte Befehle) */
-	caps: { power: boolean; level: boolean; auto: boolean; vpd: boolean; timer: boolean };
+	caps: { power: boolean; level: boolean; auto: boolean; vpd: boolean; timer: boolean; ramp: boolean };
+	/** Lampe: Sonnenauf-/-untergang + Ziel-Helligkeit */
+	rampCfg: RampCfg | null;
 	/** VPD-Steuerung (Bridge führt rF-Max nach): Ziel-Minimum in kPa, null = aus */
 	vpdMin: number | null;
 	/** Lampen-Zeitschaltung in Ortszeit (die Lampe meldet sie nicht selbst zurück) */
@@ -248,10 +266,12 @@ function mapDevice(raw: any, bridgeUp: boolean): DeviceInfo {
 			auto: st.caps?.auto === true,
 			vpd: st.caps?.vpd === true,
 			timer: st.caps?.timer === true,
+			ramp: st.caps?.ramp === true,
 		},
 		autoCfg: parseAuto(st.auto_cfg),
 		vpdMin: num(st.vpd_min),
 		timerCfg: parseTimer(st.timer_cfg),
+		rampCfg: parseRamp(st.ramp_cfg),
 		rpm: num(st.rpm),
 		tempC: num(st.temp_c),
 		rh: num(st.rh),
@@ -521,6 +541,16 @@ function createDevicesStore() {
 		},
 
 		/** Lampen-Zeitschaltung: Start in Ortszeit ("HH:MM"), Lichtdauer in Minuten. */
+		sendRamp(deviceKey: string, cfg: RampCfg): Promise<CommandResult> {
+			if (!validRamp(cfg)) return Promise.resolve({ ok: false, reason: 'invalid limits' });
+			return enqueue(deviceKey, 'ramp', cfg.level, 'client_ramp', {
+				p_device_key: deviceKey,
+				p_rise: cfg.rise,
+				p_set: cfg.set,
+				p_level: cfg.level,
+			});
+		},
+
 		sendTimer(deviceKey: string, cfg: TimerCfg): Promise<CommandResult> {
 			if (!validTimer(cfg)) return Promise.resolve({ ok: false, reason: 'invalid limits' });
 			return enqueue(deviceKey, 'timer', cfg.minutes, 'client_timer', {

@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""GrowBuddy Zelt-Display: Klima-Verlauf + Gerätestatus auf einem kleinen SPI-Display (z. B. 3,5" ILI9486, 480×320).
+"""GrowBuddy Zelt-Display: Touch-Oberfläche für ein 3,5"-SPI-Display (ILI9486 + ADS7846, 480×320).
 
-Liest nur /run/growbuddy-bridge/status.json (schreibt die Bridge alle 2 s) und malt direkt in den Framebuffer.
-Den Verlauf (12 h, 1 Punkt/min) sammelt das Display selbst und sichert ihn alle 5 min auf die SD-Karte.
-Sendet nie Befehle an Geräte oder Cloud.
+- Liest /run/growbuddy-bridge/status.json (schreibt die Bridge alle 2 s).
+- Bedienung: Befehle gehen an die lokale Steuer-Schnittstelle der Bridge (127.0.0.1:8765) – dort gelten
+  dieselben Freigaben und Prüfungen wie für Befehle aus der App.
+- Verlauf (24 h, 1 Punkt/min) sammelt das Display selbst und sichert ihn alle 5 min.
+- Touch wird per 3-Punkt-Einmessung auf das Bild abgebildet (beim ersten Start oder unter System).
 
-Test ohne Display:  python3 display.py --png /tmp/display.png
+Test ohne Display:  python3 display.py --png /tmp/display.png [--tab klima|luefter|lampe|system]
 """
 from __future__ import annotations
 
@@ -13,6 +15,10 @@ import argparse
 import json
 import math
 import os
+import queue
+import socket
+import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -20,23 +26,28 @@ from PIL import Image, ImageDraw, ImageFont
 
 STATUS = Path(os.environ.get("GB_STATUS_FILE", "/run/growbuddy-bridge/status.json"))
 HISTORY = Path(os.environ.get("GB_DISPLAY_HISTORY", str(Path.home() / ".cache" / "gb-display-history.json")))
-WINDOW_S = 12 * 3600
+CALIB = Path(os.environ.get("GB_TOUCH_CALIB", str(Path.home() / ".config" / "gb-display" / "touch.json")))
+LOCAL = ("127.0.0.1", int(os.environ.get("GB_LOCAL_PORT", "8765")))
+WINDOW_S = 24 * 3600
 SAMPLE_S = 60
-GAP_S = 6 * SAMPLE_S  # größere Lücke = Linie unterbrechen
+GAP_S = 6 * SAMPLE_S
 W, H = 480, 320
+TOP, TABS = 30, 46  # Kopfzeile, Reiterleiste unten
+ROW, STEP = 40, 44  # Einstellungszeilen
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 FONT_B = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 
-C = {"bg": (14, 21, 18), "card": (23, 34, 29), "grid": (38, 54, 46), "fg": (232, 241, 236), "mut": (142, 166, 154),
-     "ok": (61, 220, 132), "warn": (255, 176, 32), "bad": (255, 93, 93), "light": (52, 48, 22),
-     "temp": (255, 157, 92), "rh": (92, 200, 255), "vpd": (190, 140, 255)}
+C = {"bg": (14, 21, 18), "card": (23, 34, 29), "card2": (32, 46, 39), "grid": (38, 54, 46), "fg": (232, 241, 236),
+     "mut": (142, 166, 154), "ok": (61, 220, 132), "warn": (255, 176, 32), "bad": (255, 93, 93), "light": (52, 48, 22),
+     "temp": (255, 157, 92), "rh": (92, 200, 255), "vpd": (190, 140, 255), "btn": (44, 62, 53), "dis": (60, 70, 65)}
 
 
 def font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
     return ImageFont.truetype(FONT_B if bold else FONT, size)
 
 
-F = {"xs": font(12), "s": font(14), "sb": font(14, True), "hb": font(18, True), "val": font(26, True)}
+F = {"xs": font(12), "s": font(14), "sb": font(14, True), "m": font(17), "mb": font(17, True), "hb": font(18, True),
+     "l": font(22, True), "val": font(24, True)}
 
 
 def vpd(temp: float, rh: float, leaf_offset: float = -2.0) -> float:
@@ -56,11 +67,18 @@ def read_status() -> dict | None:
     return data
 
 
-def devices(st: dict | None) -> tuple[dict, dict]:
-    devs = {d.get("kind"): d.get("state", {}) for d in (st or {}).get("devices", [])}
-    return devs.get("lamp", {}), devs.get("fan", {})
+def devices(st: dict | None) -> tuple[dict, dict, str, str]:
+    lamp = fan = {}
+    lk = fk = ""
+    for d in (st or {}).get("devices", []):
+        if d.get("kind") == "lamp":
+            lamp, lk = d.get("state", {}), d.get("device_key", "")
+        elif d.get("kind") == "fan":
+            fan, fk = d.get("state", {}), d.get("device_key", "")
+    return lamp, fan, lk, fk
 
 
+# ─── Verlauf ────────────────────────────────────────────────────────────
 class History:
     """Punkte [t, temp, rh, licht] – licht: 1 = Lampe an, 0 = aus, None = unbekannt."""
 
@@ -76,7 +94,7 @@ class History:
     def add(self, st: dict | None, now: float) -> None:
         if self.points and now - self.points[-1][0] < SAMPLE_S:
             return
-        lamp, fan = devices(st)
+        lamp, fan, _, _ = devices(st)
         if not st or st["age"] > 30 or fan.get("online") is not True or fan.get("temp_c") is None:
             return
         light = (1 if lamp.get("on") else 0) if lamp.get("online") is True else None
@@ -95,119 +113,460 @@ class History:
         except OSError:
             pass
 
-
-def chart(d: ImageDraw.ImageDraw, box: tuple[int, int, int, int], pts: list[tuple[float, float]],
-          lights: list[tuple[float, int | None]], now: float, color: tuple, label: str, cur: float | None,
-          digits: int, unit: str) -> None:
-    x0, y0, x1, y1 = box
-    d.rounded_rectangle(box, radius=10, fill=C["card"])
-    # Beschriftung links
-    d.text((x0 + 10, y0 + 8), label, font=F["s"], fill=C["mut"])
-    d.text((x0 + 10, y1 - 10), "–" if cur is None else f"{cur:.{digits}f}", font=F["val"], fill=color, anchor="ls")
-    d.text((x0 + 10, y0 + 26), unit, font=F["xs"], fill=C["mut"])
-    gx0, gx1, gy0, gy1 = x0 + 104, x1 - 44, y0 + 8, y1 - 8
-
-    def gx(t: float) -> float:
-        return gx0 + (t - (now - WINDOW_S)) / WINDOW_S * (gx1 - gx0)
-
-    # Lichtphase als Hintergrund
-    for (t, on), (t2, _) in zip(lights, lights[1:] + [(now, None)]):
-        if on == 1 and t2 - t < GAP_S:
-            d.rectangle((gx(t), gy0, gx(t2), gy1), fill=C["light"])
-    for frac in (0.25, 0.5, 0.75):
-        x = gx0 + frac * (gx1 - gx0)
-        d.line((x, gy0, x, gy1), fill=C["grid"])
-    if len(pts) < 2:
-        d.text(((gx0 + gx1) / 2, (gy0 + gy1) / 2), "Verlauf wird gesammelt …", font=F["xs"], fill=C["mut"], anchor="mm")
-        return
-    vals = [v for _, v in pts]
-    lo, hi = min(vals), max(vals)
-    pad = max((hi - lo) * 0.1, 0.5 * 10 ** -digits * 5)
-    lo, hi = lo - pad, hi + pad
-
-    def gy(v: float) -> float:
-        return gy1 - (v - lo) / (hi - lo) * (gy1 - gy0)
-
-    # Linie, bei Lücken unterbrochen
-    seg: list[tuple[float, float]] = []
-    prev_t = None
-    for t, v in pts:
-        if prev_t is not None and t - prev_t > GAP_S and len(seg) > 1:
-            d.line(seg, fill=color, width=2)
-            seg = []
-        elif prev_t is not None and t - prev_t > GAP_S:
-            seg = []
-        seg.append((gx(t), gy(v)))
-        prev_t = t
-    if len(seg) > 1:
-        d.line(seg, fill=color, width=2)
-    d.text((x1 - 8, gy0), f"{max(vals):.{digits}f}", font=F["xs"], fill=C["mut"], anchor="ra")
-    d.text((x1 - 8, gy1), f"{min(vals):.{digits}f}", font=F["xs"], fill=C["mut"], anchor="rd")
+    def vpd_avg(self, now: float, span: float = 24 * 3600) -> float | None:
+        vals = [vpd(p[1], p[2]) for p in self.points if p[0] > now - span and p[1] is not None and p[2] is not None]
+        return sum(vals) / len(vals) if vals else None
 
 
-def render(st: dict | None, hist: History, now: float | None = None) -> Image.Image:
-    now = now or time.time()
-    lamp, fan = devices(st)
-    img = Image.new("RGB", (W, H), C["bg"])
-    d = ImageDraw.Draw(img)
+# ─── Touch ──────────────────────────────────────────────────────────────
+CAL_TARGETS = [(40, 40), (440, 40), (240, 290)]
 
-    # Kopfzeile: Titel, Verbindung, Uhrzeit
-    d.text((10, 6), "GrowBuddy", font=F["hb"], fill=C["fg"])
-    if st is None or st["age"] > 30:
-        dot, msg = C["bad"], "Bridge läuft nicht"
-    elif st.get("paused"):
-        dot, msg = C["warn"], "Bluetooth pausiert"
-    elif st.get("claimed") is False:
-        dot, msg = C["warn"], "nicht gekoppelt"
-    elif st.get("cloud_age_s") is None or st["cloud_age_s"] > 120:
-        dot, msg = C["warn"], "Cloud offline"
-    else:
-        dot, msg = C["ok"], "online"
-    x = 10 + int(d.textlength("GrowBuddy", font=F["hb"])) + 10
-    d.ellipse((x, 12, x + 10, 22), fill=dot)
-    d.text((x + 16, 9), msg, font=F["s"], fill=C["mut"])
-    d.text((W - 10, 6), time.strftime("%H:%M", time.localtime(now)), font=F["hb"], fill=C["fg"], anchor="ra")
 
-    # Geräte klein in einer Zeile
-    def dev_text(x: int, name: str, st_: dict, body: str) -> None:
-        d.text((x, 32), name, font=F["sb"], fill=C["fg"])
-        x += int(d.textlength(name, font=F["sb"])) + 6
-        if st_.get("online") is not True:
-            d.text((x, 32), "nicht erreichbar", font=F["s"], fill=C["bad"])
-        elif st_.get("mode") == "cmd":
-            d.text((x, 32), body + " · HANDBETRIEB", font=F["s"], fill=C["warn"])
+class Touch:
+    """Liest den ADS7846 (evdev) in einem Thread; liefert Tipp-Positionen (roh) über eine Queue."""
+
+    def __init__(self):
+        self.taps: queue.Queue[tuple[int, int]] = queue.Queue()
+        self.dev = None
+        try:
+            import evdev
+
+            for path in evdev.list_devices():
+                d = evdev.InputDevice(path)
+                if "ADS7846" in d.name or "Touch" in d.name:
+                    self.dev = d
+                    break
+        except Exception:  # noqa: BLE001
+            self.dev = None
+        if self.dev is not None:
+            threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self) -> None:
+        from evdev import ecodes as e
+
+        x = y = None
+        samples: list[tuple[int, int]] = []
+        down = False
+        for ev in self.dev.read_loop():
+            if ev.type == e.EV_ABS:
+                if ev.code == e.ABS_X:
+                    x = ev.value
+                elif ev.code == e.ABS_Y:
+                    y = ev.value
+            elif ev.type == e.EV_KEY and ev.code == e.BTN_TOUCH:
+                down = ev.value == 1
+                if down:
+                    samples = []
+                elif samples:
+                    # Mittel der ersten Hälfte: beim Loslassen werden ADS7846-Werte unsauber
+                    use = samples[: max(1, len(samples) // 2 + 1)]
+                    self.taps.put((sum(s[0] for s in use) // len(use), sum(s[1] for s in use) // len(use)))
+            elif ev.type == e.EV_SYN and down and x is not None and y is not None:
+                samples.append((x, y))
+
+
+class Calibration:
+    def __init__(self, path: Path):
+        self.path = path
+        self.m: list[float] | None = None
+        try:
+            m = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(m, list) and len(m) == 6:
+                self.m = [float(v) for v in m]
+        except (OSError, ValueError):
+            pass
+
+    def map(self, raw: tuple[int, int]) -> tuple[int, int]:
+        a, b, c, d, e, f = self.m  # type: ignore[misc]
+        rx, ry = raw
+        return int(a * rx + b * ry + c), int(d * rx + e * ry + f)
+
+    def solve(self, raws: list[tuple[int, int]]) -> bool:
+        """Affine Abbildung aus 3 Punkten (deckt Drehen, Spiegeln, Vertauschen ab)."""
+        import numpy as np
+
+        A = np.array([[r[0], r[1], 1.0] for r in raws])
+        try:
+            sx = np.linalg.solve(A, np.array([t[0] for t in CAL_TARGETS], dtype=float))
+            sy = np.linalg.solve(A, np.array([t[1] for t in CAL_TARGETS], dtype=float))
+        except np.linalg.LinAlgError:
+            return False
+        self.m = [*map(float, sx), *map(float, sy)]
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(json.dumps(self.m), encoding="utf-8")
+        return True
+
+
+# ─── Bedienung ──────────────────────────────────────────────────────────
+def send_local(req: dict) -> dict:
+    try:
+        with socket.create_connection(LOCAL, timeout=3) as s:
+            s.settimeout(25)
+            s.sendall((json.dumps(req) + "\n").encode())
+            data = b""
+            while not data.endswith(b"\n"):
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+        return json.loads(data or b"{}")
+    except (OSError, ValueError) as e:
+        return {"ok": False, "error": type(e).__name__}
+
+
+class App:
+    def __init__(self, hist: History, calib: Calibration):
+        self.hist, self.calib = hist, calib
+        self.tab = "klima"
+        self.range_h = 12
+        self.cursor: tuple[float, float] | None = None  # (Anteil 0..1, Ablauf-Zeitpunkt)
+        self.draft: dict[str, dict] = {}  # "fan"/"lamp" → Entwurf der Einstellungen
+        self.draft_at = 0.0
+        self.msg: tuple[str, tuple, float] | None = None
+        self.busy = False
+        self.buttons: list[tuple[tuple[int, int, int, int], callable]] = []
+        self.cal_raws: list[tuple[int, int]] | None = None if calib.m else []
+        self._ip = ("–", 0.0)
+
+    # Befehle laufen im Hintergrund, die Oberfläche bleibt bedienbar
+    def submit(self, label: str, reqs: list[dict]) -> None:
+        if self.busy:
+            return
+        self.busy = True
+        self.msg = (f"{label} wird gesendet …", C["mut"], time.time() + 30)
+
+        def run():
+            res = {"ok": True}
+            for r in reqs:
+                res = send_local(r)
+                if not res.get("ok"):
+                    break
+            self.msg = (f"{label} ✓" if res.get("ok") else f"{label}: Fehler ({res.get('error')})",
+                        C["ok"] if res.get("ok") else C["bad"], time.time() + 6)
+            self.busy = False
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def tap(self, raw: tuple[int, int], st: dict | None) -> None:
+        if self.cal_raws is not None:
+            self.cal_raws.append(raw)
+            if len(self.cal_raws) == 3:
+                ok = self.calib.solve(self.cal_raws)
+                self.cal_raws = None if ok else []
+                self.msg = ("Touch eingemessen ✓" if ok else "Einmessen fehlgeschlagen – nochmal", C["ok"] if ok else C["bad"], time.time() + 5)
+            return
+        x, y = self.calib.map(raw)
+        for (x0, y0, x1, y1), fn in reversed(self.buttons):
+            if x0 - 6 <= x <= x1 + 6 and y0 - 6 <= y <= y1 + 6:
+                fn(x, y)
+                return
+
+    # ─── Zeichnen ──
+    def button(self, d: ImageDraw.ImageDraw, box, text: str, fn, *, active=True, fill=None, f="mb", color=None) -> None:
+        d.rounded_rectangle(box, radius=9, fill=(fill or C["btn"]) if active else C["dis"])
+        d.text(((box[0] + box[2]) / 2, (box[1] + box[3]) / 2), text, font=F[f], fill=(color or C["fg"]) if active else C["mut"], anchor="mm")
+        if active:
+            self.buttons.append((box, fn))
+
+    def render(self, st: dict | None, now: float | None = None) -> Image.Image:
+        now = now or time.time()
+        self.buttons = []
+        img = Image.new("RGB", (W, H), C["bg"])
+        d = ImageDraw.Draw(img)
+        if self.cal_raws is not None:
+            self.draw_calibration(d)
+            return img
+        self.draw_header(d, st, now)
+        lamp, fan, lk, fk = devices(st)
+        getattr(self, f"draw_{self.tab}")(d, st, lamp, fan, lk, fk, now)
+        self.draw_tabs(d)
+        if self.msg and self.msg[2] > now:
+            text, col, _ = self.msg
+            w = d.textlength(text, font=F["sb"]) + 24
+            d.rounded_rectangle(((W - w) / 2, H - TABS - 34, (W + w) / 2, H - TABS - 6), radius=8, fill=C["card2"])
+            d.text((W / 2, H - TABS - 20), text, font=F["sb"], fill=col, anchor="mm")
+        return img
+
+    def draw_calibration(self, d: ImageDraw.ImageDraw) -> None:
+        i = len(self.cal_raws or [])
+        tx, ty = CAL_TARGETS[i]
+        d.text((W / 2, 150), "Touch einmessen", font=F["l"], fill=C["fg"], anchor="mm")
+        d.text((W / 2, 180), f"Tippe genau auf das Kreuz ({i + 1}/3)", font=F["m"], fill=C["mut"], anchor="mm")
+        d.line((tx - 16, ty, tx + 16, ty), fill=C["ok"], width=3)
+        d.line((tx, ty - 16, tx, ty + 16), fill=C["ok"], width=3)
+        d.ellipse((tx - 5, ty - 5, tx + 5, ty + 5), outline=C["ok"], width=2)
+
+    def draw_header(self, d: ImageDraw.ImageDraw, st: dict | None, now: float) -> None:
+        d.text((10, 6), "GrowBuddy", font=F["hb"], fill=C["fg"])
+        if st is None or st["age"] > 30:
+            dot, msg = C["bad"], "Bridge läuft nicht"
+        elif st.get("paused"):
+            dot, msg = C["warn"], "Bluetooth pausiert"
+        elif st.get("claimed") is False:
+            dot, msg = C["warn"], "nicht gekoppelt"
+        elif st.get("cloud_age_s") is None or st["cloud_age_s"] > 120:
+            dot, msg = C["warn"], "Cloud offline"
         else:
-            d.text((x, 32), body, font=F["s"], fill=C["mut"])
+            dot, msg = C["ok"], "online"
+        x = 10 + int(d.textlength("GrowBuddy", font=F["hb"])) + 10
+        d.ellipse((x, 11, x + 10, 21), fill=dot)
+        d.text((x + 16, 8), msg, font=F["s"], fill=C["mut"])
+        d.text((W - 10, 6), time.strftime("%H:%M", time.localtime(now)), font=F["hb"], fill=C["fg"], anchor="ra")
 
-    dev_text(10, "Lampe", lamp, f"{'an' if lamp.get('on') else 'aus'} {lamp.get('level', '–')} %")
-    rpm = fan.get("rpm")
-    dev_text(196, "Abluft", fan, f"{fan.get('level', '–')} % · {rpm if rpm is not None else '–'} U/min"
-             + ("" if fan.get("on") else " · Standby"))
+    def draw_tabs(self, d: ImageDraw.ImageDraw) -> None:
+        tabs = [("klima", "Klima"), ("luefter", "Lüfter"), ("lampe", "Lampe"), ("system", "System")]
+        w = W / len(tabs)
+        y0 = H - TABS
+        d.rectangle((0, y0, W, H), fill=C["card"])
+        for i, (key, label) in enumerate(tabs):
+            box = (int(i * w) + 4, y0 + 4, int((i + 1) * w) - 4, H - 4)
+            sel = self.tab == key
+            if sel:
+                d.rounded_rectangle(box, radius=9, fill=C["card2"])
+                d.line((box[0] + 16, H - 6, box[2] - 16, H - 6), fill=C["ok"], width=3)
+            d.text(((box[0] + box[2]) / 2, (box[1] + box[3]) / 2 - 1), label, font=F["mb"], fill=C["fg"] if sel else C["mut"], anchor="mm")
 
-    # Verläufe
-    pts = hist.points
-    lights = [(p[0], p[3]) for p in pts]
-    fan_on = fan.get("online") is True and st is not None and st["age"] <= 30
-    t_cur = fan.get("temp_c") if fan_on else None
-    rh_cur = fan.get("rh") if fan_on else None
-    v_cur = vpd(t_cur, rh_cur) if t_cur is not None and rh_cur is not None else None
-    rows = [
-        ("Temperatur", "°C", 1, C["temp"], [(p[0], p[1]) for p in pts if p[1] is not None], t_cur),
-        ("Luftfeuchte", "% rF", 0, C["rh"], [(p[0], p[2]) for p in pts if p[2] is not None], rh_cur),
-        ("VPD", "kPa", 2, C["vpd"], [(p[0], vpd(p[1], p[2])) for p in pts if p[1] is not None and p[2] is not None], v_cur),
-    ]
-    top, gap, ch = 54, 5, 80
-    for i, (label, unit, digits, color, series, cur) in enumerate(rows):
-        y = top + i * (ch + gap)
-        chart(d, (6, y, W - 6, y + ch), series, lights, now, color, label, cur, digits, unit)
-    # Zeitachse
-    gx0, gx1 = 6 + 104, W - 6 - 44
-    for frac, txt in ((0.0, "-12 h"), (0.5, "-6 h"), (1.0, "jetzt")):
-        d.text((gx0 + frac * (gx1 - gx0), H - 2), txt, font=F["xs"], fill=C["mut"],
-               anchor="ld" if frac == 0 else "rd" if frac == 1 else "md")
-    return img
+            def go(_x, _y, k=key):
+                self.tab, self.cursor = k, None
+
+            self.buttons.append((box, go))
+
+    # ─── Reiter Klima ──
+    def draw_klima(self, d, st, lamp, fan, lk, fk, now) -> None:
+        fan_on = fan.get("online") is True and st is not None and st["age"] <= 30
+        t_cur, rh_cur = (fan.get("temp_c"), fan.get("rh")) if fan_on else (None, None)
+        v_cur = vpd(t_cur, rh_cur) if t_cur is not None and rh_cur is not None else None
+        avg = self.hist.vpd_avg(now)
+        # Bereichswahl
+        for i, hrs in enumerate((6, 12, 24)):
+            box = (W - 10 - (3 - i) * 52, TOP + 2, W - 10 - (3 - i) * 52 + 46, TOP + 30)
+            self.button(d, box, f"{hrs} h", lambda _x, _y, h=hrs: setattr(self, "range_h", h) or setattr(self, "cursor", None),
+                        fill=C["card2"] if self.range_h == hrs else C["btn"], f="sb", color=C["ok"] if self.range_h == hrs else C["fg"])
+        d.text((10, TOP + 8), f"Ø VPD 24 h: {avg:.2f} kPa" if avg is not None else "Ø VPD 24 h: –", font=F["sb"], fill=C["vpd"])
+        pts = [p for p in self.hist.points if p[0] > now - self.range_h * 3600]
+        lights = [(p[0], p[3]) for p in pts]
+        rows = [("Temperatur", "°C", 1, C["temp"], [(p[0], p[1]) for p in pts if p[1] is not None], t_cur),
+                ("Luftfeuchte", "% rF", 0, C["rh"], [(p[0], p[2]) for p in pts if p[2] is not None], rh_cur),
+                ("VPD", "kPa", 2, C["vpd"], [(p[0], vpd(p[1], p[2])) for p in pts if p[1] is not None and p[2] is not None], v_cur)]
+        top, gap = TOP + 36, 4
+        ch = (H - TABS - 6 - top - 2 * gap) // 3
+        cur = self.cursor if self.cursor and self.cursor[1] > now else None
+        for i, (label, unit, digits, color, series, val) in enumerate(rows):
+            y = top + i * (ch + gap)
+            self.chart(d, (6, y, W - 6, y + ch), series, lights, now, color, label, val, digits, unit, cur)
+        gx0, gx1 = 6 + 96, W - 6 - 40
+
+        def pick(x, _y):
+            self.cursor = (min(1, max(0, (x - gx0) / (gx1 - gx0))), time.time() + 15)
+
+        self.buttons.append(((gx0, top, gx1, top + 3 * ch + 2 * gap), pick))
+
+    def chart(self, d, box, pts, lights, now, color, label, cur, digits, unit, cursor) -> None:
+        x0, y0, x1, y1 = box
+        span = self.range_h * 3600
+        d.rounded_rectangle(box, radius=9, fill=C["card"])
+        d.text((x0 + 8, y0 + 5), label, font=F["xs"], fill=C["mut"])
+        d.text((x0 + 8, y1 - 6), "–" if cur is None else f"{cur:.{digits}f}", font=F["val"], fill=color, anchor="ls")
+        d.text((x0 + 8, y0 + 20), unit, font=F["xs"], fill=C["mut"])
+        gx0, gx1, gy0, gy1 = x0 + 96, x1 - 40, y0 + 6, y1 - 6
+
+        def gx(t):
+            return gx0 + (t - (now - span)) / span * (gx1 - gx0)
+
+        for (t, on), (t2, _) in zip(lights, lights[1:] + [(now, None)]):
+            if on == 1 and t2 - t < GAP_S:
+                d.rectangle((gx(t), gy0, gx(t2), gy1), fill=C["light"])
+        for frac in (0.25, 0.5, 0.75):
+            x = gx0 + frac * (gx1 - gx0)
+            d.line((x, gy0, x, gy1), fill=C["grid"])
+        if len(pts) < 2:
+            d.text(((gx0 + gx1) / 2, (gy0 + gy1) / 2), "Verlauf wird gesammelt …", font=F["xs"], fill=C["mut"], anchor="mm")
+            return
+        vals = [v for _, v in pts]
+        lo, hi = min(vals), max(vals)
+        pad = max((hi - lo) * 0.1, 0.5 * 10 ** -digits * 5)
+        lo, hi = lo - pad, hi + pad
+
+        def gy(v):
+            return gy1 - (v - lo) / (hi - lo) * (gy1 - gy0)
+
+        seg, prev = [], None
+        for t, v in pts:
+            if prev is not None and t - prev > GAP_S:
+                if len(seg) > 1:
+                    d.line(seg, fill=color, width=2)
+                seg = []
+            seg.append((gx(t), gy(v)))
+            prev = t
+        if len(seg) > 1:
+            d.line(seg, fill=color, width=2)
+        d.text((x1 - 6, gy0), f"{max(vals):.{digits}f}", font=F["xs"], fill=C["mut"], anchor="ra")
+        d.text((x1 - 6, gy1), f"{min(vals):.{digits}f}", font=F["xs"], fill=C["mut"], anchor="rd")
+        if cursor:
+            t_at = now - span + cursor[0] * span
+            near = min(pts, key=lambda p: abs(p[0] - t_at))
+            if abs(near[0] - t_at) < GAP_S:
+                cx = gx(near[0])
+                d.line((cx, gy0, cx, gy1), fill=C["fg"], width=1)
+                d.ellipse((cx - 4, gy(near[1]) - 4, cx + 4, gy(near[1]) + 4), fill=color)
+                txt = f"{near[1]:.{digits}f} · {time.strftime('%H:%M', time.localtime(near[0]))}"
+                tw = d.textlength(txt, font=F["sb"])
+                tx = min(max(cx - tw / 2, gx0), gx1 - tw)
+                d.rectangle((tx - 3, gy0, tx + tw + 3, gy0 + 17), fill=C["card2"])
+                d.text((tx, gy0 + 1), txt, font=F["sb"], fill=C["fg"])
+
+    # ─── Einstellungs-Zeilen ──
+    def stepper(self, d, y, label, value_txt, minus, plus, *, enabled=True, note=None) -> None:
+        d.rounded_rectangle((8, y, W - 8, y + ROW), radius=9, fill=C["card"])
+        if note:
+            d.text((18, y + 3), label, font=F["m"], fill=C["fg"] if enabled else C["mut"], anchor="la")
+            d.text((18, y + 23), note, font=F["xs"], fill=C["warn"], anchor="la")
+        else:
+            d.text((18, y + ROW / 2), label, font=F["m"], fill=C["fg"] if enabled else C["mut"], anchor="lm")
+        self.button(d, (W - 186, y + 3, W - 140, y + ROW - 3), "−", minus, active=enabled and minus is not None, f="l")
+        d.text((W - 95, y + ROW / 2), value_txt, font=F["mb"], fill=C["fg"] if enabled else C["mut"], anchor="mm")
+        self.button(d, (W - 54, y + 3, W - 10, y + ROW - 3), "+", plus, active=enabled and plus is not None, f="l")
+
+    def edit(self, kind: str, base: dict, key: str, delta: float, lo: float, hi: float, digits: int = 0) -> callable:
+        def fn(_x, _y):
+            cur = dict(self.draft.get(kind) or base)
+            v = round(min(hi, max(lo, cur[key] + delta)), digits) if digits else int(min(hi, max(lo, cur[key] + delta)))
+            cur[key] = v
+            self.draft[kind] = cur
+            self.draft_at = time.time()
+
+        return fn
+
+    def apply_row(self, d, kind: str, changed: bool, send) -> None:
+        if not changed:
+            return
+        y = H - TABS - 41
+        self.button(d, (8, y, 160, y + 36), "Verwerfen", lambda _x, _y: self.draft.pop(kind, None), f="sb")
+        self.button(d, (W - 200, y, W - 8, y + 36), "Übernehmen", lambda _x, _y: send(), fill=C["ok"], color=C["bg"],
+                    active=not self.busy, f="mb")
+
+    # ─── Reiter Lüfter ──
+    def draw_luefter(self, d, st, lamp, fan, lk, fk, now) -> None:
+        if fan.get("online") is not True:
+            d.text((W / 2, 140), "Abluft nicht erreichbar", font=F["l"], fill=C["bad"], anchor="mm")
+            return
+        auto = fan.get("auto_cfg") or {"t_min": -18, "t_max": 38, "rh_min": 40, "rh_max": 60}
+        base = {"level": fan.get("level") or 25, **auto, "vpd_on": fan.get("vpd_min") is not None,
+                "vpd": fan.get("vpd_min") if fan.get("vpd_min") is not None else 0.8}
+        dr = self.draft.get("fan") or base
+        run = f"läuft {fan.get('rpm') or 0} U/min" if fan.get("on") else "Standby"
+        d.text((12, TOP + 6), f"Abluft: {run} · {fan.get('temp_c', '–')} °C · {fan.get('rh', '–')} %", font=F["sb"], fill=C["mut"])
+        if fan.get("mode") == "cmd":
+            d.text((W - 12, TOP + 6), "HANDBETRIEB", font=F["sb"], fill=C["warn"], anchor="ra")
+        y = TOP + 24
+        self.stepper(d, y, "Stufe", f"{dr['level']} %", self.edit("fan", base, "level", -5, 25, 100),
+                     self.edit("fan", base, "level", 5, 25, 100))
+        self.stepper(d, y + STEP, "Feuchte max.", f"{dr['rh_max']} %", self.edit("fan", base, "rh_max", -1, dr["rh_min"] + 2, 95),
+                     self.edit("fan", base, "rh_max", 1, dr["rh_min"] + 2, 95), enabled=not dr["vpd_on"],
+                     note="von VPD geführt" if dr["vpd_on"] else None)
+        self.stepper(d, y + 2 * STEP, "Temperatur max.", f"{dr['t_max']} °C", self.edit("fan", base, "t_max", -1, dr["t_min"] + 2, 45),
+                     self.edit("fan", base, "t_max", 1, dr["t_min"] + 2, 45))
+        # VPD-Zeile mit Schalter
+        yv = y + 3 * STEP
+        d.rounded_rectangle((8, yv, W - 8, yv + ROW), radius=9, fill=C["card"])
+
+        def toggle(_x, _y):
+            cur = dict(self.draft.get("fan") or base)
+            cur["vpd_on"] = not cur["vpd_on"]
+            self.draft["fan"] = cur
+
+        sw = (18, yv + 8, 66, yv + 32)
+        d.rounded_rectangle(sw, radius=12, fill=C["ok"] if dr["vpd_on"] else C["dis"])
+        kx = sw[2] - 22 if dr["vpd_on"] else sw[0] + 2
+        d.ellipse((kx, sw[1] + 2, kx + 20, sw[3] - 2), fill=C["fg"])
+        self.buttons.append(((8, yv, 190, yv + ROW), toggle))
+        d.text((76, yv + ROW / 2), "VPD-Steuerung", font=F["m"], fill=C["fg"], anchor="lm")
+        if dr["vpd_on"]:
+            self.button(d, (W - 186, yv + 3, W - 140, yv + ROW - 3), "−", self.edit("fan", base, "vpd", -0.05, 0.4, 1.6, 2), f="l")
+            d.text((W - 95, yv + ROW / 2), f"≥ {dr['vpd']:.2f}", font=F["mb"], fill=C["fg"], anchor="mm")
+            self.button(d, (W - 54, yv + 3, W - 10, yv + ROW - 3), "+", self.edit("fan", base, "vpd", 0.05, 0.4, 1.6, 2), f="l")
+
+        changed = dr != base
+
+        def send():
+            reqs = []
+            if dr["level"] != base["level"]:
+                reqs.append({"action": "level", "device_key": fk, "value": dr["level"]})
+            lim = {**auto, "t_max": dr["t_max"]}
+            if not dr["vpd_on"]:
+                lim["rh_max"] = dr["rh_max"]  # bei VPD-Steuerung führt die Bridge rF-Max selbst
+            if lim != auto:
+                reqs.append({"action": "auto", "device_key": fk, "params": lim})
+            if dr["vpd_on"] != base["vpd_on"] or (dr["vpd_on"] and dr["vpd"] != base["vpd"]):
+                reqs.append({"action": "vpd", "device_key": fk, "params": {"vpd_min": dr["vpd"] if dr["vpd_on"] else None}})
+            self.draft.pop("fan", None)
+            self.submit("Abluft", reqs)
+
+        if changed:
+            self.apply_row(d, "fan", True, send)
+
+    # ─── Reiter Lampe ──
+    def draw_lampe(self, d, st, lamp, fan, lk, fk, now) -> None:
+        if lamp.get("online") is not True:
+            d.text((W / 2, 140), "Lampe nicht erreichbar", font=F["l"], fill=C["bad"], anchor="mm")
+            return
+        timer = lamp.get("timer_cfg") or {"start": "14:00", "minutes": 1200}
+        ramp = lamp.get("ramp_cfg") or {"rise": 0, "set": 0, "level": 36}
+        h, m = (int(x) for x in timer["start"].split(":"))
+        end = (h * 60 + m + timer["minutes"]) % 1440
+        state = f"{'AN' if lamp.get('on') else 'AUS'} · {lamp.get('level', '–')} %"
+        mode = "Zeitschaltung aktiv" if lamp.get("mode") == "auto" else "Handbetrieb (Rampe läuft?)"
+        d.text((12, TOP + 6), f"Lampe: {state} · {mode}", font=F["sb"], fill=C["ok"] if lamp.get("on") else C["mut"])
+        d.text((12, TOP + 26), f"Licht {timer['start']}–{end // 60:02d}:{end % 60:02d} · {timer['minutes'] / 60:g} h an / "
+                               f"{(1440 - timer['minutes']) / 60:g} h aus (Zeitplan am Handy)", font=F["xs"], fill=C["mut"])
+        dr = self.draft.get("lamp") or ramp
+        y = TOP + 44
+        self.stepper(d, y, "Helligkeit (Ziel)", f"{dr['level']} %", self.edit("lamp", ramp, "level", -2, 10, 100),
+                     self.edit("lamp", ramp, "level", 2, 10, 100))
+        self.stepper(d, y + STEP, "Sonnenaufgang", f"{dr['rise']} min" if dr["rise"] else "aus",
+                     self.edit("lamp", ramp, "rise", -5, 0, 120), self.edit("lamp", ramp, "rise", 5, 0, 120))
+        self.stepper(d, y + 2 * STEP, "Sonnenuntergang", f"{dr['set']} min" if dr["set"] else "aus",
+                     self.edit("lamp", ramp, "set", -5, 0, 120), self.edit("lamp", ramp, "set", 5, 0, 120))
+
+        def send():
+            self.draft.pop("lamp", None)
+            self.submit("Lampe", [{"action": "ramp", "device_key": lk, "params": dr}])
+
+        self.apply_row(d, "lamp", dr != ramp, send)
+
+    # ─── Reiter System ──
+    def draw_system(self, d, st, lamp, fan, lk, fk, now) -> None:
+        if now - self._ip[1] > 60:
+            try:
+                self._ip = (subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=2).stdout.split()[0], now)
+            except Exception:  # noqa: BLE001
+                self._ip = ("–", now)
+
+        def ip() -> str:
+            return self._ip[0]
+
+        rows = [
+            ("Bridge", "läuft" if st and st["age"] < 30 else "keine Daten"),
+            ("Cloud-Abgleich", f"vor {st['cloud_age_s']} s" if st and st.get("cloud_age_s") is not None else "–"),
+            ("Gekoppelt", "ja" if st and st.get("claimed") else "nein"),
+            ("Lampe", "verbunden" if lamp.get("linked") else "nicht verbunden"),
+            ("Abluft", "verbunden" if fan.get("linked") else "nicht verbunden"),
+            ("Adresse", ip()),
+            ("Verlauf", f"{len(self.hist.points)} Punkte"),
+        ]
+        y = TOP + 8
+        for k, v in rows:
+            d.text((16, y), k, font=F["m"], fill=C["mut"])
+            d.text((W - 16, y), v, font=F["mb"], fill=C["fg"], anchor="ra")
+            y += 26
+
+        def recal(_x, _y):
+            self.cal_raws = []
+
+        self.button(d, (W - 210, H - TABS - 46, W - 8, H - TABS - 8), "Touch einmessen", recal, f="sb")
 
 
+# ─── Framebuffer ────────────────────────────────────────────────────────
 def find_fb() -> str | None:
     for p in sorted(Path("/sys/class/graphics").glob("fb*")):
         name = (p / "name").read_text().strip().lower() if (p / "name").exists() else ""
@@ -227,18 +586,16 @@ class Framebuffer:
         self.dev = f"/dev/{name}"
 
     def show(self, img: Image.Image) -> None:
+        import numpy as np
+
         if (img.width, img.height) != (self.w, self.h):
             img = img.rotate(90, expand=True) if (img.height, img.width) == (self.w, self.h) else img.resize((self.w, self.h))
+        a = np.asarray(img, dtype=np.uint16)
         if self.bpp == 16:
-            r, g, b = (bytearray(ch.tobytes()) for ch in img.split())
-            buf = bytearray(len(r) * 2)
-            for i in range(len(r)):
-                v = ((r[i] & 0xF8) << 8) | ((g[i] & 0xFC) << 3) | (b[i] >> 3)
-                buf[2 * i] = v & 0xFF
-                buf[2 * i + 1] = v >> 8
-            raw = bytes(buf)
+            v = ((a[..., 0] & 0xF8) << 8) | ((a[..., 1] & 0xFC) << 3) | (a[..., 2] >> 3)
+            raw = v.astype("<u2").tobytes()
         else:
-            raw = img.convert("RGBX").tobytes("raw", "BGRX")
+            raw = np.dstack([a[..., 2], a[..., 1], a[..., 0], np.zeros_like(a[..., 0])]).astype(np.uint8).tobytes()
         row = len(raw) // self.h
         with open(self.dev, "r+b") as f:
             if row == self.stride:
@@ -252,29 +609,51 @@ class Framebuffer:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--png", help="einmal in eine PNG-Datei rendern statt aufs Display")
+    ap.add_argument("--tab", default="klima", choices=["klima", "luefter", "lampe", "system", "kalib"])
     ap.add_argument("--fb", help="Framebuffer, z. B. fb0 (Standard: automatisch)")
     args = ap.parse_args()
     hist = History(HISTORY)
+    app = App(hist, Calibration(CALIB))
     if args.png:
-        render(read_status(), hist).save(args.png)
+        if args.tab == "kalib":
+            app.cal_raws = []
+        else:
+            app.cal_raws = None
+            app.tab = args.tab
+        app.render(read_status()).save(args.png)
         return 0
     name = args.fb or find_fb()
     if not name:
         print("Kein Framebuffer gefunden – ist das Display angeschlossen und dtoverlay gesetzt?", flush=True)
         return 1
     fb = Framebuffer(name)
-    print(f"Display {name}: {fb.w}x{fb.h} {fb.bpp} bpp, Verlauf {len(hist.points)} Punkte", flush=True)
+    touch = Touch()
+    print(f"Display {name}: {fb.w}x{fb.h} {fb.bpp} bpp, Touch {'ok' if touch.dev else 'fehlt'}, "
+          f"Einmessung {'vorhanden' if app.calib.m else 'nötig'}, Verlauf {len(hist.points)} Punkte", flush=True)
     last = None
+    next_status = 0.0
+    st = None
     try:
         while True:
-            st = read_status()
-            hist.add(st, time.time())
-            img = render(st, hist)
+            now = time.time()
+            if now >= next_status:
+                st = read_status()
+                hist.add(st, now)
+                next_status = now + 2
+            tapped = False
+            while True:
+                try:
+                    raw = touch.taps.get_nowait()
+                except queue.Empty:
+                    break
+                app.tap(raw, st)
+                tapped = True
+            img = app.render(st, now)
             data = img.tobytes()
             if data != last:  # nur neu malen, wenn sich etwas geändert hat (SPI ist langsam)
                 fb.show(img)
                 last = data
-            time.sleep(2)
+            time.sleep(0.05 if tapped else 0.1)
     finally:
         hist.save()
 
