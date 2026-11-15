@@ -18,6 +18,7 @@ export const CHART_COLORS = {
 	rh: '#3b82f6',       // = gb-info
 	water: '#0ea5e9',    // = gb-water
 	nutrient: '#84cc16', // = gb-nutrient
+	night: '#818cf8',    // Dunkelphase (Lampe aus) als Hintergrund-Band, mit geringer Deckkraft
 	// Strukturell — für Stroke/Outline auf dunklem Background
 	bgStroke: '#0a0a0a', // = gb-bg
 	textOnDark: '#f5f5f5', // = gb-text (z.B. aktiver Indikator-Punkt)

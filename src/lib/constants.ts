@@ -25,10 +25,6 @@ export const WATER_LOOKUP_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 Tage
 export const MAX_DAILY_CHECKINS_FOR_XP = 3;
 export const DAY_MS = 86400000;
 
-// ─── GROW ───────────────────────────────────────────────────────────────
-export const FREE_TIER_MAX_GROWS = 1;
-export const FREE_TIER_MAX_FEEDLINES = 2;
-
 // ─── STORAGE KEYS ───────────────────────────────────────────────────────
 export const STORAGE_KEYS = {
 	grows: 'growbuddy_grows',
@@ -36,7 +32,6 @@ export const STORAGE_KEYS = {
 	xp: 'growbuddy_xp',
 	streak: 'growbuddy_streak',
 	reminders: 'growbuddy_reminders',
-	pro: 'growbuddy_pro',
 	onboarding: 'growbuddy_onboarding',
 	locale: 'growbuddy_locale',
 	sync: 'growbuddy_sync',

@@ -94,3 +94,21 @@ describe('Diagramm-Geometrie', () => {
 		expect(nearestIndex([], 0.5)).toBeNull();
 	});
 });
+
+import { darkBands } from './devices';
+
+describe('darkBands', () => {
+	const box = { width: 110, height: 50, padX: 5, padTop: 0, padBottom: 0 };
+	it('fasst zusammenhängende Aus-Slots zusammen, null beendet den Bereich', () => {
+		// 11 Slots → 10 px Raster; Slots 2–4 aus, Slot 6 null, Slots 8–10 aus
+		const on = [true, true, false, false, false, true, null, true, false, false, false];
+		expect(darkBands(on, box)).toEqual([
+			{ x: 20, w: 30 },
+			{ x: 80, w: 25 }, // rechts auf die Zeichenfläche begrenzt
+		]);
+	});
+	it('leer oder ganz an → keine Bänder', () => {
+		expect(darkBands([], box)).toEqual([]);
+		expect(darkBands([true, null, true], box)).toEqual([]);
+	});
+});

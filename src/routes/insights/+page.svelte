@@ -1,20 +1,17 @@
 <script lang="ts">
 	import { growStore } from '$lib/stores/grow';
 	import type { Grow, CheckIn, GrowState } from '$lib/stores/grow';
-	import { isPro } from '$lib/stores/pro';
 	import { t } from '$lib/i18n';
 	import { onMount } from 'svelte';
 	import Card from '$lib/components/ui/Card.svelte';
 
 	let tr: (key: string, params?: Record<string, string | number>) => string = $state((k: string) => k);
 	let growState: GrowState = $state({ grows: [], checkins: [] });
-	let userIsPro = $state(true);
 
 	onMount(() => {
 		const subs = [
 			t.subscribe(v => tr = v),
 			growStore.subscribe(v => growState = v),
-			isPro.subscribe(v => userIsPro = v),
 		];
 		return () => subs.forEach(u => u());
 	});
@@ -210,24 +207,5 @@
 		</div>
 	{/if}
 
-	<!-- Pro Teaser für Predict -->
-	{#if !userIsPro && strainStats.length > 0}
-		<div class="bg-gradient-to-br from-gb-accent/15 to-gb-accent/5 border border-gb-accent/30 rounded-2xl p-4">
-			<div class="flex items-start gap-3">
-				<div class="text-2xl">🔮</div>
-				<div class="flex-1">
-					<p class="font-semibold text-sm">Harvest-Predict in Pro</p>
-					<p class="text-xs text-gb-text-muted mt-1 leading-relaxed">
-						Basierend auf deinen Grow-Daten: erwarteter Yield, optimale Dauer, Schwächen pro Strain.
-					</p>
-					<!-- v1.3.81: 36→44px Touch-Target -->
-					<a href="/pro" class="inline-block mt-3 bg-gb-accent text-white font-semibold text-xs px-4 rounded-lg"
-						style="min-height:44px; display:inline-flex; align-items:center;">
-						Pro freischalten
-					</a>
-				</div>
-			</div>
-		</div>
-	{/if}
 	{/if}
 </div>

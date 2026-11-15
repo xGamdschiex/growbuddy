@@ -6,7 +6,7 @@
 	onMount(() => t.subscribe(v => tr = v));
 
 	// v1.4.0: Gruppierung nach Use-Case. v1.4.30: farbige Icon-Kacheln (grafischer).
-	type Tool = { href: string; icon: string; key: string; descKey: string; color: string; pro?: boolean };
+	type Tool = { href: string; icon: string; key: string; descKey: string; color: string };
 	const groups: { title: string; tools: Tool[] }[] = [
 		{
 			title: 'Zelt',
@@ -64,7 +64,7 @@
 						<div class="min-w-0 flex-1">
 							<p class="font-medium">
 								{tr(tool.key)}
-								{#if tool.pro}<span class="ml-1.5 text-[10px] bg-gb-accent/20 text-gb-accent px-1.5 py-0.5 rounded-full font-bold">PRO</span>{/if}
+								
 							</p>
 							<p class="text-sm text-gb-text-muted">{tr(tool.descKey)}</p>
 						</div>

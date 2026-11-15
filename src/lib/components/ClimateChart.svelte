@@ -8,7 +8,7 @@
 	import type { DeviceHistory, DevicesState } from '$lib/stores/devices';
 	import { calcVPD } from '$lib/data/science';
 	import { CHART_COLORS } from '$lib/utils/chart-colors';
-	import { fillGaps, linePath, nearestIndex, xAt, yAt, yDomain } from '$lib/utils/devices';
+	import { darkBands, fillGaps, linePath, nearestIndex, xAt, yAt, yDomain } from '$lib/utils/devices';
 	import type { HistoryRange } from '$lib/utils/devices';
 
 	type Metric = 'temp' | 'rh' | 'vpd';
@@ -80,7 +80,8 @@
 			return p.temp_c !== null && p.rh !== null ? calcVPD(p.temp_c, p.rh) : null;
 		});
 		const domain = yDomain(values);
-		return { values, domain, path: domain ? linePath(values, domain, BOX) : '' };
+		const lamp = slots.map((p) => p?.lamp_on ?? null);
+		return { values, lamp, slots, domain, path: domain ? linePath(values, domain, BOX) : '', dark: darkBands(lamp, BOX) };
 	});
 
 	function slotTime(i: number): number {
@@ -136,13 +137,16 @@
 		<div class="flex items-baseline justify-between text-xs text-gb-text-muted">
 			<span>{chart.domain.max.toFixed(m.digits)}{m.unit}</span>
 			{#if hover !== null && hv !== null}
-				<span><span class="font-semibold" style="color: {m.color}">{hv.toFixed(m.digits)}{m.unit}</span> · {range === '24h' ? '' : day(slotTime(hover)) + ' '}{clock(slotTime(hover))}</span>
+				<span><span class="font-semibold" style="color: {m.color}">{hv.toFixed(m.digits)}{m.unit}</span> · {range === '24h' ? '' : day(slotTime(hover)) + ' '}{clock(slotTime(hover))}{#if chart.slots[hover]?.lamp_on === false} · 🌙{:else if chart.slots[hover]?.lamp_on} · 💡 {chart.slots[hover]?.lamp_pct ?? ''}{chart.slots[hover]?.lamp_pct != null ? ' %' : ''}{/if}</span>
 			{/if}
 		</div>
 		<svg viewBox="0 0 {BOX.width} {BOX.height}" class="w-full select-none touch-none" style="height: {BOX.height}px"
 			role="img" aria-label="{tr('devices.history')}: {tr(m.label)}"
 			onpointerdown={pick} onpointermove={(e) => { if (e.pointerType !== 'mouse' || e.buttons) pick(e); }}
 			onpointerleave={() => (hover = null)} onpointercancel={() => (hover = null)}>
+			{#each chart.dark as b}
+				<rect x={b.x} y={BOX.padTop} width={b.w} height={BOX.height - BOX.padTop - BOX.padBottom} fill={CHART_COLORS.night} opacity="0.13" />
+			{/each}
 			<line x1={BOX.padX} x2={BOX.width - BOX.padX} y1={BOX.height - BOX.padBottom} y2={BOX.height - BOX.padBottom}
 				stroke="currentColor" class="text-gb-border" stroke-width="1" />
 			<path d={chart.path} fill="none" stroke={m.color} stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
@@ -154,7 +158,12 @@
 			<text x={BOX.width / 2} y={BOX.height - 5} font-size="9" text-anchor="middle" class="fill-gb-text-muted">{axisLabel(Math.floor(n / 2))}</text>
 			<text x={BOX.width - BOX.padX} y={BOX.height - 5} font-size="9" text-anchor="end" class="fill-gb-text-muted">{axisLabel(n - 1)}</text>
 		</svg>
-		<p class="text-xs text-gb-text-muted">{chart.domain.min.toFixed(m.digits)}{m.unit}</p>
+		<div class="flex items-center justify-between text-xs text-gb-text-muted">
+			<span>{chart.domain.min.toFixed(m.digits)}{m.unit}</span>
+			{#if chart.dark.length}
+				<span class="flex items-center gap-1"><span class="inline-block w-3 h-3 rounded-sm" style="background: {CHART_COLORS.night}; opacity: 0.35"></span>{tr('devices.dark_phase')}</span>
+			{/if}
+		</div>
 	{:else if hist}
 		<p class="text-sm text-gb-text-muted py-6 text-center">{tr('devices.history_empty')}</p>
 	{:else}

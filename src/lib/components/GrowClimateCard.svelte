@@ -13,7 +13,7 @@
 	import { growClimateStats } from '$lib/utils/grow-climate';
 	import { calcVPD } from '$lib/data/science';
 	import { CHART_COLORS } from '$lib/utils/chart-colors';
-	import { fillGaps, linePath, yDomain } from '$lib/utils/devices';
+	import { darkBands, fillGaps, linePath, yDomain } from '$lib/utils/devices';
 
 	type Tr = (key: string, params?: Record<string, string | number>) => string;
 	type Metric = 'temp' | 'rh' | 'vpd';
@@ -64,14 +64,17 @@
 	};
 	let chart = $derived.by(() => {
 		if (!hist || !hist.points.length) return null;
-		const values = fillGaps(hist.points, hist.fromS, hist.toS, hist.bucketS).map((p) => {
+		const slots = fillGaps(hist.points, hist.fromS, hist.toS, hist.bucketS);
+		const values = slots.map((p) => {
 			if (!p) return null;
 			if (metric === 'temp') return p.temp_c;
 			if (metric === 'rh') return p.rh;
 			return p.temp_c !== null && p.rh !== null ? calcVPD(p.temp_c, p.rh) : null;
 		});
 		const domain = yDomain(values);
-		return domain ? { domain, path: linePath(values, domain, BOX) } : null;
+		// Hell/Dunkel nur bei Raster ≤ 2 h sinnvoll (gröber verschmiert die 4–12-h-Dunkelphasen)
+		const dark = hist.bucketS <= 7200 ? darkBands(slots.map((p) => p?.lamp_on ?? null), BOX) : [];
+		return domain ? { domain, path: linePath(values, domain, BOX), dark } : null;
 	});
 
 	function xOf(ms: number): number {
@@ -100,6 +103,9 @@
 				{@const m = METRICS[metric]}
 				<div class="flex justify-between text-xs text-gb-text-muted"><span>{chart.domain.max.toFixed(m.digits)}{m.unit}</span></div>
 				<svg viewBox="0 0 {BOX.width} {BOX.height}" class="w-full" style="height:{BOX.height}px" role="img" aria-label={tr('growclimate.title')}>
+					{#each chart.dark as d}
+						<rect x={d.x} y={BOX.padTop} width={d.w} height={BOX.height - BOX.padTop - BOX.padBottom} fill={CHART_COLORS.night} opacity="0.13" />
+					{/each}
 					{#each bounds as b}
 						{#if b.start_ms / 1000 > hist.fromS && b.start_ms / 1000 < hist.toS}
 							<line x1={xOf(b.start_ms)} x2={xOf(b.start_ms)} y1={BOX.padTop} y2={BOX.height - BOX.padBottom} stroke="currentColor" class="text-gb-border" stroke-dasharray="3 3" />
@@ -108,7 +114,12 @@
 					{/each}
 					<path d={chart.path} fill="none" stroke={m.color} stroke-width="1.6" stroke-linejoin="round" />
 				</svg>
-				<p class="text-xs text-gb-text-muted">{chart.domain.min.toFixed(m.digits)}{m.unit}</p>
+				<div class="flex items-center justify-between text-xs text-gb-text-muted">
+					<span>{chart.domain.min.toFixed(m.digits)}{m.unit}</span>
+					{#if chart.dark.length}
+						<span class="flex items-center gap-1"><span class="inline-block w-3 h-3 rounded-sm" style="background: {CHART_COLORS.night}; opacity: 0.35"></span>{tr('devices.dark_phase')}</span>
+					{/if}
+				</div>
 			{/if}
 			<div class="overflow-x-auto">
 				<table class="w-full text-xs tabular-nums">

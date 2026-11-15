@@ -7,7 +7,6 @@
 	 */
 	import { page } from '$app/stores';
 	import { growStore } from '$lib/stores/grow';
-	import { isPro } from '$lib/stores/pro';
 	import type { CheckIn } from '$lib/stores/grow';
 	import { phaseDaysSummary, phaseBoundaries, totalGrowDays } from '$lib/utils/phase';
 	import {
@@ -37,7 +36,6 @@
 	let growId = $derived($page.params.id);
 	let growState = $state<any>({ grows: [], checkins: [] });
 	let grow = $derived(growState?.grows?.find((g: any) => g.id === growId));
-	let userIsPro = $state(false);
 
 	let ecEinheit = $state<ECEinheit>('mS/cm');
 	let ecUnitLabel = $derived(ecEinheit === 'mS/cm' ? ' mS' : ` ${ecEinheit}`);
@@ -45,7 +43,6 @@
 	onMount(() => {
 		const subs = [
 			growStore.subscribe(v => growState = v),
-			isPro.subscribe(v => userIsPro = v),
 			displayPrefs.subscribe(v => ecEinheit = v.ec_einheit),
 		];
 		return () => subs.forEach(u => u());

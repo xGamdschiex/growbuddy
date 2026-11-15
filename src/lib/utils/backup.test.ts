@@ -88,7 +88,6 @@ describe('Backup — Export/Import Roundtrip', () => {
 		const allKeys = {
 			growbuddy_grows: { grows: [{ id: 'g1' }], checkins: [{ id: 'c1' }] },
 			growbuddy_xp: { total_xp: 999 },
-			growbuddy_pro: { is_pro: true },
 			growbuddy_onboarding: { completed: true },
 			growbuddy_reminders: { enabled: true, time: '19:00' },
 			growbuddy_locale: 'de',

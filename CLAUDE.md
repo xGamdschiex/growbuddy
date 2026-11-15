@@ -20,7 +20,7 @@
 - Einzige Ausnahme Supabase: Geräte-Relay (Pi-Bridge ↔ App) per Geräte-Token, RPCs `client_*`/`bridge_*` in `supabase-schema.sql` (SQL spielt der Nutzer im SQL Editor ein)
 - Pi-Bridge in `bridge/` (Python: bridge.py, marshydro.py, display.py, test_bridge.py) – steuert Mars-Hydro-Lampe/-Lüfter per BLE
 - Capacitor Android-App `app.growbuddy.de.next` („GrowBuddy Next“)
-- Kein Gemini, kein Stripe mehr (`stores/pro.ts` ist Altlast: `isPro` immer true)
+- Kein Gemini, kein Stripe, keine Pro-Stufe mehr (alles frei, Pro-Code entfernt in v1.7.1)
 
 ## Store-Pattern (Svelte 5 Runes)
 
@@ -84,7 +84,6 @@ Nur Android-APK (`app.growbuddy.de.next`): Vite-Build → `npx cap sync android`
 |------|--------|-------|
 | `grow.ts` | `growStore`, `activeGrows`, `harvestedGrows` | Grows + Check-ins (localStorage) |
 | `devices.ts` | `devicesStore`, `linkedGrowId`, `liveClimate` | Pi-Bridge: Status, Befehle, Verlauf, Kopplung (Geräte-Token) |
-| `pro.ts` | `isPro` (immer true) | Altlast, nur noch Imports |
 | `xp.ts` | `xpStore`, `currentLevel`, `xpProgress` | XP, Level, Achievements |
 | `toast.ts` | `toastStore` | UI-Notifications |
 | `onboarding.ts` | `onboardingStore` | Onboarding-Flow State |
@@ -104,14 +103,13 @@ Nur Android-APK (`app.growbuddy.de.next`): Vite-Build → `npx cap sync android`
 | `/` | Dashboard (Zelt live + Klima-Graph, Active Grows) |
 | `/tools/devices` | Geräte: Lampe/Abluft, Grenzen, VPD-Steuerung, Zeitschaltung, Sonnenauf/-untergang, Kopplung |
 | `/grow` | Grow-Liste + `/grow/new` + `/grow/[id]` |
-| `/calc` | Düngerrechner (Pro-Gate: max 2 Feedlines free) |
+| `/calc` | Düngerrechner |
 | `/tools` | Tool-Übersicht |
 | `/tools/vpd` | VPD-Rechner |
 | `/tools/dli` | DLI-Rechner |
 | `/tools/dry` | Trocknungs-Timer |
 | `/guide/ipm` | IPM Guide (8 Schädlinge, kein Neem) |
 | `/guide/training` | Training Guide (7 Techniken) |
-| `/pro` | „Alles freigeschaltet“ (Altlast) |
 | `/profile` | XP, Achievements, Backup |
 | `/onboarding` | 4 Slides + Experience + Goal |
 | `/legal` | Impressum + Datenschutz |

@@ -111,6 +111,31 @@ export function linePath(values: (number | null)[], domain: { min: number; max: 
 	return d;
 }
 
+/**
+ * Dunkelphasen (Lampe aus) als x-Bereiche fürs Diagramm. Slots ohne Messwert beenden einen Bereich
+ * (unbekannt ≠ dunkel). Jeder Slot belegt eine Rasterbreite um seinen Punkt, begrenzt auf die Zeichenfläche.
+ */
+export function darkBands(lampOn: (boolean | null | undefined)[], box: ChartBox): { x: number; w: number }[] {
+	const n = lampOn.length;
+	if (n === 0) return [];
+	const left = box.padX;
+	const right = box.width - box.padX;
+	const half = n <= 1 ? (right - left) / 2 : (right - left) / (n - 1) / 2;
+	const out: { x: number; w: number }[] = [];
+	let start = -1;
+	for (let i = 0; i <= n; i++) {
+		const dark = i < n && lampOn[i] === false;
+		if (dark && start < 0) start = i;
+		if (!dark && start >= 0) {
+			const x0 = Math.max(left, xAt(start, n, box) - half);
+			const x1 = Math.min(right, xAt(i - 1, n, box) + half);
+			out.push({ x: x0, w: x1 - x0 });
+			start = -1;
+		}
+	}
+	return out;
+}
+
 /** Nächster vorhandener Wert zu einer Position 0..1 auf der x-Achse (für den Tipp-Tooltip). */
 export function nearestIndex(values: (number | null)[], ratio: number): number | null {
 	const n = values.length;

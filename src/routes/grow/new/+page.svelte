@@ -2,7 +2,6 @@
 	import { goto } from '$app/navigation';
 	import { growStore, totalGrows, activeGrows } from '$lib/stores/grow';
 	import { xpStore } from '$lib/stores/xp';
-	import { proStore, isPro, limits } from '$lib/stores/pro';
 	import { householdStore } from '$lib/stores/household';
 	import { plantLimit } from '$lib/utils/compliance';
 	import { t } from '$lib/i18n';
@@ -20,19 +19,13 @@
 
 	let tr = $state<(key: string, params?: Record<string, string | number>) => string>((k) => k);
 	const feedlines = getAllFeedLines();
-	let activeCount = $state(0);
 	let activePlants = $state(0);
 	let adults = $state(1);
-	let lim = $state<any>({});
-	let userIsPro = $state(true);
-	let atLimit = $derived(activeCount >= (lim.max_active_grows ?? 1));
 
 	onMount(() => {
 		const subs = [
 			t.subscribe(v => tr = v),
-			activeGrows.subscribe(v => { activeCount = v.length; activePlants = v.reduce((s, g) => s + (g.plant_count || 0), 0); }),
-			limits.subscribe(v => lim = v),
-			isPro.subscribe(v => userIsPro = v),
+			activeGrows.subscribe(v => { activePlants = v.reduce((s, g) => s + (g.plant_count || 0), 0); }),
 			totalGrows.subscribe(v => growCount = v),
 			householdStore.subscribe(v => adults = v.adults),
 		];
@@ -68,12 +61,7 @@
 
 	let growCount = $state(0);
 
-	// Pro-Gate für Hydro-Systeme (AutoPot/DWC/RDWC)
 	function selectSystem(s: GrowSystem) {
-		if (s !== 'topf' && !userIsPro) {
-			toastStore.error('Hydro-Systeme sind Pro-Feature');
-			return;
-		}
 		system = s;
 	}
 
@@ -231,20 +219,15 @@
 		<div class="grid grid-cols-2 gap-2">
 			{#each [
 				{ val: 'topf', label: '🪴 Topf', desc: 'Klassisch' },
-				{ val: 'autopot', label: '💧 AutoPot', desc: 'Pro', pro: true },
-				{ val: 'dwc', label: '🫧 DWC', desc: 'Pro', pro: true },
-				{ val: 'rdwc', label: '♻️ RDWC', desc: 'Pro', pro: true }
+				{ val: 'autopot', label: '💧 AutoPot', desc: 'Hydro' },
+				{ val: 'dwc', label: '🫧 DWC', desc: 'Hydro' },
+				{ val: 'rdwc', label: '♻️ RDWC', desc: 'Hydro' }
 			] as opt}
 				<button onclick={() => selectSystem(opt.val as GrowSystem)}
-					disabled={opt.pro && !userIsPro}
 					class="px-3 py-2.5 rounded-lg text-sm text-left transition-colors
-						{system === opt.val ? 'grad-green-bg text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}
-						{opt.pro && !userIsPro ? 'opacity-50 cursor-not-allowed' : ''}">
+						{system === opt.val ? 'grad-green-bg text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}">
 					<div class="flex items-center justify-between">
 						<span>{opt.label}</span>
-						{#if opt.pro && !userIsPro}
-							<span class="text-[10px] bg-gb-accent/20 text-gb-accent px-1.5 py-0.5 rounded">PRO</span>
-						{/if}
 					</div>
 				</button>
 			{/each}
@@ -317,19 +300,6 @@
 			class="w-full bg-gb-surface border border-gb-border rounded-lg px-3 py-2.5 text-sm" />
 	</div>
 
-	<!-- Pro Limit Warning -->
-	{#if atLimit}
-		<Banner tone="purple">
-			<div class="text-center">
-				<p class="font-semibold text-sm text-gb-text">{tr('grow.limit_reached')}</p>
-				<p class="text-xs text-gb-text-muted mt-1">{tr('grow.limit_desc', { max: lim.max_active_grows })}</p>
-				<a href="/pro" class="inline-block mt-3 bg-gb-accent text-white font-semibold text-sm px-5 py-2.5 rounded-lg hover:bg-gb-accent/80 transition-colors">
-					{tr('grow.unlock_pro')}
-				</a>
-			</div>
-		</Banner>
-	{/if}
-
 	<!-- Compliance-Warnung: Pflanzen-Limit (Soft, blockiert nicht) -->
 	{#if wouldExceedLimit}
 		<Banner tone="warn">
@@ -346,7 +316,7 @@
 	<!-- Start Button -->
 	<button
 		onclick={startGrow}
-		disabled={!strainsValid.ok || atLimit}
+		disabled={!strainsValid.ok}
 		class="w-full grad-green-bg glow-green-sh text-gb-bg font-semibold py-3 rounded-xl text-sm
 			transition-transform active:scale-[0.98]
 			disabled:opacity-30 disabled:cursor-not-allowed disabled:shadow-none"

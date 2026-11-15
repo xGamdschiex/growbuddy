@@ -9,7 +9,6 @@ import { getAllPhotos, putPhotos } from '$lib/utils/photo-store';
 const BACKUP_KEYS = [
 	'growbuddy_grows',
 	'growbuddy_xp',
-	'growbuddy_pro',
 	'growbuddy_onboarding',
 	'growbuddy_reminders',
 	'growbuddy_locale',

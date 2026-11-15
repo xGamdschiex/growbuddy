@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { xpStore, currentLevel, xpProgress, LEVELS } from '$lib/stores/xp';
 	import { growStore, totalGrows, totalHarvests } from '$lib/stores/grow';
-	import { proStore, isPro } from '$lib/stores/pro';
 	import { reminderStore } from '$lib/stores/reminders';
 	import { onMount } from 'svelte';
 	import { t, locale } from '$lib/i18n';
@@ -32,7 +31,6 @@
 			growStore.subscribe(x => growState = x),
 			totalGrows.subscribe(x => grows = x),
 			totalHarvests.subscribe(x => harvests = x),
-			isPro.subscribe(x => userIsPro = x),
 			reminderStore.subscribe(x => reminder = x),
 			locale.subscribe(x => currentLocale = x),
 		];
@@ -68,7 +66,6 @@
 	});
 
 	let showHistory = $state(false);
-	let userIsPro = $state(false);
 	let reminder: any = $state({ enabled: false, time: '19:00', permission: 'default' });
 	let currentLocale: Locale = $state('de');
 

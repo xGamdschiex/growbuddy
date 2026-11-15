@@ -10,7 +10,6 @@
 	import { page } from '$app/stores';
 	import { goto } from '$app/navigation';
 	import { growStore } from '$lib/stores/grow';
-	import { isPro } from '$lib/stores/pro';
 	import { t } from '$lib/i18n';
 	import { onMount } from 'svelte';
 	import { getAllFeedLines, getFeedLine } from '$lib/calc/feedlines/registry';
@@ -32,7 +31,6 @@
 
 	let growId = $derived($page.params.id);
 	let growState: any = $state({ grows: [], checkins: [] });
-	let userIsPro = $state(true);
 	let adults = $state(1);
 
 	let grow = $derived<Grow | undefined>(growState?.grows?.find((g: Grow) => g.id === growId));
@@ -78,7 +76,6 @@
 		const subs = [
 			t.subscribe(v => tr = v),
 			growStore.subscribe(v => growState = v),
-			isPro.subscribe(v => userIsPro = v),
 			householdStore.subscribe(v => adults = v.adults),
 		];
 		return () => subs.forEach(u => u());
@@ -116,10 +113,6 @@
 	let startDateChanged = $derived(originalStartDate && startDate !== originalStartDate);
 
 	function selectSystem(s: GrowSystem) {
-		if (s !== 'topf' && !userIsPro) {
-			toastStore.error('Hydro-Systeme sind Pro-Feature');
-			return;
-		}
 		system = s;
 	}
 
@@ -303,20 +296,15 @@
 			<div class="grid grid-cols-2 gap-2">
 				{#each [
 					{ val: 'topf', label: '🪴 Topf' },
-					{ val: 'autopot', label: '💧 AutoPot', pro: true },
-					{ val: 'dwc', label: '🫧 DWC', pro: true },
-					{ val: 'rdwc', label: '♻️ RDWC', pro: true }
+					{ val: 'autopot', label: '💧 AutoPot' },
+					{ val: 'dwc', label: '🫧 DWC' },
+					{ val: 'rdwc', label: '♻️ RDWC' }
 				] as opt}
 					<button onclick={() => selectSystem(opt.val as GrowSystem)}
-						disabled={opt.pro && !userIsPro}
 						class="px-3 py-2.5 rounded-lg text-sm text-left transition-colors
-							{system === opt.val ? 'grad-green-bg text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}
-							{opt.pro && !userIsPro ? 'opacity-50 cursor-not-allowed' : ''}">
+							{system === opt.val ? 'grad-green-bg text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'}">
 						<div class="flex items-center justify-between">
 							<span>{opt.label}</span>
-							{#if opt.pro && !userIsPro}
-								<span class="text-[10px] bg-gb-accent/20 text-gb-accent px-1.5 py-0.5 rounded">PRO</span>
-							{/if}
 						</div>
 					</button>
 				{/each}

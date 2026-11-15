@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { xpStore } from '$lib/stores/xp';
 	import { t } from '$lib/i18n';
-	import { isPro, limits } from '$lib/stores/pro';
 	import { getAllFeedLines, getFeedLine } from '$lib/calc/feedlines/registry';
 	import { WASSER_PROFILE } from '$lib/calc/schema';
 	import type { FeedLine } from '$lib/calc/feedlines/types';
@@ -27,14 +26,10 @@
 	import type { DevicesState } from '$lib/stores/devices';
 
 	let tr = $state<(k: string, params?: Record<string, string | number>) => string>((k) => k);
-	let userIsPro = $state(true);
-	let lim = $state<any>({});
 
 	onMount(() => {
 		const subs = [
 			t.subscribe(v => tr = v),
-			isPro.subscribe(v => userIsPro = v),
-			limits.subscribe(v => lim = v),
 			displayPrefs.subscribe(p => {
 				if (calcState && calcState.ec_einheit !== p.ec_einheit) {
 					updateState({ ec_einheit: p.ec_einheit });
@@ -43,8 +38,7 @@
 		];
 		return () => subs.forEach(u => u());
 	});
-	const allFeedlines = getAllFeedLines();
-	let feedlines = $derived(userIsPro ? allFeedlines : allFeedlines.slice(0, lim.max_feedlines ?? 2));
+	const feedlines = getAllFeedLines();
 
 	// Calc-State aus Store laden & mit Store synchronisieren
 	let calcState = $state<CalcState>({
@@ -418,11 +412,6 @@
 				<option value={fl.id}>{fl.name} ({fl.hersteller})</option>
 			{/each}
 		</select>
-		{#if !userIsPro && allFeedlines.length > feedlines.length}
-			<a href="/pro" class="block mt-2 text-xs text-gb-accent hover:underline">
-				🔒 +{allFeedlines.length - feedlines.length} {tr('pro.feat_feedlines')} — {tr('grow.unlock_pro')}
-			</a>
-		{/if}
 	</div>
 
 	<!-- Phase / Woche / Tag (auto aus aktivem Grow, manuell überschreibbar) -->
@@ -525,31 +514,21 @@
 	{#if !calcState.einfach_modus || calcState.system !== 'topf'}
 	<div>
 		<span class="block text-xs text-gb-text-muted mb-1">{tr('calc.system_label')}</span>
-		<!-- v1.3.80: Pro-locked options bekommen 🔒-Prefix — sonst sieht User nur opacity-50 ohne Grund -->
 		<div class="grid grid-cols-4 gap-2">
 			{#each [
-				{ val: 'topf', label: '🪴 Topf', pro: false },
-				{ val: 'autopot', label: '💧 AutoPot', pro: true },
-				{ val: 'dwc', label: '🫧 DWC', pro: true },
-				{ val: 'rdwc', label: '♻️ RDWC', pro: true }
+				{ val: 'topf', label: '🪴 Topf' },
+				{ val: 'autopot', label: '💧 AutoPot' },
+				{ val: 'dwc', label: '🫧 DWC' },
+				{ val: 'rdwc', label: '♻️ RDWC' }
 			] as opt}
 				<button
 					onclick={() => {
-						if (opt.pro && !userIsPro) {
-							goto('/pro');
-							return;
-						}
 						autoFillFromGrow = false;
 						updateState({ system: opt.val as any });
 					}}
-					class="px-2 py-2 rounded-lg text-xs font-medium border relative
-						{calcState.system === opt.val ? 'bg-gb-green/20 border-gb-green text-gb-green' : 'bg-gb-surface border-gb-border text-gb-text-muted'}
-						{opt.pro && !userIsPro ? 'opacity-60' : ''}"
-					aria-label={opt.pro && !userIsPro ? `${opt.label} (Pro-Feature)` : opt.label}
+					class="px-2 py-2 rounded-lg text-xs font-medium border
+						{calcState.system === opt.val ? 'bg-gb-green/20 border-gb-green text-gb-green' : 'bg-gb-surface border-gb-border text-gb-text-muted'}"
 				>
-					{#if opt.pro && !userIsPro}
-						<span class="absolute -top-1 -right-1 text-[10px] bg-gb-accent text-white rounded-full w-4 h-4 flex items-center justify-center" aria-hidden="true">🔒</span>
-					{/if}
 					{opt.label}
 				</button>
 			{/each}
