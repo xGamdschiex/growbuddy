@@ -30,8 +30,8 @@ import { onMount } from 'svelte';
 let tr = $state<(k: string) => string>((k) => k);
 onMount(() => t.subscribe(x => tr = x));
 
-let userIsPro = $state(false);
-onMount(() => isPro.subscribe(v => userIsPro = v));
+let level = $state(1);
+onMount(() => currentLevel.subscribe(v => level = v));
 ```
 
 **ANTIPATTERN — verursacht Reactivity-Bug** (Subscriber sofort unsubscribed, reagiert NIE auf Updates):
