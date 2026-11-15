@@ -556,18 +556,21 @@ class App:
             ("Lampe", "verbunden" if lamp.get("linked") else "nicht verbunden"),
             ("Abluft", "verbunden" if fan.get("linked") else "nicht verbunden"),
             ("Adresse", ip()),
-            ("Verlauf", f"{len(self.hist.points)} Punkte"),
+            ("ntfy", (st or {}).get("ntfy") or "aus"),
         ]
         y = TOP + 8
         for k, v in rows:
             d.text((16, y), k, font=F["m"], fill=C["mut"])
-            d.text((W - 16, y), v, font=F["mb"], fill=C["fg"], anchor="ra")
+            d.text((W - 16, y + 2), v, font=F["sb"] if len(v) > 20 else F["mb"], fill=C["fg"], anchor="ra")
             y += 26
 
         def recal(_x, _y):
             self.cal_raws = []
 
         self.button(d, (W - 210, H - TABS - 46, W - 8, H - TABS - 8), "Touch einmessen", recal, f="sb")
+        if (st or {}).get("ntfy"):
+            self.button(d, (8, H - TABS - 46, 200, H - TABS - 8), "Test-Alarm",
+                        lambda _x, _y: self.submit("Test-Alarm", [{"action": "ntfy_test"}]), active=not self.busy, f="sb")
 
 
 # ─── Framebuffer ────────────────────────────────────────────────────────

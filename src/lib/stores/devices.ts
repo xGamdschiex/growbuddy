@@ -111,6 +111,8 @@ export interface BridgeInfo {
 	pausedS: number;
 	/** Messzeilen, die auf dem Pi noch auf Übertragung warten */
 	buffered: number | null;
+	/** Geheimes ntfy-Thema für Alarme aufs Handy (null = aus) */
+	ntfy: string | null;
 }
 
 export interface PendingCommand {
@@ -351,6 +353,7 @@ function createDevicesStore() {
 				online,
 				pausedS: pauseUntil !== null && pauseUntil > now ? Math.ceil(pauseUntil - now) : 0,
 				buffered: num(b.info?.buffered),
+				ntfy: typeof b.info?.ntfy === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(b.info.ntfy) ? b.info.ntfy : null,
 			};
 			devices = (Array.isArray(data.devices) ? data.devices : []).map((d: any) => mapDevice(d, online));
 		}
@@ -577,6 +580,22 @@ function createDevicesStore() {
 				p_start: cfg.start,
 				p_minutes: cfg.minutes,
 			});
+		},
+
+		/** Verlauf für einen beliebigen Zeitraum (z. B. ganze Grow-Dauer), höchstens ~480 Punkte. */
+		async historyBetween(fromS: number, toS: number): Promise<DeviceHistory | null> {
+			if (get(store).gate !== 'ok' || !token || toS <= fromS) return null;
+			const bucketS = Math.max(300, Math.ceil((toS - fromS) / 480 / 300) * 300);
+			const from = Math.floor(fromS / bucketS) * bucketS;
+			const to = Math.ceil(toS / bucketS) * bucketS;
+			const { data, error } = await rpc('client_history', {
+				p_client: token,
+				p_from: new Date(from * 1000).toISOString(),
+				p_to: new Date(to * 1000).toISOString(),
+				p_bucket_s: bucketS,
+			});
+			if (error || !Array.isArray(data)) return null;
+			return { points: data as HistoryPoint[], fromS: from, toS: to, bucketS };
 		},
 
 		/** Verlauf, serverseitig auf das Raster des Zeitraums verdichtet. */

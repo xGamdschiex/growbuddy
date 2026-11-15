@@ -62,6 +62,13 @@ VPD_STEP_S = 60.0  # so oft prüft die VPD-Steuerung
 VPD_TOLERANCE = 0.05  # kPa unter dem Ziel gilt noch als gehalten
 VPD_DRY = 1.6  # kPa: darüber "sehr trocken" (kann die Abluft nicht beheben)
 VPD_ISSUE_S = 1200.0  # erst nach 20 min melden
+ALERT_OFFLINE_S = 600.0  # Gerät so lange stumm → Alarm
+ALERT_CLIMATE_S = 600.0  # Hitze/Kälte so lange → Alarm
+ALERT_REPEAT_S = 6 * 3600.0  # Alarm bei anhaltendem Problem höchstens so oft wiederholen
+ALERT_HOT_C = 30.0
+ALERT_COLD_C = 15.0
+ALERT_RESOLVED = {"offline": "Gerät ist wieder erreichbar.", "hot": "Temperatur wieder im Rahmen.",
+                  "cold": "Temperatur wieder im Rahmen.", "vpd": "VPD-Ziel wird wieder gehalten."}
 RAMP_STEP_S = 15.0  # Sonnenauf-/-untergang + Lampen-Wächter
 LOCAL_PORT =int(os.environ.get("GB_LOCAL_PORT", "8765"))  # Steuerung vom Zelt-Display, nur 127.0.0.1
 VPD_MIN_GAP_S = 300.0  # frühestens so oft wird rF-Max neu an den Lüfter geschickt
@@ -557,6 +564,41 @@ class DeviceLink:
         return True, None
 
 
+# ─── Benachrichtigungen (ntfy) ───────────────────────────────────────────
+
+
+class Notifier:
+    """Push-Nachrichten über ntfy (kostenlose App, kein Konto): wer das geheime Thema kennt, liest mit.
+    Gesendet werden nur Zeltwerte und Gerätezustände – keine Grow-Daten, keine Zugangsdaten."""
+
+    def __init__(self, topic: str, server: str = "https://ntfy.sh"):
+        import httpx
+
+        self.topic = topic
+        self._http = httpx.AsyncClient(base_url=server.rstrip("/"), timeout=10.0)
+
+    async def send(self, title: str, text: str, priority: str = "default", tags: str = "") -> bool:
+        headers = {"Title": title if title.isascii() else _rfc2047(title), "Priority": priority}
+        if tags:
+            headers["Tags"] = tags
+        try:
+            r = await self._http.post(f"/{self.topic}", content=text.encode("utf-8"), headers=headers)
+            return r.status_code < 300
+        except Exception as e:  # noqa: BLE001
+            log.warning("Benachrichtigung nicht gesendet (%s)", type(e).__name__)
+            return False
+
+    async def close(self) -> None:
+        await self._http.aclose()
+
+
+def _rfc2047(text: str) -> str:
+    """HTTP-Header sind ASCII: Umlaute im Titel als RFC-2047-Wort (versteht ntfy)."""
+    import base64
+
+    return "=?UTF-8?B?" + base64.b64encode(text.encode("utf-8")).decode("ascii") + "?="
+
+
 # ─── Cloud ───────────────────────────────────────────────────────────────
 
 
@@ -609,6 +651,9 @@ class Bridge:
         self._started = mono()
         self._ble_lock = asyncio.Lock()
         self._local_lock = asyncio.Lock()
+        self.notifier: Any = None  # Notifier oder None (aus)
+        self.sent_alerts: list[tuple[str, str]] = []  # (Titel, Text) – zum Testen/Nachsehen
+        self._alerts: dict[str, dict] = {}
         self._next_discovery = 0.0
         self._hint_at = -1e9
         self._ignored: set[str] = set()
@@ -719,6 +764,7 @@ class Bridge:
             "paused": self.paused,
             "buffered": self.buffer.count(),
             "host": platform.node(),
+            "ntfy": self.notifier.topic if self.notifier is not None else None,
         }
 
     async def register(self) -> dict:
@@ -845,8 +891,24 @@ class Bridge:
         if link.ramp_cfg is not None:
             link.ramp_cfg = mh.check_ramp(s.get("ramp")) or link.ramp_cfg
 
+    def ntfy_topic(self) -> str | None:
+        """Geheimes ntfy-Thema (einmal erzeugt, in settings.json). GB_NTFY=0 schaltet Benachrichtigungen ab."""
+        if os.environ.get("GB_NTFY", "1") == "0":
+            return None
+        s = self._settings()
+        topic = (s.get("_ntfy") or {}).get("topic") if isinstance(s.get("_ntfy"), dict) else None
+        if not topic:
+            topic = "growbuddy-" + secrets.token_hex(10)
+            self._ntfy = topic
+            self._save_settings()
+        self._ntfy = topic
+        return topic
+
     def _save_settings(self) -> None:
-        data = {}
+        # Bestehende Datei als Basis: Geräte, die (noch) nicht verbunden sind, behalten ihre Einstellungen
+        data: dict[str, Any] = self._settings()
+        if getattr(self, "_ntfy", None):
+            data["_ntfy"] = {"topic": self._ntfy}
         for k, l in self.links.items():
             entry: dict[str, Any] = {}
             if l.auto_cfg is not None:
@@ -906,6 +968,9 @@ class Bridge:
                 if st.mode == "cmd":
                     ok, err = await link.command("timer", 0, link.timer_cfg)
                     log.warning("Lampe in der Dunkelphase im Handbetrieb → Zeitschaltung gesetzt: %s", "ok" if ok else err)
+                    await self.push("Lampe in der Dunkelphase an", "Lampe war im Handbetrieb – Zeitschaltung wurde zurückgesetzt"
+                                    + (" (Lampe geht aus)." if ok else f", aber ohne Bestätigung ({err}). Bitte prüfen!"),
+                                    "high" if ok else "urgent", "bulb")
                 continue
             if st.on is not True:
                 continue  # Lampe aus (z. B. Zeitschaltung der Lampe geht anders) → nie einschalten
@@ -923,6 +988,47 @@ class Bridge:
                     ok, err = await link.lamp_level(want)
                 ok2, err2 = await link.command("timer", 0, link.timer_cfg)
                 log.info("Lampe auf %s %% + Zeitschaltung: %s / %s", want, "ok" if ok else err, "ok" if ok2 else err2)
+
+    # ─── Alarme ──
+    async def push(self, title: str, text: str, priority: str = "default", tags: str = "") -> None:
+        self.sent_alerts = (self.sent_alerts + [(title, text)])[-50:]
+        log.info("Benachrichtigung: %s – %s", title, text)
+        if self.notifier is not None:
+            await self.notifier.send(title, text, priority, tags)
+
+    async def alert_step(self) -> None:
+        """Zustände prüfen; Alarm, wenn ein Problem lange genug anhält, Entwarnung, wenn es weg ist."""
+        now = self._mono()
+        active: dict[str, tuple[float, str, str, str]] = {}  # key → (Mindestdauer, Titel, Text, Priorität)
+        for link in self.links.values():
+            name = "Lampe" if link.ident.kind == "lamp" else "Abluft"
+            if not link.fresh:
+                if self.paused:
+                    continue  # Bluetooth bewusst freigegeben (z. B. für die Mars-App)
+                active[f"offline:{link.ident.dev_id}"] =(ALERT_OFFLINE_S, f"{name} nicht erreichbar",
+                                                         f"{name} meldet sich seit über 10 min nicht per Bluetooth.", "high")
+                continue
+            st = link.status
+            if link.ident.kind == "fan" and st is not None and st.temp_c is not None:
+                if st.temp_c >= ALERT_HOT_C:
+                    active["hot"] = (ALERT_CLIMATE_S, "Zelt zu heiß", f"{st.temp_c:.1f} °C im Zelt (ab {ALERT_HOT_C:.0f} °C).", "high")
+                elif st.temp_c <= ALERT_COLD_C:
+                    active["cold"] = (ALERT_CLIMATE_S, "Zelt zu kalt", f"{st.temp_c:.1f} °C im Zelt (unter {ALERT_COLD_C:.0f} °C).", "high")
+            if link.vpd_issue:
+                humid = link.vpd_issue["kind"] == "humid"
+                active["vpd"] = (0.0, "VPD nicht haltbar",
+                                 "Zu feucht – die Abluft schafft das VPD-Ziel nicht." if humid
+                                 else "Sehr trocken (VPD über 1,6 kPa) – die Abluft kann das nicht ausgleichen.", "default")
+        for key, (min_s, title, text, prio) in active.items():
+            a = self._alerts.setdefault(key, {"since": now, "sent": None})
+            due = now - a["since"] >= min_s and (a["sent"] is None or now - a["sent"] >= ALERT_REPEAT_S)
+            if due:
+                a["sent"] = now
+                await self.push(title, text, prio, "warning")
+        for key in [k for k in self._alerts if k not in active]:
+            a = self._alerts.pop(key)
+            if a["sent"] is not None:
+                await self.push("Wieder in Ordnung", ALERT_RESOLVED.get(key.split(":")[0], "Problem behoben."), "low", "white_check_mark")
 
     def _watchdog(self) -> None:
         """systemd-Wächter: hängt die Bridge, startet systemd sie neu (danach setzt ramp_step die Lampe zurück)."""
@@ -955,6 +1061,7 @@ class Bridge:
             "claimed": self.claimed,
             "paused": self.paused,
             "cloud_age_s": None if self.cloud_ok_at is None else int(self._mono() - self.cloud_ok_at),
+            "ntfy": self.notifier.topic if self.notifier is not None else None,
             "devices": [l.snapshot(self.clock_skew(l)) for l in self.links.values()],
         }
 
@@ -973,6 +1080,9 @@ class Bridge:
     async def local_command(self, req: dict) -> dict:
         """Befehl vom Zelt-Display (lokal): gleiche Freigaben/Prüfungen wie Befehle aus der App."""
         action = str(req.get("action", ""))
+        if action == "ntfy_test":
+            await self.push("GrowBuddy-Test", "Benachrichtigungen vom Zelt kommen an. ✓", "default", "seedling")
+            return {"ok": self.notifier is not None, "error": None if self.notifier else "ntfy aus"}
         link = self.links.get(str(req.get("device_key", "")))
         if link is None:
             return {"ok": False, "error": "unknown device"}
@@ -1018,6 +1128,7 @@ class Bridge:
             self._loop("Status", self.status_step, 2.0),
             self._loop("VPD", self.vpd_step, VPD_STEP_S),
             self._loop("Lampe", self.ramp_step, RAMP_STEP_S),
+            self._loop("Alarme", self.alert_step, 60.0),
             self._loop("Zeitschaltung", self.timer_step, 600.0),
             self._loop("Messwerte", self.sample_step, SAMPLE_S),
             self._sync_loop(),
@@ -1034,6 +1145,9 @@ class Bridge:
 async def serve(cfg: Config) -> int:
     cloud = Cloud(cfg.supabase_url, cfg.anon_key)
     bridge = Bridge(cfg, cloud, BleakBackend(), Buffer(cfg.path.parent / "queue.db"))
+    topic = bridge.ntfy_topic()
+    if topic:
+        bridge.notifier = Notifier(topic)
     loop = asyncio.get_running_loop()
     task = asyncio.current_task()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -1046,6 +1160,8 @@ async def serve(cfg: Config) -> int:
     finally:
         await bridge.shutdown()  # Geräte sofort freigeben
         await cloud.close()
+        if bridge.notifier is not None:
+            await bridge.notifier.close()
     return 0
 
 

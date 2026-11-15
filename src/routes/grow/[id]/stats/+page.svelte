@@ -22,6 +22,7 @@
 	import CountUp from '$lib/components/CountUp.svelte';
 	import MultiSeriesChart, { type ChartSeries } from '$lib/components/MultiSeriesChart.svelte';
 	import HealthCard from '$lib/components/HealthCard.svelte';
+	import GrowClimateCard from '$lib/components/GrowClimateCard.svelte';
 	import Lightbox from '$lib/components/Lightbox.svelte';
 	import Chip from '$lib/components/ui/Chip.svelte';
 	import { phaseTargetSegments, targetFor } from '$lib/utils/phase-targets';
@@ -633,6 +634,9 @@
 					</div>
 				</div>
 			</div>
+
+			<!-- v1.6.5: Zelt-Klima vom Pi-Sensor über die ganze Grow-Dauer (auch Ernte-Bericht) -->
+			<GrowClimateCard {grow} checkins={chronCheckins} />
 
 			<!-- Klima + Wasser-Werte als Grid -->
 			<div class="space-y-2">

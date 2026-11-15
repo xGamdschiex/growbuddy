@@ -20,6 +20,7 @@
 	import { formatPairCode, normalizePairCode } from '$lib/utils/devices';
 	import Skeleton from '$lib/components/Skeleton.svelte';
 	import ClimateChart from '$lib/components/ClimateChart.svelte';
+	import { followEnabled, followTarget, setFollowEnabled } from '$lib/utils/vpd-follow';
 
 	type Tr = (key: string, params?: Record<string, string | number>) => string;
 
@@ -132,6 +133,7 @@
 	// ─── VPD-Steuerung ───────────────────────────────────────────────────
 	/** undefined = unverändert, null = aus, Zahl = Ziel-Minimum */
 	let vpdDraft = $state<number | null | undefined>(undefined);
+	let follow = $state(followEnabled());
 
 	async function saveVpd(d: DeviceInfo) {
 		if (vpdDraft === undefined) return;
@@ -343,21 +345,31 @@
 						<p class="font-medium text-sm">{tr('devices.vpd_title')}</p>
 						<button type="button" role="switch" aria-checked={shown !== null} aria-label={tr('devices.vpd_title')}
 							disabled={!canAuto(d) || vpdPending}
-							onclick={() => (vpdDraft = shown === null ? (vpdTarget?.min ?? 0.8) : null)}
+							onclick={() => (vpdDraft = shown === null ? (followTarget(dev)?.target ?? vpdTarget?.min ?? 0.8) : null)}
 							class="relative w-12 h-7 rounded-full transition-colors disabled:opacity-50 {shown !== null ? 'bg-gb-green' : 'bg-gb-surface-2'}">
 							<span class="absolute top-1 w-5 h-5 rounded-full bg-white transition-all {shown !== null ? 'left-6' : 'left-1'}"></span>
 						</button>
 					</div>
 					<p class="text-xs text-gb-text-muted">{tr('devices.vpd_hint')}</p>
 					{#if shown !== null}
+						{@const ft = followTarget(dev)}
+						<label class="flex items-center justify-between gap-2 text-sm">
+							<span>{tr('devices.vpd_follow')}
+								<span class="block text-xs text-gb-text-muted">
+									{ft ? tr('devices.vpd_follow_now', { stage: ft.stage, target: ft.target.toFixed(2) }) : tr('devices.vpd_follow_none')}
+								</span>
+							</span>
+							<input type="checkbox" class="w-5 h-5 accent-gb-green" checked={follow}
+								onchange={(e) => { follow = e.currentTarget.checked; setFollowEnabled(follow); vpdDraft = undefined; }} />
+						</label>
 						<div class="flex items-center justify-between gap-2">
 							<span class="text-sm">{tr('devices.vpd_min')}</span>
 							<div class="flex items-center gap-2">
-								<button type="button" aria-label="−" disabled={!canAuto(d) || shown <= VPD_LIMITS[0]}
+								<button type="button" aria-label="−" disabled={!canAuto(d) || (follow && !!ft) || shown <= VPD_LIMITS[0]}
 									onclick={() => (vpdDraft = Math.round((shown - 0.05) * 100) / 100)}
 									class="w-11 h-11 rounded-lg bg-gb-surface-2 text-lg font-semibold disabled:opacity-40">−</button>
 								<span class="w-20 text-center font-semibold tabular-nums">{shown.toFixed(2)} kPa</span>
-								<button type="button" aria-label="+" disabled={!canAuto(d) || shown >= VPD_LIMITS[1]}
+								<button type="button" aria-label="+" disabled={!canAuto(d) || (follow && !!ft) || shown >= VPD_LIMITS[1]}
 									onclick={() => (vpdDraft = Math.round((shown + 0.05) * 100) / 100)}
 									class="w-11 h-11 rounded-lg bg-gb-surface-2 text-lg font-semibold disabled:opacity-40">+</button>
 							</div>
@@ -587,6 +599,16 @@
 
 				{#if (dev.bridge.buffered ?? 0) >= 3}
 					<p class="text-xs text-gb-text-muted">{tr('devices.buffered', { n: dev.bridge.buffered ?? 0 })}</p>
+				{/if}
+
+				{#if dev.bridge.ntfy}
+					<div class="space-y-2">
+						<p class="font-medium text-sm">🔔 {tr('devices.ntfy_title')}</p>
+						<p class="text-xs text-gb-text-muted">{tr('devices.ntfy_hint')}</p>
+						<p class="text-center font-mono text-sm bg-gb-bg rounded-lg py-2 select-all break-all">{dev.bridge.ntfy}</p>
+						<a href="https://ntfy.sh/{dev.bridge.ntfy}" target="_blank" rel="noopener"
+							class="block text-center w-full bg-gb-surface-2 text-gb-text font-medium rounded-xl text-sm py-3">{tr('devices.ntfy_open')}</a>
+					</div>
 				{/if}
 
 				<div class="space-y-2">

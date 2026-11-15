@@ -15,6 +15,7 @@
 	import type { Snippet } from 'svelte';
 	import { onMount } from 'svelte';
 	import { logger } from '$lib/utils/logger';
+	import { startVpdFollow } from '$lib/utils/vpd-follow';
 	import { shouldShowBackupReminder, markReminderShown } from '$lib/utils/backup-reminder';
 
 	let { children }: { children: Snippet } = $props();
@@ -26,6 +27,7 @@
 	onMount(() => {
 		// Persistenten Speicher anfragen → OS verdrängt lokale Daten/Fotos nicht (Durability)
 		try { navigator.storage?.persist?.(); } catch { /* nicht unterstützt */ }
+		startVpdFollow(); // VPD-Ziel der Bridge folgt der Grow-Phase (nur wenn Geräte-Daten abgerufen werden)
 		const subs = [
 			onboardingStore.subscribe(v => onboarding = v),
 			growStore.subscribe(v => growState = v),

@@ -448,6 +448,33 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.bridge.local_command({"action": "power", "device_key": FAN_ID, "value": 0}))["error"], "unsupported")
         self.assertEqual((await self.bridge.local_command({"action": "level", "device_key": "X"}))["error"], "unknown device")
 
+    async def test_alerts_after_delay_and_all_clear(self):
+        await self.connect_all()
+        fan = self.bridge.links[FAN_ID]
+        self.backend.conns[FAN].on_data(status(FAN_ID, temp="31.5"))
+        await self.bridge.alert_step()
+        self.assertEqual(self.bridge.sent_alerts, [])  # erst nach 10 min
+        self.mono.t += br.ALERT_CLIMATE_S
+        self.backend.conns[FAN].on_data(status(FAN_ID, temp="31.5"))
+        self.backend.conns[LAMP].on_data(status(LAMP_ID))
+        await self.bridge.alert_step()
+        self.assertEqual([a[0] for a in self.bridge.sent_alerts], ["Zelt zu heiß"])
+        await self.bridge.alert_step()
+        self.assertEqual(len(self.bridge.sent_alerts), 1)  # nicht doppelt
+        fan.vpd_issue = {"kind": "humid", "since": 0}
+        self.backend.conns[FAN].on_data(status(FAN_ID, temp="24"))
+        await self.bridge.alert_step()
+        self.assertEqual([a[0] for a in self.bridge.sent_alerts], ["Zelt zu heiß", "VPD nicht haltbar", "Wieder in Ordnung"])
+
+    async def test_offline_alert_not_during_pause(self):
+        await self.connect_all()
+        self.bridge.pause_until = self.mono() + 3600
+        self.mono.t += br.FRESH_S + br.ALERT_OFFLINE_S + 1
+        await self.bridge.alert_step()
+        self.mono.t += 1
+        await self.bridge.alert_step()
+        self.assertEqual(self.bridge.sent_alerts, [])
+
     async def test_backoff_after_failed_connect(self):
         self.backend.fail_connect = True
         await self.bridge.ble_step()
