@@ -6,7 +6,7 @@
 	import { WASSER_PROFILE } from '$lib/calc/schema';
 	import type { FeedLine } from '$lib/calc/feedlines/types';
 	import { getWochenForPhase } from '$lib/calc/feedlines/types';
-	import { calculate } from '$lib/calc/nutrients';
+	import { calculate, clampKorrektur, formatECValue, KORREKTUR_MIN, KORREKTUR_MAX } from '$lib/calc/nutrients';
 	import type { CalcResult, CalcInput } from '$lib/calc/nutrients';
 	import { growStore } from '$lib/stores/grow';
 	import { toastStore } from '$lib/stores/toast';
@@ -23,8 +23,10 @@
 	import Banner from '$lib/components/ui/Banner.svelte';
 	import { goto } from '$app/navigation';
 	import { onMount } from 'svelte';
+	import { devicesStore, INITIAL_DEVICES_STATE, linkedGrowId } from '$lib/stores/devices';
+	import type { DevicesState } from '$lib/stores/devices';
 
-	let tr = $state<(k: string) => string>((k) => k);
+	let tr = $state<(k: string, params?: Record<string, string | number>) => string>((k) => k);
 	let userIsPro = $state(true);
 	let lim = $state<any>({});
 
@@ -70,6 +72,7 @@
 	let wochen = $derived(feedline ? getWochenForPhase(feedline, calcState.phase) : []);
 
 	function switchFeedline(id: string) {
+		autoFillFromGrow = false;
 		const line = getFeedLine(id);
 		if (line) {
 			updateState({
@@ -89,6 +92,11 @@
 	let growState = $state<any>({ grows: [], checkins: [] });
 	$effect(() => growStore.subscribe(v => { growState = v; }));
 	let activeGrows = $derived((growState?.grows ?? []).filter((g: any) => g.status === 'active'));
+	// v1.7.0: Quell-Grow = gewählter Grow > Zelt-Grow (Pi-Bridge) > erster aktiver
+	let devState = $state<DevicesState>(INITIAL_DEVICES_STATE);
+	$effect(() => devicesStore.subscribe((v) => { devState = v; }));
+	let tentGrowId = $derived(linkedGrowId(devState, activeGrows.map((g: any) => g.id)));
+	let sourceGrow = $derived(activeGrows.find((g: any) => g.id === calcState.grow_id) ?? activeGrows.find((g: any) => g.id === tentGrowId) ?? activeGrows[0]);
 
 	// Auto-Fill: heutige Position im aktiven Grow (v1.3.34 — Lauri-Logik).
 	// Berechnet aus phaseBoundaries: aktuelle Phase + heutiger W/T basierend auf Phase-Start.
@@ -98,12 +106,19 @@
 	let prePhase = $state<{ phase: string; day: number } | null>(null);
 	$effect(() => {
 		if (!autoFillFromGrow) { prePhase = null; return; }
-		const grow = activeGrows[0];
+		const grow = sourceGrow;
 		if (!grow?.started_at) { prePhase = null; return; }
 		// Wasserprofil vom aktiven Grow übernehmen (Standort Mainz/Freisen etc.), solange Auto-Fill an ist
 		if (grow.wasserprofil && calcState.wasserprofil !== grow.wasserprofil) {
 			updateState({ wasserprofil: grow.wasserprofil });
 		}
+		// Düngerlinie, Medium und System aus dem Grow übernehmen (vorher nur Phase/Woche/Tag + Wasser)
+		const linePatch: Partial<CalcState> = {};
+		if (grow.feedline_id && getFeedLine(grow.feedline_id) && calcState.feedline_id !== grow.feedline_id) linePatch.feedline_id = grow.feedline_id;
+		const wantMedium = grow.medium === 'soil' ? 'erde' : grow.medium === 'hydro' ? 'hydro' : grow.medium === 'coco' ? 'coco' : null;
+		if (wantMedium && calcState.medium !== wantMedium) linePatch.medium = wantMedium;
+		if (grow.system && calcState.system !== grow.system) linePatch.system = grow.system;
+		if (Object.keys(linePatch).length) updateState(linePatch);
 		const checkins = (growState?.checkins ?? []) as any[];
 		const pos = currentPhasePosition(grow, checkins);
 		const line = getFeedLine(grow.feedline_id ?? calcState.feedline_id);
@@ -126,7 +141,7 @@
 	// AutoPot-Fahrplan: Tankbetrieb startet Eintopf + 8 Tage. Vorher Handgießen-Hinweis.
 	// Nur Reservoir-Systeme mit gesetztem Eintopf-Datum; kein Output-Gating.
 	let tankHint = $derived.by(() => {
-		const grow = activeGrows[0];
+		const grow = sourceGrow;
 		if (!grow?.potted_at) return null;
 		if (!['autopot', 'dwc', 'rdwc'].includes(grow.system ?? '')) return null;
 		const tankStart = dayKeyMinusDays(dayKey(new Date(grow.potted_at).getTime()), -8);
@@ -143,7 +158,7 @@
 		if (calcState.phase !== 'Clone') return null;
 		const clone = getFeedLine(calcState.feedline_id)?.phasen.find((p) => p.name === 'Clone');
 		if (!clone) return null;
-		const grow = activeGrows[0];
+		const grow = sourceGrow;
 		const isSteckling = grow?.propagation === 'steckling';
 		const days = isSteckling ? Math.max(0, Math.min(grow.acclimation_days ?? 4, 4)) : 4;
 		let daysLeft: number | null = null;
@@ -163,7 +178,7 @@
 			toastStore.error('Kein aktiver Grow — erstelle zuerst einen Grow');
 			return;
 		}
-		applyGrowId = activeGrows[0].id;
+		applyGrowId = (sourceGrow ?? activeGrows[0]).id;
 		showApply = true;
 	}
 
@@ -185,7 +200,8 @@
 			.join(', ');
 		const notes = [
 			`🧪 ${result.feedline.name} ${calcState.phase} W${calcState.woche}T${calcState.tag}`,
-			`EC-Soll: ${result.ec_soll} ${calcState.ec_einheit}, pH: ${result.ph_ziel}`,
+			`EC-Soll: ${formatECValue(result.ec_soll, calcState.ec_einheit)} ${calcState.ec_einheit}, pH: ${result.ph_ziel}`,
+			result.korrektur_pct ? `Korrektur ${result.korrektur_pct > 0 ? '+' : ''}${result.korrektur_pct} %` : '',
 			gramProducts ? `Pulver: ${gramProducts}` : '',
 		].filter(Boolean).join(' · ');
 
@@ -229,7 +245,7 @@
 		//    v1.4.29: nur AKTIVE (nicht geerntete) Strains → nach Teilernte rechnet der Rechner
 		//    mit der Restdauer der verbleibenden Sorten.
 		if (base === undefined) {
-			const grow = activeGrows[0];
+			const grow = sourceGrow;
 			const entries = (grow ? getActiveStrainEntries(grow) : []) as Array<{ flowering_weeks?: number; plant_count?: number }>;
 			if (entries.length > 0) {
 				const total = entries.reduce((s, e) => s + (e.plant_count || 0), 0);
@@ -273,6 +289,8 @@
 			system: calcState.system,
 			hat_ro: calcState.hat_ro,
 			total_weeks: effectiveTotalWeeks,
+			// Korrektur nicht im Anfeucht-Modus (fix 50 %) und nicht bei organischen Lines (EC nur Richtwert)
+			korrektur_pct: calcState.eintopf_modus || getFeedLine(calcState.feedline_id)?.typ === 'organisch' ? 0 : (calcState.korrektur_pct ?? 0),
 			custom_wasser: isCustomWater
 				? { ca: calcState.custom_ca, mg: calcState.custom_mg, ec: calcState.custom_ec, ph: calcState.custom_ph }
 				: undefined,
@@ -377,6 +395,18 @@
 		</Banner>
 	{/if}
 
+	<!-- Quell-Grow (v1.7.0) -->
+	{#if activeGrows.length > 1}
+		<div>
+			<label for="calc-grow" class="block text-xs text-gb-text-muted mb-1">{tr('calc.source_grow')}</label>
+			<select id="calc-grow" value={sourceGrow?.id ?? ''} onchange={(e) => { autoFillFromGrow = true; updateState({ grow_id: e.currentTarget.value }); }} class="w-full bg-gb-surface border border-gb-border rounded-lg px-3 py-3 text-sm">
+				{#each activeGrows as g}<option value={g.id}>{g.name}{g.id === tentGrowId ? ' · 📡 Zelt' : ''}</option>{/each}
+			</select>
+		</div>
+	{:else if sourceGrow && autoFillFromGrow}
+		<p class="text-[11px] text-gb-text-muted -mb-2">🌱 {tr('calc.source_grow_one', { name: sourceGrow.name })}</p>
+	{/if}
+
 	<!-- Feedline -->
 	<div>
 		<div class="flex items-baseline justify-between mb-1">
@@ -469,7 +499,7 @@
 		</div>
 		<div>
 			<label for="calc-medium" class="block text-xs text-gb-text-muted mb-1">{tr('calc.medium')}</label>
-			<select id="calc-medium" value={calcState.medium} onchange={(e) => updateState({ medium: e.currentTarget.value as any })} class="w-full bg-gb-surface border border-gb-border rounded-lg px-2 py-3 text-sm">
+			<select id="calc-medium" value={calcState.medium} onchange={(e) => { autoFillFromGrow = false; updateState({ medium: e.currentTarget.value as any }); }} class="w-full bg-gb-surface border border-gb-border rounded-lg px-2 py-3 text-sm">
 				<option value="coco">{tr('grow.medium_coco')}</option>
 				<option value="hydro">{tr('grow.medium_hydro')}</option>
 				<option value="erde">{tr('grow.medium_soil')}</option>
@@ -509,6 +539,7 @@
 							goto('/pro');
 							return;
 						}
+						autoFillFromGrow = false;
 						updateState({ system: opt.val as any });
 					}}
 					class="px-2 py-2 rounded-lg text-xs font-medium border relative
@@ -663,6 +694,38 @@
 			</Card>
 		</div>
 
+		<!-- Dünge-Korrektur ± (v1.7.0): bei Über-/Unterversorgung in kleinen Schritten nachsteuern -->
+		{#if !calcState.eintopf_modus && !result.ec_ist_richtwert}
+			{@const k = calcState.korrektur_pct ?? 0}
+			<div class="rounded-xl p-3 border {k < 0 ? 'bg-gb-info/10 border-gb-info/30' : k > 0 ? 'bg-gb-warning/10 border-gb-warning/30' : 'bg-gb-surface border-gb-border'}">
+				<div class="flex items-center justify-between gap-2">
+					<div class="min-w-0">
+						<p class="text-sm font-medium">{tr('calc.korr_title')}</p>
+						<p class="text-[11px] text-gb-text-muted">
+							{k === 0 ? tr('calc.korr_none') : tr('calc.korr_active', { pct: (k > 0 ? '+' : '') + k })}
+						</p>
+					</div>
+					<div class="flex items-center gap-2 shrink-0">
+						<button type="button" aria-label="−" disabled={k <= KORREKTUR_MIN}
+							onclick={() => updateState({ korrektur_pct: clampKorrektur(k - 5) })}
+							class="w-11 h-11 rounded-lg bg-gb-surface-2 text-lg font-semibold disabled:opacity-40">−</button>
+						<span class="w-14 text-center font-semibold tabular-nums">{k > 0 ? '+' : ''}{k} %</span>
+						<button type="button" aria-label="+" disabled={k >= KORREKTUR_MAX}
+							onclick={() => updateState({ korrektur_pct: clampKorrektur(k + 5) })}
+							class="w-11 h-11 rounded-lg bg-gb-surface-2 text-lg font-semibold disabled:opacity-40">+</button>
+					</div>
+				</div>
+				{#if k !== 0}
+					<div class="flex items-center justify-between gap-2 mt-2">
+						<p class="text-[11px] text-gb-text-muted">{tr('calc.korr_hint')}</p>
+						<button type="button" onclick={() => updateState({ korrektur_pct: 0 })} class="text-xs text-gb-text-muted underline shrink-0">{tr('calc.korr_reset')}</button>
+					</div>
+				{:else}
+					<p class="text-[11px] text-gb-text-dim mt-2">{tr('calc.korr_help')}</p>
+				{/if}
+			</div>
+		{/if}
+
 		<!-- EC-Verlauf über die Wochen — Überblick Aufbau → Peak → Flush, aktuelle Woche markiert -->
 		{#if weekTrend.length >= 2}
 			<div class="bg-gb-surface rounded-xl p-3 pt-2">
@@ -731,7 +794,7 @@
 					</span>
 				</div>
 				{#if result.lw_L > 0 && result.lw_ec > 0}
-					<p class="text-[11px] text-gb-text-dim">{tr('calc.water_mix_basis')}: {result.lw_ec} {calcState.ec_einheit} · {calcState.wasserprofil}</p>
+					<p class="text-[11px] text-gb-text-dim">{tr('calc.water_mix_basis')}: {formatECValue(result.lw_ec, calcState.ec_einheit)} {calcState.ec_einheit} · {calcState.wasserprofil}</p>
 				{/if}
 			</div>
 		{/if}
@@ -850,7 +913,7 @@
 
 			<div class="bg-gb-bg rounded-lg p-3 text-xs space-y-1">
 				<div class="flex justify-between"><span class="text-gb-text-muted">Wasser:</span><span class="font-medium">{calcState.reservoir} L</span></div>
-				<div class="flex justify-between"><span class="text-gb-text-muted">EC-Soll:</span><span class="font-medium">{result?.ec_soll} {calcState.ec_einheit}</span></div>
+				<div class="flex justify-between"><span class="text-gb-text-muted">EC-Soll:</span><span class="font-medium">{result ? formatECValue(result.ec_soll, calcState.ec_einheit) : ''} {calcState.ec_einheit}</span></div>
 				<div class="flex justify-between"><span class="text-gb-text-muted">pH-Ziel:</span><span class="font-medium">{result?.ph_ziel}</span></div>
 				<div class="flex justify-between"><span class="text-gb-text-muted">Phase/Woche/Tag:</span><span class="font-medium">{calcState.phase} W{calcState.woche}T{calcState.tag}</span></div>
 			</div>

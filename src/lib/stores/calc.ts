@@ -35,6 +35,10 @@ export interface CalcState {
 	bloom_weeks?: number;
 	/** Eintopf-/Anfeucht-Modus: Dünger auf 50% Faktor (volle CalMag) zum Kokos-Puffern/Anfeuchten. */
 	eintopf_modus?: boolean;
+	/** Dünge-Korrektur in % (−50…+25) bei Über-/Unterversorgung; 0 = keine */
+	korrektur_pct?: number;
+	/** Grow, aus dem Phase/Woche/Linie/Medium/System übernommen werden (leer = Zelt-Grow bzw. erster aktiver) */
+	grow_id?: string;
 }
 
 const STORAGE_KEY = 'growbuddy_calc';

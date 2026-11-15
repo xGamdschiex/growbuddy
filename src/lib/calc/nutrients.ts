@@ -55,6 +55,22 @@ export interface CalcInput {
    * (kind: 'fade') auf das Ende der Phase verschoben. Standard: schema_wochen der Line.
    */
   total_weeks?: number;
+  /** Dünge-Korrektur in % (−50…+25, 5er-Schritte): wirkt auf Basis-Dünger, nicht auf CalMag/Flush-Produkte */
+  korrektur_pct?: number;
+}
+
+export const KORREKTUR_MIN = -50;
+export const KORREKTUR_MAX = 25;
+
+/** Korrektur auf den erlaubten Bereich und 5-%-Raster bringen (ungültig → 0). */
+export function clampKorrektur(v: number | undefined): number {
+  if (v === undefined || !Number.isFinite(v)) return 0;
+  return Math.max(KORREKTUR_MIN, Math.min(KORREKTUR_MAX, Math.round(v / 5) * 5));
+}
+
+/** EC-Wert passend zur Einheit formatieren (mS/cm 2 Stellen, µS/ppm ganzzahlig). */
+export function formatECValue(v: number, unit: ECEinheit): string {
+  return unit === 'mS/cm' ? v.toFixed(2) : String(Math.round(v));
 }
 
 /**
@@ -86,6 +102,8 @@ export interface CalcResult {
 
   // Factor
   faktor_aktiv: number;
+  /** Angewandte Dünge-Korrektur in % (0 = keine) */
+  korrektur_pct: number;
   faktor_auto: number;
   /** Kontext-Label für den Faktor: 'Aufbau' | 'Peak' | 'Flush' | 'Wachstum' | 'Klon' */
   intensitaet_label: string;
@@ -308,7 +326,11 @@ export function calculate(input: CalcInput): CalcResult {
   //    gleich; RO senkt nur die LW-EC-Last.
   // ec_soll ist damit die PROGNOSTIZIERTE reale Tank-EC (Nährstoff-EC + LW-EC), nicht mehr
   // ein künstlich gehaltener Zielwert.
-  const dosierfaktor = systemFaktor !== 1 ? round(faktor * systemFaktor, 1) : faktor;
+  // Dünge-Korrektur (v1.7.0): manuelles ± auf die Basis-Dünger bei Über-/Unterversorgung
+  // (kleine Schritte; CalMag folgt eigenen Ca/Mg-Zielen, Flush-Produkte eigener Rampe → beide unverändert).
+  const korrektur_pct = clampKorrektur(input.korrektur_pct);
+  const baseDosierfaktor = systemFaktor !== 1 ? round(faktor * systemFaktor, 1) : faktor;
+  const dosierfaktor = korrektur_pct !== 0 ? round(baseDosierfaktor * (1 + korrektur_pct / 100), 1) : baseDosierfaktor;
 
   // Faktor für Flush-Produkte (z.B. Athena Fade): GEGENLÄUFIG zum sinkenden Dünge-Faktor.
   // Nur System-Anpassung (Hydro-Verdünnung), kein Auto-Faktor — folgt eigener Schema-Rampe.
@@ -414,6 +436,7 @@ export function calculate(input: CalcInput): CalcResult {
   return {
     feedline, schema, profil,
     faktor_aktiv: dosierfaktor,
+    korrektur_pct,
     faktor_auto,
     intensitaet_label,
     hahn_pct, ro_L, lw_L, lw_ec,

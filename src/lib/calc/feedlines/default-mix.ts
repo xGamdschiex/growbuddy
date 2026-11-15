@@ -84,6 +84,12 @@ export function cleanseStep(ctx: MixContext, nr: number): MixStep | null {
 	};
 }
 
+/** EC-Soll in der gewählten Einheit (mS/cm 2 Stellen, µS/ppm ganzzahlig) */
+function ecText(ctx: MixContext): string {
+	const unit = ctx.input.ec_einheit;
+	return unit === 'mS/cm' ? `${ctx.ec_soll.toFixed(2)} mS/cm` : `${Math.round(ctx.ec_soll)} ${unit}`;
+}
+
 /**
  * pH + EC Kontroll-Schritte (am Ende).
  */
@@ -91,7 +97,7 @@ export function controlSteps(ctx: MixContext, startNr: number): MixStep[] {
 	let nr = startNr;
 	return [
 		{ nr: nr++, label: 'pH einstellen', detail: `Zielbereich: ${ctx.ph_ziel}`, menge: ctx.ph_ziel },
-		{ nr: nr++, label: 'EC kontrollieren', detail: `EC-Soll: ${ctx.ec_soll}`, menge: `${ctx.ec_soll}` },
+		{ nr: nr++, label: 'EC kontrollieren', detail: `EC-Soll: ${ecText(ctx)}`, menge: ecText(ctx) },
 	];
 }
 
