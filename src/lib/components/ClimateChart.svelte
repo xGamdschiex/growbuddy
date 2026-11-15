@@ -3,6 +3,7 @@
 	 * Klima-Verlauf der Pi-Bridge (Temperatur / Luftfeuchte / VPD) mit Zeitraum-Wahl, Antippen-Wert
 	 * und Ø-VPD der letzten 24 h. Genutzt auf der Startseite und unter Tools → Geräte.
 	 */
+	import { untrack } from 'svelte';
 	import { devicesStore } from '$lib/stores/devices';
 	import type { DeviceHistory, DevicesState } from '$lib/stores/devices';
 	import { calcVPD } from '$lib/data/science';
@@ -14,8 +15,9 @@
 	type Tr = (key: string, params?: Record<string, string | number>) => string;
 
 	let { dev, tr, compact = false }: { dev: DevicesState; tr: Tr; compact?: boolean } = $props();
+	const isCompact = untrack(() => compact); // Größe/Startwert nur beim Anlegen
 
-	const BOX = { width: 320, height: compact ? 110 : 150, padX: 10, padTop: 12, padBottom: 20 };
+	const BOX = { width: 320, height: isCompact ? 110 : 150, padX: 10, padTop: 12, padBottom: 20 };
 	const METRICS: Record<Metric, { color: string; unit: string; digits: number; label: string }> = {
 		temp: { color: CHART_COLORS.temp, unit: '°C', digits: 1, label: 'devices.metric_temp' },
 		rh: { color: CHART_COLORS.rh, unit: '%', digits: 1, label: 'devices.metric_rh' },
@@ -24,7 +26,7 @@
 	const RANGES: HistoryRange[] = ['24h', '7d', '30d'];
 
 	let range = $state<HistoryRange>('24h');
-	let metric = $state<Metric>(compact ? 'vpd' : 'temp');
+	let metric = $state<Metric>(isCompact ? 'vpd' : 'temp');
 	let hist = $state<DeviceHistory | null>(null);
 	let day24 = $state<DeviceHistory | null>(null);
 	let hover = $state<number | null>(null);

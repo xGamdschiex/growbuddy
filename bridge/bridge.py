@@ -72,6 +72,7 @@ ALERT_RESOLVED = {"offline": "Gerät ist wieder erreichbar.", "hot": "Temperatur
 RAMP_STEP_S = 15.0  # Sonnenauf-/-untergang + Lampen-Wächter
 LOCAL_PORT =int(os.environ.get("GB_LOCAL_PORT", "8765"))  # Steuerung vom Zelt-Display, nur 127.0.0.1
 VPD_MIN_GAP_S = 300.0  # frühestens so oft wird rF-Max neu an den Lüfter geschickt
+VPD_RAISE_MIN = 2  # rF-Max erst anheben, wenn das Ziel mindestens so viel höher liegt (Hysterese)
 
 MEAN_KEYS = ("temp_c", "rh", "fan_rpm")
 LAST_KEYS = ("fan_pct", "lamp_pct", "lamp_on")
@@ -317,6 +318,8 @@ class DeviceLink:
         self.timer_cfg: dict | None = dict(mh.TIMER_DEFAULT) if caps.get("timer") else None
         self.timer_utc: str | None = None
         self.ramp_cfg: dict[str, int] | None = dict(mh.RAMP_DEFAULT) if caps.get("ramp") else None
+        self.ramp_phase: str | None = None  # "rise"/"set" während einer Rampe (fürs Protokoll)
+        self.dark_tries = 0  # Versuche, die Lampe in der Dunkelphase zurück auf Zeitschaltung zu stellen
         self.on_auto: Callable[[], None] | None = None  # Einstellungen speichern
 
     @property
@@ -613,7 +616,10 @@ class Cloud:
         headers = {"apikey": anon_key}
         if anon_key.startswith("eyJ"):  # klassischer anon-JWT; neue sb_publishable-Keys brauchen nur apikey
             headers["Authorization"] = f"Bearer {anon_key}"
-        self._http = httpx.AsyncClient(base_url=url.rstrip("/") + "/rest/v1/rpc/", headers=headers, timeout=10.0)
+        # Vereinzelte Verbindungs-Hänger im WLAN: kurzer Connect-Timeout + automatische Wiederholung
+        self._http = httpx.AsyncClient(base_url=url.rstrip("/") + "/rest/v1/rpc/", headers=headers,
+                                       timeout=httpx.Timeout(10.0, connect=5.0),
+                                       transport=httpx.AsyncHTTPTransport(retries=2))
 
     async def rpc(self, fn: str, params: dict) -> Any:
         r = await self._http.post(fn, json=params)
@@ -790,7 +796,9 @@ class Bridge:
                     ok, err = await link.command(str(cmd.get("action")), int(cmd.get("value") or 0), cmd.get("params"))
                 except Exception as e:
                     ok, err = False, f"error ({type(e).__name__})"
-            log.info("Befehl %s=%s an %s: %s", cmd.get("action"), cmd.get("value"), link.ident.model if link else "?", "ok" if ok else err)
+            shown = cmd.get("params") if cmd.get("action") in ("auto", "vpd", "timer", "ramp") else cmd.get("value")
+            log.info("Befehl %s=%s an %s: %s", cmd.get("action"), json.dumps(shown, separators=(",", ":")),
+                     link.ident.model if link else "?", "ok" if ok else err)
             self.acks.append({"id": cmd.get("id"), "ok": ok, "error": err})
             if ok and cmd.get("action") == "vpd":
                 await self.vpd_step()  # neues Ziel sofort anwenden
@@ -860,7 +868,9 @@ class Bridge:
             except Exception as e:  # Internet weg o. ä. – Bluetooth läuft weiter, Werte bleiben im Puffer
                 fails += 1
                 delay = min(60.0, 5.0 * 2 ** min(fails - 1, 4))
-                log.warning("Abgleich fehlgeschlagen (%s: %s) – neuer Versuch in %.0f s", type(e).__name__, e, delay)
+                # Einzelner Aussetzer ist normal (WLAN) → nur Debug; ab dem 2. Fehlschlag in Folge warnen
+                (log.warning if fails >= 2 else log.debug)(
+                    "Abgleich fehlgeschlagen (%s: %s) – neuer Versuch in %.0f s", type(e).__name__, e, delay)
             await asyncio.sleep(delay)
 
     # ─── Geräte-Einstellungen, die die Geräte nicht zurückmelden (Grenzen, VPD-Ziel, Zeitschaltung) ───
@@ -936,7 +946,11 @@ class Bridge:
                 continue
             target = mh.rh_for_vpd(st.temp_c, link.vpd_min)
             cur = link.auto_cfg
-            if target == cur["rh_max"] or self._mono() - link.vpd_sent_at < VPD_MIN_GAP_S:
+            # Senken (trockener, schützt das VPD-Ziel) sofort; Anheben erst ab 2 % – sonst pendelt rF-Max
+            # bei ±0,1 °C alle 5 min zwischen zwei Werten (unnötige Bluetooth-Befehle).
+            if target >= cur["rh_max"] and target - cur["rh_max"] < VPD_RAISE_MIN:
+                continue
+            if self._mono() - link.vpd_sent_at < VPD_MIN_GAP_S:
                 continue
             new = {**cur, "rh_max": target, "rh_min": min(cur["rh_min"], target - 2)}
             link.vpd_sent_at = self._mono()
@@ -965,16 +979,43 @@ class Bridge:
             light_min = link.timer_cfg["minutes"]
             in_light = minute < light_min
             if not in_light:
-                if st.mode == "cmd":
-                    ok, err = await link.command("timer", 0, link.timer_cfg)
-                    log.warning("Lampe in der Dunkelphase im Handbetrieb → Zeitschaltung gesetzt: %s", "ok" if ok else err)
-                    await self.push("Lampe in der Dunkelphase an", "Lampe war im Handbetrieb – Zeitschaltung wurde zurückgesetzt"
-                                    + (" (Lampe geht aus)." if ok else f", aber ohne Bestätigung ({err}). Bitte prüfen!"),
-                                    "high" if ok else "urgent", "bulb")
+                if link.ramp_phase is not None:
+                    log.info("Sonnenuntergang beendet (Lampe %s %%)", st.level)
+                    link.ramp_phase = None
+                if st.mode != "cmd":
+                    link.dark_tries = 0
+                    continue
+                # Ende des Sonnenuntergangs (Lampe gedimmt im Handbetrieb) ist erwartet → still übergeben.
+                # Eine ausgehende Lampe bestätigt oft nicht rechtzeitig: Alarm erst, wenn sie nach mehreren Versuchen
+                # immer noch im Handbetrieb ist.
+                expected = link.ramp_cfg.get("set", 0) > 0 and minute - light_min < 5
+                link.dark_tries += 1
+                ok, err = await link.command("timer", 0, link.timer_cfg)
+                if ok:
+                    (log.info if expected else log.warning)("Lampe in der Dunkelphase im Handbetrieb → Zeitschaltung gesetzt: ok")
+                    if not expected:
+                        await self.push("Lampe in der Dunkelphase an",
+                                        "Lampe war im Handbetrieb – Zeitschaltung wurde zurückgesetzt (Lampe geht aus).", "high", "bulb")
+                    link.dark_tries = 0
+                else:
+                    log.warning("Zeitschaltung in der Dunkelphase ohne Bestätigung (%s), Versuch %s", err, link.dark_tries)
+                    if link.dark_tries == 3:
+                        await self.push("Lampe in der Dunkelphase an",
+                                        f"Lampe bleibt im Handbetrieb, Zeitschaltung nicht bestätigt ({err}). Bitte prüfen!",
+                                        "urgent", "bulb")
                 continue
+            link.dark_tries = 0
             if st.on is not True:
                 continue  # Lampe aus (z. B. Zeitschaltung der Lampe geht anders) → nie einschalten
             want, ramping = mh.ramp_target(minute, light_min, link.ramp_cfg)
+            phase = ("rise" if minute < light_min / 2 else "set") if ramping else None
+            if phase != link.ramp_phase:
+                if phase:
+                    log.info("%s beginnt (Lampe %s %% → Ziel %s %%)", "Sonnenaufgang" if phase == "rise" else "Sonnenuntergang",
+                             st.level, link.ramp_cfg["level"] if phase == "rise" else "aus")
+                elif link.ramp_phase == "rise":
+                    log.info("Sonnenaufgang beendet")
+                link.ramp_phase = phase
             if ramping:
                 if st.level != want:
                     ok, err = await link.lamp_level(want)

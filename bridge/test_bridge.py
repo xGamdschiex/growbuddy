@@ -403,6 +403,26 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         await self.bridge.vpd_step()  # Mindestabstand: noch nicht erneut senden
         self.assertEqual(len(self.backend.conns[FAN].written), n)
 
+    async def test_vpd_step_hysteresis(self):
+        await self.connect_all()
+        fan = self.bridge.links[FAN_ID]
+        fan.vpd_min = 1.0
+        temps = [x / 10 for x in range(200, 300)]
+        t57 = next(t for t in temps if br.mh.rh_for_vpd(t, 1.0) == 57)
+        t58 = next(t for t in temps if br.mh.rh_for_vpd(t, 1.0) == 58)
+        t56 = next(t for t in temps if br.mh.rh_for_vpd(t, 1.0) == 56)
+        self.backend.conns[FAN].on_data(status(FAN_ID, temp=str(t57), rh="60"))
+        await self.bridge.vpd_step()
+        self.assertEqual(fan.auto_cfg["rh_max"], 57)
+        n = len(self.backend.conns[FAN].written)
+        fan.vpd_sent_at = -1e9
+        self.backend.conns[FAN].on_data(status(FAN_ID, temp=str(t58), rh="60"))
+        await self.bridge.vpd_step()  # +1 % → nicht anheben
+        self.assertEqual(len(self.backend.conns[FAN].written), n)
+        self.backend.conns[FAN].on_data(status(FAN_ID, temp=str(t56), rh="60"))
+        await self.bridge.vpd_step()  # −1 % → sofort senken
+        self.assertEqual(fan.auto_cfg["rh_max"], 56)
+
     def at(self, hh, mm):  # Ortszeit Berlin im Winter = UTC+1
         return br.datetime(2026, 11, 15, hh - 1, mm, tzinfo=br.timezone.utc)
 
@@ -435,6 +455,14 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         w = self.backend.conns[LAMP].written
         self.assertEqual(len(w), 1)
         self.assertTrue(w[0].startswith(f"60|0|32527|{LAMP_ID}|1|".encode()))
+        self.assertEqual([a[0] for a in self.bridge.sent_alerts], ["Lampe in der Dunkelphase an"])
+
+    async def test_sunset_end_hands_over_without_alert(self):
+        await self.lamp_ready({"rise": 30, "set": 30, "level": 36}, level=1, mode="cmd")
+        await self.bridge.ramp_step(self.at(10, 0))  # Ende des Sonnenuntergangs
+        w = self.backend.conns[LAMP].written
+        self.assertTrue(w and w[0].startswith(f"60|0|32527|{LAMP_ID}|1|".encode()))
+        self.assertEqual(self.bridge.sent_alerts, [])
 
     async def test_plateau_without_ramp_does_nothing_when_all_fine(self):
         await self.lamp_ready({"rise": 0, "set": 0, "level": 36})
