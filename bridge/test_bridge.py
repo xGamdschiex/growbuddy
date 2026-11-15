@@ -311,19 +311,6 @@ class LinkTest(unittest.IsolatedAsyncioTestCase):
         self.fan.check_vpd_issue(5000.0)
         self.assertIsNone(self.fan.vpd_issue)
 
-    async def test_drying_mode_sets_and_restores_limits(self):
-        saved = []
-        self.fan.on_auto = lambda: saved.append((self.fan.drying, dict(self.fan.auto_cfg)))
-        self.fan.vpd_min = 0.9
-        self.fan.auto_cfg = {"t_min": -18, "t_max": 30, "rh_min": 40, "rh_max": 58}
-        self.assertEqual(await self.fan.command("auto", 0, {"drying": True}), (True, None))
-        self.assertEqual(self.fan.conn.written[-1], f"55|0|32527|{FAN_ID}|1|0,70|40,62|0".encode())
-        self.assertEqual((self.fan.drying, self.fan.vpd_min, self.fan.snapshot()["state"]["drying"]), (True, None, True))
-        self.assertEqual(await self.fan.command("auto", 0, {"drying": False}), (True, None))
-        self.assertEqual(self.fan.conn.written[-1], f"55|0|32527|{FAN_ID}|1|0,86|40,58|0".encode())
-        self.assertEqual((self.fan.drying, self.fan.vpd_min, self.fan.auto_cfg["rh_max"]), (False, 0.9, 58))
-        self.assertEqual([s[0] for s in saved], [True, False])
-
     async def test_actions_with_side_effects_never_write(self):
         self.assertEqual(await self.fan.command("power", 0), (False, "unsupported"))  # würde die Automatik abschalten
         self.assertEqual(await self.lamp.command("level", 50), (False, "unsupported"))  # würde die Zeitschaltung abschalten

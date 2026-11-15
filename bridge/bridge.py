@@ -312,9 +312,6 @@ class DeviceLink:
         self.vpd_sent_at = -1e9
         # VPD nicht haltbar: {"kind": "humid"|"dry", "since": Unix-Zeit}, erst nach VPD_ISSUE_S gemeldet
         self.vpd_issue: dict | None = None
-        # Trocknungsmodus (nur Lüfter): vorherige Grenzen/VPD-Ziel zum Zurückstellen
-        self.drying = False
-        self.pre_dry: dict | None = None
         self._vpd_off: tuple[str, float] | None = None
         # Lampe: Zeitschaltung in Ortszeit + zuletzt ans Gerät gesendeter UTC-Start (für Sommer-/Winterzeit)
         self.timer_cfg: dict | None = dict(mh.TIMER_DEFAULT) if caps.get("timer") else None
@@ -406,7 +403,6 @@ class DeviceLink:
             state["auto_cfg"] = self.auto_cfg
             state["vpd_min"] = self.vpd_min
             state["vpd_issue"] = self.vpd_issue
-            state["drying"] = self.drying
         if self.timer_cfg is not None:
             state["timer_cfg"] = self.timer_cfg
         if self.ramp_cfg is not None:
@@ -481,7 +477,6 @@ class DeviceLink:
             return False, "unsupported"
         kind, dev_id = self.ident.kind, self.ident.dev_id
         auto_cfg: dict[str, int] | None = None
-        dry: Any = None
         timer_cfg: dict | None = None
         timer_utc = ""
         if action == "ramp":
@@ -517,12 +512,6 @@ class DeviceLink:
                 return seen_t["n"] > 1 and self.status is not None and self.status.mode == "auto"
 
         elif action == "auto":
-            dry = params.get("drying") if isinstance(params, dict) else None
-            if isinstance(dry, bool):
-                # Trocknungsmodus: Grenzen auf Trocknungsklima, VPD-Steuerung aus; beim Beenden alles zurück
-                if dry and not self.drying:
-                    self.pre_dry = {"auto": self.auto_cfg, "vpd_min": self.vpd_min}
-                params = dict(mh.DRY_AUTO) if dry else dict((self.pre_dry or {}).get("auto") or self.auto_cfg or mh.AUTO_DEFAULT)
             auto_cfg = mh.check_auto(params)
             if auto_cfg is None:
                 return False, "invalid"
@@ -568,17 +557,9 @@ class DeviceLink:
                 pass
         if auto_cfg is not None:
             self.auto_cfg = auto_cfg
-            if action == "auto" and isinstance(dry, bool) and dry != self.drying:
-                if dry:
-                    self.drying, self.vpd_min = True, None
-                else:
-                    self.drying = False
-                    self.vpd_min = (self.pre_dry or {}).get("vpd_min")
-                    self.pre_dry = None
-                self.vpd_sent_at = -1e9
         if timer_cfg is not None:
             self.timer_cfg, self.timer_utc = timer_cfg, timer_utc
-        if (auto_cfg is not None or timer_cfg is not None) and self.on_auto:  # speichert auch drying/pre_dry
+        if (auto_cfg is not None or timer_cfg is not None) and self.on_auto:
             self.on_auto()
         return True, None
 
@@ -900,8 +881,6 @@ class Bridge:
         if link.auto_cfg is not None:
             link.auto_cfg = mh.check_auto(s.get("auto")) or link.auto_cfg
             link.vpd_min = mh.check_vpd(s.get("vpd_min")) if s.get("vpd_min") is not None else None
-            link.drying = s.get("drying") is True
-            link.pre_dry = s.get("pre_dry") if isinstance(s.get("pre_dry"), dict) else None
         if link.timer_cfg is not None:
             saved = mh.check_timer(s.get("timer"))
             if saved:
@@ -933,7 +912,7 @@ class Bridge:
         for k, l in self.links.items():
             entry: dict[str, Any] = {}
             if l.auto_cfg is not None:
-                entry.update(auto=l.auto_cfg, vpd_min=l.vpd_min, drying=l.drying, pre_dry=l.pre_dry)
+                entry.update(auto=l.auto_cfg, vpd_min=l.vpd_min)
             if l.timer_cfg is not None:
                 entry.update(timer=l.timer_cfg, timer_utc=l.timer_utc)
             if l.ramp_cfg is not None:
@@ -993,8 +972,8 @@ class Bridge:
                                     + (" (Lampe geht aus)." if ok else f", aber ohne Bestätigung ({err}). Bitte prüfen!"),
                                     "high" if ok else "urgent", "bulb")
                 continue
-            if st.on is not True or self.drying:
-                continue  # Lampe aus → nie einschalten; Trocknung → Lampe nicht anfassen
+            if st.on is not True:
+                continue  # Lampe aus (z. B. Zeitschaltung der Lampe geht anders) → nie einschalten
             want, ramping = mh.ramp_target(minute, light_min, link.ramp_cfg)
             if ramping:
                 if st.level != want:
@@ -1009,10 +988,6 @@ class Bridge:
                     ok, err = await link.lamp_level(want)
                 ok2, err2 = await link.command("timer", 0, link.timer_cfg)
                 log.info("Lampe auf %s %% + Zeitschaltung: %s / %s", want, "ok" if ok else err, "ok" if ok2 else err2)
-
-    @property
-    def drying(self) -> bool:
-        return any(l.drying for l in self.links.values())
 
     # ─── Alarme ──
     async def push(self, title: str, text: str, priority: str = "default", tags: str = "") -> None:
@@ -1030,8 +1005,6 @@ class Bridge:
             if not link.fresh:
                 if self.paused:
                     continue  # Bluetooth bewusst freigegeben (z. B. für die Mars-App)
-                if link.ident.kind == "lamp" and self.drying:
-                    continue  # Trocknung: Lampe ist meist ausgesteckt
                 active[f"offline:{link.ident.dev_id}"] =(ALERT_OFFLINE_S, f"{name} nicht erreichbar",
                                                          f"{name} meldet sich seit über 10 min nicht per Bluetooth.", "high")
                 continue

@@ -1637,26 +1637,3 @@ $$;
 
 revoke execute on function public.client_ramp(text, text, integer, integer, integer) from public, anon, authenticated;
 grant execute on function public.client_ramp(text, text, integer, integer, integer) to anon, authenticated;
-
--- ─── GERÄTE-RELAY v1.6.6: Trocknungsmodus der Abluft ──
--- An: Grenzen auf Trocknungsklima (Abluft über 21 °C / 62 % rF), VPD-Steuerung aus.
--- Aus: Bridge stellt die vorherigen Grenzen + VPD-Ziel wieder her. Setzt v1.6.3 voraus. Idempotent.
-
-create or replace function public.client_drying(p_client text, p_device_key text, p_on boolean)
-returns uuid
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_bridge uuid := public.device_client_bridge(p_client);
-begin
-  if p_on is null then
-    raise exception 'invalid limits';
-  end if;
-  return public.device_enqueue(v_bridge, p_device_key, 'auto', jsonb_build_object('drying', p_on));
-end;
-$$;
-
-revoke execute on function public.client_drying(text, text, boolean) from public, anon, authenticated;
-grant execute on function public.client_drying(text, text, boolean) to anon, authenticated;

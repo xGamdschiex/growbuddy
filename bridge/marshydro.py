@@ -50,8 +50,6 @@ RAMP_DEFAULT = {"rise": 0, "set": 0, "level": 36}
 # die Original-App bot nur bis 38 °C an.
 AUTO_DEFAULT = {"t_min": -18, "t_max": 38, "rh_min": 40, "rh_max": 60}
 AUTO_T_RANGE = (-18, 45)
-# Trocknung (GrowBuddy-Vorgabe 18–21 °C, 55–62 % rF): Abluft läuft über 62 % rF oder über 21 °C
-DRY_AUTO = {"t_min": -18, "t_max": 21, "rh_min": 40, "rh_max": 62}
 AUTO_RH_RANGE = (20, 95)
 
 # VPD-Steuerung (macht die Bridge): Ziel-VPD-Minimum → rF-Max wird laufend aus der Temperatur berechnet

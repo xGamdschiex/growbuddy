@@ -462,8 +462,6 @@ class App:
         d.text((12, TOP + 6), f"Abluft: {run} · {fan.get('temp_c', '–')} °C · {fan.get('rh', '–')} %", font=F["sb"], fill=C["mut"])
         if fan.get("mode") == "cmd":
             d.text((W - 12, TOP + 6), "HANDBETRIEB", font=F["sb"], fill=C["warn"], anchor="ra")
-        elif fan.get("drying"):
-            d.text((W - 12, TOP + 6), "TROCKNUNG", font=F["sb"], fill=C["ok"], anchor="ra")
         y = TOP + 24
         self.stepper(d, y, "Stufe", f"{dr['level']} %", self.edit("fan", base, "level", -5, 25, 100),
                      self.edit("fan", base, "level", 5, 25, 100))

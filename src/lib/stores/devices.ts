@@ -91,8 +91,6 @@ export interface DeviceInfo {
 	vpdMin: number | null;
 	/** VPD-Ziel seit ≥ 20 min nicht gehalten: zu feucht / sehr trocken (meldet die Bridge) */
 	vpdIssue: { kind: 'humid' | 'dry'; since: number } | null;
-	/** Trocknungsmodus der Abluft aktiv */
-	drying: boolean;
 	/** Lampen-Zeitschaltung in Ortszeit (die Lampe meldet sie nicht selbst zurück) */
 	timerCfg: TimerCfg | null;
 	/** Zuletzt gesetzte Automatik-Grenzen (Gerät meldet sie nicht selbst zurück) */
@@ -292,7 +290,6 @@ function mapDevice(raw: any, bridgeUp: boolean): DeviceInfo {
 		},
 		autoCfg: parseAuto(st.auto_cfg),
 		vpdMin: num(st.vpd_min),
-		drying: st.drying === true,
 		vpdIssue: (st.vpd_issue?.kind === 'humid' || st.vpd_issue?.kind === 'dry') && typeof st.vpd_issue?.since === 'number' ? { kind: st.vpd_issue.kind, since: st.vpd_issue.since } : null,
 		timerCfg: parseTimer(st.timer_cfg),
 		rampCfg: parseRamp(st.ramp_cfg),
@@ -566,11 +563,6 @@ function createDevicesStore() {
 		},
 
 		/** Lampen-Zeitschaltung: Start in Ortszeit ("HH:MM"), Lichtdauer in Minuten. */
-		/** Trocknungsmodus an/aus (Bridge setzt Trocknungs-Grenzen und stellt danach den vorherigen Stand wieder her). */
-		sendDrying(deviceKey: string, on: boolean): Promise<CommandResult> {
-			return enqueue(deviceKey, 'auto', on ? 1 : 0, 'client_drying', { p_device_key: deviceKey, p_on: on });
-		},
-
 		sendRamp(deviceKey: string, cfg: RampCfg): Promise<CommandResult> {
 			if (!validRamp(cfg)) return Promise.resolve({ ok: false, reason: 'invalid limits' });
 			return enqueue(deviceKey, 'ramp', cfg.level, 'client_ramp', {
