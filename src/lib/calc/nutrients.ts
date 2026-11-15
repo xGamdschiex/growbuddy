@@ -21,7 +21,7 @@ import { getWasserProfil, PRODUKTE } from './schema';
 import type { ECEinheit } from './units';
 import { unitFactor } from './units';
 import { calcAutoFaktor, calcFaktor, type FaktorModus } from './factor';
-import { calcCalMag, calcHahnPct, type CalMagResult, type CalMagInput } from './calmag';
+import { calcCalMag, calcHahnPct, calmagEC, type CalMagResult, type CalMagInput } from './calmag';
 import { applyRowOverride, getEffectiveFeedLine } from '$lib/stores/feedline-overrides';
 import { effectiveSystemFaktor, SYSTEM_FAKTOR_DEFAULTS, displayPrefs, type SystemTyp } from '$lib/stores/display-prefs';
 import { get } from 'svelte/store';
@@ -256,6 +256,32 @@ export function calculate(input: CalcInput): CalcResult {
   const ro_L = round(input.reservoir_L * (1 - hahn_pct / 100), 1);
   const lw_ec = round(profil.ec * uf, 2);
 
+  // ── CalMag ──
+  let calmag: CalMagResult;
+  if (feedline.features.calmag_ziele && schema.ca_ziel !== undefined && schema.mg_ziel !== undefined) {
+    // Athena: Volle CalMag-Berechnung mit Ca/Mg-Zielen
+    calmag = calcCalMag({
+      schema: { ca_ziel: schema.ca_ziel, mg_ziel: schema.mg_ziel } as any,
+      profil,
+      hahn_pct,
+      reservoir_L: input.reservoir_L,
+      typ: input.calmag_typ,
+    });
+  } else if (feedline.features.calmag_empfohlen) {
+    // Andere Lines: Vereinfachte CalMag-Berechnung (Schätzwerte)
+    const estimated_ca = estimateCalMagTargets(schema.ec_ziel, input.phase);
+    calmag = calcCalMag({
+      schema: { ca_ziel: estimated_ca.ca, mg_ziel: estimated_ca.mg } as any,
+      profil,
+      hahn_pct,
+      reservoir_L: input.reservoir_L,
+      typ: input.calmag_typ,
+    });
+  } else {
+    // Kein CalMag
+    calmag = emptyCalMagResult();
+  }
+
   // ── EC-Soll ──
   const ec_ziel_raw = schema.ec_ziel;
   const ist_organisch = feedline.typ === 'organisch';
@@ -290,10 +316,12 @@ export function calculate(input: CalcInput): CalcResult {
 
   // EC-Soll = Nährstoff-EC (Schema × Faktor) + reale LW-EC. Bei organischen Lines (BioBizz)
   // ist EC nur grober Richtwert → LW-EC nicht addieren.
+  // + CalMag/Mono-Mg-Anteil (v1.6.8): die Produkte bringen eigene Salze mit, die das Schema-EC nicht enthält.
+  const calmag_ec = ist_organisch ? 0 : calmagEC(calmag);
   const ec_soll = round(
     ist_organisch
       ? ec_ziel_raw * (dosierfaktor / 100) * uf
-      : ec_ziel_raw * (dosierfaktor / 100) * uf + lw_ec_anteil * uf,
+      : (ec_ziel_raw * (dosierfaktor / 100) + lw_ec_anteil + calmag_ec) * uf,
     2
   );
 
@@ -338,32 +366,6 @@ export function calculate(input: CalcInput): CalcResult {
       2
     );
     cleanse_mL_tank = round(cleanse_mL_per_10L * (input.reservoir_L / 10), 2);
-  }
-
-  // ── CalMag ──
-  let calmag: CalMagResult;
-  if (feedline.features.calmag_ziele && schema.ca_ziel !== undefined && schema.mg_ziel !== undefined) {
-    // Athena: Volle CalMag-Berechnung mit Ca/Mg-Zielen
-    calmag = calcCalMag({
-      schema: { ca_ziel: schema.ca_ziel, mg_ziel: schema.mg_ziel } as any,
-      profil,
-      hahn_pct,
-      reservoir_L: input.reservoir_L,
-      typ: input.calmag_typ,
-    });
-  } else if (feedline.features.calmag_empfohlen) {
-    // Andere Lines: Vereinfachte CalMag-Berechnung (Schätzwerte)
-    const estimated_ca = estimateCalMagTargets(schema.ec_ziel, input.phase);
-    calmag = calcCalMag({
-      schema: { ca_ziel: estimated_ca.ca, mg_ziel: estimated_ca.mg } as any,
-      profil,
-      hahn_pct,
-      reservoir_L: input.reservoir_L,
-      typ: input.calmag_typ,
-    });
-  } else {
-    // Kein CalMag
-    calmag = emptyCalMagResult();
   }
 
   // ── Legacy Athena-Felder (backwards-compat) ──

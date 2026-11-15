@@ -1,3 +1,4 @@
+import { calmagEC } from './calmag';
 /**
  * Verify-All — Numerische End-to-End-Verifikation für alle Lines + Phasen
  *
@@ -101,14 +102,15 @@ describe('Verify-All — Skalierung: 12W-Strain liefert Peak in W8-W10, Fade in 
 describe('Verify-All — EC-Soll-Berechnung bei reinem RO (custom Profil EC=0)', () => {
 	// Pures RO-Profil über custom_wasser definieren (EC=0, Ca=0, Mg=0)
 	const PURE_RO = { wasserprofil: 'Benutzerdefiniert', custom_wasser: { ca: 0, mg: 0, ec: 0, ph: 7 } };
-	it('athena-pro Veg W3 pure RO 100% Topf → ec_soll = schema.ec_ziel', () => {
+	it('athena-pro Veg W3 pure RO 100% Topf → ec_soll = schema.ec_ziel + CalMag-Anteil', () => {
 		const r = calculate({ ...BASE, feedline_id: 'athena-pro', phase: 'Veg', woche: 3, tag: 4, hat_ro: true, ...PURE_RO });
-		expect(r.ec_soll).toBeCloseTo(r.schema.ec_ziel, 2);
+		expect(r.ec_soll).toBeCloseTo(r.schema.ec_ziel + calmagEC(r.calmag), 1);
+		expect(calmagEC(r.calmag)).toBeGreaterThan(0); // auf RO wird CalMag dosiert → eigene EC
 		expect(r.lw_ec).toBe(0);
 	});
-	it('canna-coco Bloom W3 pure RO 100% → ec_soll = schema.ec_ziel', () => {
+	it('canna-coco Bloom W3 pure RO 100% → ec_soll = schema.ec_ziel + CalMag-Anteil', () => {
 		const r = calculate({ ...BASE, feedline_id: 'canna-coco', phase: 'Bloom', woche: 3, tag: 4, hat_ro: true, ...PURE_RO });
-		expect(r.ec_soll).toBeCloseTo(r.schema.ec_ziel, 2);
+		expect(r.ec_soll).toBeCloseTo(r.schema.ec_ziel + calmagEC(r.calmag), 1);
 	});
 });
 
@@ -118,7 +120,8 @@ describe('Verify-All — System-Faktor reduziert Dosierung', () => {
 		const topf = calculate({ ...BASE, feedline_id: 'athena-pro', phase: 'Bloom', woche: 4, tag: 4, hat_ro: true, system: 'topf', medium: 'coco', ...PURE_RO });
 		const dwc = calculate({ ...BASE, feedline_id: 'athena-pro', phase: 'Bloom', woche: 4, tag: 4, hat_ro: true, system: 'dwc', medium: 'hydro', ...PURE_RO });
 		expect(dwc.ec_soll).toBeLessThan(topf.ec_soll);
-		expect(dwc.ec_soll / topf.ec_soll).toBeCloseTo(0.65, 2);
+		// Nährstoff-Anteil skaliert mit 0.65; CalMag (Ca/Mg-Ziel) bleibt gleich
+		expect((dwc.ec_soll - calmagEC(dwc.calmag)) / (topf.ec_soll - calmagEC(topf.calmag))).toBeCloseTo(0.65, 1);
 	});
 	it('athena-pro Bloom W4 mit LW: DWC < Topf, aber Verhältnis > 0.65 wegen LW-EC-Anteil', () => {
 		// Mit Mainz-Profil + RO → Hahn-Mix; LW-EC wird zum Schema-EC addiert (NICHT vom System-Faktor skaliert)

@@ -2,7 +2,7 @@
  * GrowBuddy Service Worker v3 — Stale-While-Revalidate + Notification-Handler + Update-Flow.
  */
 
-const CACHE_VERSION = 'growbuddy-v1.6.7';
+const CACHE_VERSION = 'growbuddy-v1.6.8';
 const SHELL_FILES = [
 	'/',
 	'/manifest.json',

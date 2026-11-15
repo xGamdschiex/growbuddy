@@ -48,6 +48,18 @@ export interface CalMagResult {
   delta_mg_needed: number;
 }
 
+/**
+ * EC-Beitrag (mS/cm) von CalMag + Mono-Mg im Tank.
+ * Faustregel für Salzlösungen: EC ≈ 0,1 mS/cm je meq/L Kationen (Ca²⁺ 20,04 mg/meq, Mg²⁺ 12,15 mg/meq).
+ * Gezählt wird nur, was die Produkte über das Leitungswasser hinaus zugeben (ca/mg_ist − Basis).
+ * v1.6.8: vorher fehlte dieser Anteil in der Tank-EC-Prognose → gemessene ppm lagen spürbar höher.
+ */
+export function calmagEC(r: Pick<CalMagResult, 'ca_ist' | 'mg_ist' | 'ca_basis' | 'mg_basis'>): number {
+  const ca = Math.max(0, r.ca_ist - r.ca_basis);
+  const mg = Math.max(0, r.mg_ist - r.mg_basis);
+  return (ca / 20.04 + mg / 12.15) / 10;
+}
+
 /** Calculate the tap-water percentage (Hahn-Anteil) based on Ca target */
 export function calcHahnPct(schema: SchemaRow, profil: WasserProfil): number {
   if (profil.ca < 0.001) return 100;

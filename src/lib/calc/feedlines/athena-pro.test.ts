@@ -1,3 +1,4 @@
+import { calmagEC } from '../calmag';
 /**
  * Per-Line-Tests für Athena Pro Line.
  *
@@ -177,8 +178,10 @@ describe('Athena Pro — Flush-Rampe (v1.4.26: Reduktion via Auto-Faktor, EC ste
 
 	it('Bloom W9 Tag 7: EC nahe Flush-Ende (~0.5 mS/cm)', () => {
 		const r = calculate(inputAthena({ phase: 'Bloom', woche: 9, tag: 7, ...auto }));
-		expect(r.ec_soll).toBeGreaterThan(0.3);
-		expect(r.ec_soll).toBeLessThan(0.7);
+		// Nährstoff-EC (ohne CalMag-Anteil, der eigene Ca/Mg-Ziele hat)
+		const naehr = r.ec_soll - calmagEC(r.calmag);
+		expect(naehr).toBeGreaterThan(0.3);
+		expect(naehr).toBeLessThan(0.7);
 	});
 
 	it('Pro Bloom + Core sinken im Flush mit dem Faktor', () => {
