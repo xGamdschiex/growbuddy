@@ -72,6 +72,7 @@ ALERT_RESOLVED = {"offline": "Gerät ist wieder erreichbar.", "hot": "Temperatur
 RAMP_STEP_S = 15.0  # Sonnenauf-/-untergang + Lampen-Wächter
 LOCAL_PORT =int(os.environ.get("GB_LOCAL_PORT", "8765"))  # Steuerung vom Zelt-Display, nur 127.0.0.1
 VPD_MIN_GAP_S = 300.0  # frühestens so oft wird rF-Max neu an den Lüfter geschickt
+GROW_CARD_S = 120.0  # so oft holt die Bridge die Grow-Kurzinfo
 VPD_RAISE_MIN = 2  # rF-Max erst anheben, wenn das Ziel mindestens so viel höher liegt (Hysterese)
 
 MEAN_KEYS = ("temp_c", "rh", "fan_rpm")
@@ -609,6 +610,30 @@ class CloudError(Exception):
     pass
 
 
+def clean_grow_card(card: Any) -> dict | None:
+    """Nur erwartete Felder mit plausiblen Typen übernehmen (Daten kommen aus der Cloud)."""
+    if not isinstance(card, dict):
+        return None
+    num = lambda v: v if isinstance(v, (int, float)) and not isinstance(v, bool) else None  # noqa: E731
+    out: dict[str, Any] = {
+        "phase": str(card.get("phase") or "")[:20],
+        "week": num(card.get("week")),
+        "day": num(card.get("day")),
+        "unit": str(card.get("unit") or "mS/cm")[:8],
+        "water": None,
+        "ec": [],
+    }
+    w = card.get("water")
+    if isinstance(w, dict) and num(w.get("t")) is not None:
+        out["water"] = {"t": num(w.get("t")), "ml": num(w.get("ml")), "mode": "reservoir" if w.get("mode") == "reservoir" else "hand",
+                        "nutrients": w.get("nutrients") is True, "ec": num(w.get("ec")), "ph": num(w.get("ph"))}
+    for p in card.get("ec") or []:
+        if isinstance(p, list) and len(p) == 2 and num(p[0]) is not None and num(p[1]) is not None:
+            out["ec"].append([p[0], p[1]])
+    out["ec"] = out["ec"][-60:]
+    return out
+
+
 class Cloud:
     def __init__(self, url: str, anon_key: str):
         import httpx
@@ -663,6 +688,8 @@ class Bridge:
         self._next_discovery = 0.0
         self._hint_at = -1e9
         self._ignored: set[str] = set()
+        self.grow_card: dict | None = None  # Kurzinfo des Zelt-Grows aus der App (letztes Gießen, EC)
+        self._card_warned = False
 
     @property
     def paused(self) -> bool:
@@ -1092,6 +1119,19 @@ class Bridge:
             ok, err = await link.command("timer", 0, link.timer_cfg)
             log.info("Zeitumstellung: Lampen-Zeitschaltung %s neu gesetzt: %s", link.timer_cfg["start"], "ok" if ok else err)
 
+    async def grow_card_step(self) -> None:
+        """Grow-Kurzinfo aus der App holen (nur fürs Display; keine Fotos/Notizen)."""
+        if self.claimed is not True:
+            return
+        try:
+            card = await self.cloud.rpc("bridge_grow_card", {"p_token": self.cfg.token})
+        except CloudError as e:
+            if not self._card_warned:  # z. B. SQL-Block v1.7.3 noch nicht eingespielt
+                log.info("Grow-Info nicht verfügbar (%s)", e)
+                self._card_warned = True
+            return
+        self.grow_card = clean_grow_card(card)
+
     def local_status(self) -> dict:
         return {
             "t": time.time(),
@@ -1099,7 +1139,8 @@ class Bridge:
             "paused": self.paused,
             "cloud_age_s": None if self.cloud_ok_at is None else int(self._mono() - self.cloud_ok_at),
             "ntfy": self.notifier.topic if self.notifier is not None else None,
-            "devices": [l.snapshot(self.clock_skew(l)) for l in self.links.values()],
+            "grow": self.grow_card,
+            "devices":[l.snapshot(self.clock_skew(l)) for l in self.links.values()],
         }
 
     async def status_step(self) -> None:
@@ -1168,6 +1209,7 @@ class Bridge:
             self._loop("Alarme", self.alert_step, 60.0),
             self._loop("Zeitschaltung", self.timer_step, 600.0),
             self._loop("Messwerte", self.sample_step, SAMPLE_S),
+            self._loop("Grow-Info", self.grow_card_step, GROW_CARD_S),
             self._sync_loop(),
         )
 

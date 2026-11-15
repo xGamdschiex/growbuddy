@@ -551,6 +551,13 @@ function createDevicesStore() {
 			});
 		},
 
+		/** Grow-Kurzinfo fürs Pi-Display (letztes Gießen + EC-Verlauf, keine Fotos/Notizen); null löscht sie. */
+		async sendGrowCard(card: object | null): Promise<CommandResult> {
+			if (!token) return { ok: false, reason: 'offline' };
+			const { error } = await rpc('client_grow_card', { p_client: token, p_card: card });
+			return error ? { ok: false, reason: error } : { ok: true };
+		},
+
 		/** VPD-Steuerung: Ziel-Minimum in kPa, null = aus. Die Bridge führt dann rF-Max laufend nach. */
 		sendVpd(deviceKey: string, vpdMin: number | null): Promise<CommandResult> {
 			if (vpdMin !== null && !(vpdMin >= VPD_LIMITS[0] && vpdMin <= VPD_LIMITS[1])) {

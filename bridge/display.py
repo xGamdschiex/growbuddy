@@ -39,7 +39,7 @@ FONT_B = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 
 C = {"bg": (14, 21, 18), "card": (23, 34, 29), "card2": (32, 46, 39), "grid": (38, 54, 46), "fg": (232, 241, 236),
      "mut": (142, 166, 154), "ok": (61, 220, 132), "warn": (255, 176, 32), "bad": (255, 93, 93), "light": (52, 48, 22),
-     "temp": (255, 157, 92), "rh": (92, 200, 255), "vpd": (190, 140, 255), "btn": (44, 62, 53), "dis": (60, 70, 65)}
+     "temp": (255, 157, 92), "rh": (92, 200, 255), "vpd": (190, 140, 255), "ec": (255, 120, 200), "btn": (44, 62, 53), "dis": (60, 70, 65)}
 
 
 def font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
@@ -76,6 +76,56 @@ def devices(st: dict | None) -> tuple[dict, dict, str, str]:
         elif d.get("kind") == "fan":
             fan, fk = d.get("state", {}), d.get("device_key", "")
     return lamp, fan, lk, fk
+
+
+def ago(t: float, now: float) -> str:
+    s = max(0, now - t)
+    if s < 3600:
+        return f"{int(s // 60)} min"
+    if s < 48 * 3600:
+        return f"{int(s // 3600)} h"
+    return f"{int(s // 86400)} T"
+
+
+def ec_unit_label(unit: str | None) -> str:
+    return {"mS/cm": "mS/cm", "µS/cm": "µS/cm", "ppm500": "ppm", "ppm700": "ppm700"}.get(unit or "mS/cm", "mS/cm")
+
+
+def grow_line(card: dict | None, now: float) -> tuple[str, str]:
+    """Kopf der Übersicht: (Phase/Woche, letztes Gießen) aus der App."""
+    if not card:
+        return "Keine Grow-Info", "Zelt in der App einem Grow zuordnen"
+    title = ""
+    if card.get("phase"):
+        wk = f" · Woche {card['week']} Tag {card['day']}" if card.get("week") and card.get("day") else ""
+        title = f"{card['phase']}{wk}"
+    parts = []
+    w = card.get("water")
+    if w:
+        txt = f"Gegossen vor {ago(w['t'], now)}"
+        ml = w.get("ml")
+        if ml:
+            vol = f"{ml / 1000:.1f} L".replace(".", ",") if ml >= 1000 else f"{int(ml)} mL"
+            txt += f" · {'Tank ' if w.get('mode') == 'reservoir' else ''}{vol}"
+        if w.get("nutrients"):
+            txt += " · gedüngt"
+        if w.get("ec") is not None:
+            txt += f" · EC {w['ec']:g}"
+        if w.get("ph") is not None:
+            txt += f" · pH {w['ph']:g}"
+        parts.append(txt)
+    else:
+        parts.append("Noch nicht gegossen")
+    return title, " · ".join(parts)
+
+
+def fit(d, text: str, font, width: float) -> str:
+    """Text auf Pixelbreite kürzen (mit …)."""
+    if d.textlength(text, font=font) <= width:
+        return text
+    while text and d.textlength(text + "…", font=font) > width:
+        text = text[:-1]
+    return text.rstrip(" ·") + "…"
 
 
 # ─── Verlauf ────────────────────────────────────────────────────────────
@@ -219,6 +269,7 @@ class App:
         self.hist, self.calib = hist, calib
         self.tab = "klima"
         self.range_h = 12
+        self.metric = "vpd"  # großer Verlauf der Übersicht: temp/rh/vpd/ec
         self.cursor: tuple[float, float] | None = None  # (Anteil 0..1, Ablauf-Zeitpunkt)
         self.draft: dict[str, dict] = {}  # "fan"/"lamp" → Entwurf der Einstellungen
         self.draft_at = 0.0
@@ -318,7 +369,7 @@ class App:
         d.text((W - 10, 6), time.strftime("%H:%M", time.localtime(now)), font=F["hb"], fill=C["fg"], anchor="ra")
 
     def draw_tabs(self, d: ImageDraw.ImageDraw) -> None:
-        tabs = [("klima", "Klima"), ("luefter", "Lüfter"), ("lampe", "Lampe"), ("system", "System")]
+        tabs = [("klima", "Übersicht"), ("luefter", "Lüfter"), ("lampe", "Lampe"), ("system", "System")]
         w = W / len(tabs)
         y0 = H - TABS
         d.rectangle((0, y0, W, H), fill=C["card"])
@@ -335,44 +386,93 @@ class App:
 
             self.buttons.append((box, go))
 
-    # ─── Reiter Klima ──
+    # ─── Reiter Übersicht ──
+    # Kopf: Phase + letztes Gießen · rechts Zeitraum. Groß: Verlauf der gewählten Messgröße (Standard VPD).
+    # Rechts 4 Kacheln (Temp, rF, VPD, EC) mit aktuellem Wert + Ø – Tippen wechselt den großen Verlauf.
     def draw_klima(self, d, st, lamp, fan, lk, fk, now) -> None:
         fan_on = fan.get("online") is True and st is not None and st["age"] <= 30
         t_cur, rh_cur = (fan.get("temp_c"), fan.get("rh")) if fan_on else (None, None)
         v_cur = vpd(t_cur, rh_cur) if t_cur is not None and rh_cur is not None else None
-        avg = self.hist.vpd_avg(now)
-        # Bereichswahl
-        for i, hrs in enumerate((6, 12, 24)):
-            box = (W - 10 - (3 - i) * 52, TOP + 2, W - 10 - (3 - i) * 52 + 46, TOP + 30)
-            self.button(d, box, f"{hrs} h", lambda _x, _y, h=hrs: setattr(self, "range_h", h) or setattr(self, "cursor", None),
-                        fill=C["card2"] if self.range_h == hrs else C["btn"], f="sb", color=C["ok"] if self.range_h == hrs else C["fg"])
-        d.text((10, TOP + 8), f"Ø VPD 24 h: {avg:.2f} kPa" if avg is not None else "Ø VPD 24 h: –", font=F["sb"], fill=C["vpd"])
-        pts = [p for p in self.hist.points if p[0] > now - self.range_h * 3600]
-        lights = [(p[0], p[3]) for p in pts]
-        rows = [("Temperatur", "°C", 1, C["temp"], [(p[0], p[1]) for p in pts if p[1] is not None], t_cur),
-                ("Luftfeuchte", "% rF", 1, C["rh"], [(p[0], p[2]) for p in pts if p[2] is not None], rh_cur),
-                ("VPD", "kPa", 2, C["vpd"], [(p[0], vpd(p[1], p[2])) for p in pts if p[1] is not None and p[2] is not None], v_cur)]
-        top, gap = TOP + 36, 4
-        ch = (H - TABS - 6 - top - 2 * gap) // 3
-        cur = self.cursor if self.cursor and self.cursor[1] > now else None
-        for i, (label, unit, digits, color, series, val) in enumerate(rows):
-            y = top + i * (ch + gap)
-            self.chart(d, (6, y, W - 6, y + ch), series, lights, now, color, label, val, digits, unit, cur)
-        gx0, gx1 = 6 + 96, W - 6 - 40
-
-        def pick(x, _y):
-            self.cursor = (min(1, max(0, (x - gx0) / (gx1 - gx0))), time.time() + 15)
-
-        self.buttons.append(((gx0, top, gx1, top + 3 * ch + 2 * gap), pick))
-
-    def chart(self, d, box, pts, lights, now, color, label, cur, digits, unit, cursor) -> None:
-        x0, y0, x1, y1 = box
+        card = (st or {}).get("grow")
         span = self.range_h * 3600
+        pts = [p for p in self.hist.points if p[0] > now - span]
+        lights = [(p[0], p[3]) for p in pts]
+        series = {
+            "temp": [(p[0], p[1]) for p in pts if p[1] is not None],
+            "rh": [(p[0], p[2]) for p in pts if p[2] is not None],
+            "vpd": [(p[0], vpd(p[1], p[2])) for p in pts if p[1] is not None and p[2] is not None],
+            "ec": [(p[0], p[1]) for p in (card or {}).get("ec", [])],
+        }
+        unit_ec = ec_unit_label((card or {}).get("unit"))
+        ec_digits = 2 if (card or {}).get("unit", "mS/cm") == "mS/cm" else 0
+        meta = {  # Titel, Einheit, Stellen, Farbe, aktueller Wert
+            "temp": ("Temperatur", "°C", 1, C["temp"], t_cur),
+            "rh": ("Luftfeuchte", "%", 1, C["rh"], rh_cur),
+            "vpd": ("VPD", "kPa", 2, C["vpd"], v_cur),
+            "ec": ("EC", unit_ec, ec_digits, C["ec"], series["ec"][-1][1] if series["ec"] else None),
+        }
+
+        # Kopfzeile: Phase + letztes Gießen
+        title, detail = grow_line(card, now)
+        tw = (W - 10 - 3 * 50 - 6 if self.metric != "ec" else W - 10) - 10
+        d.text((10, TOP + 1), fit(d, title, F["sb"], tw), font=F["sb"], fill=C["fg"] if card else C["mut"])
+        d.text((10, TOP + 18), fit(d, detail, F["xs"], tw), font=F["xs"], fill=C["mut"])
+        if self.metric != "ec":
+            for i, hrs in enumerate((6, 12, 24)):
+                box = (W - 10 - (3 - i) * 50, TOP + 2, W - 10 - (3 - i) * 50 + 44, TOP + 30)
+                self.button(d, box, f"{hrs} h", lambda _x, _y, h=hrs: setattr(self, "range_h", h) or setattr(self, "cursor", None),
+                            fill=C["card2"] if self.range_h == hrs else C["btn"], f="sb", color=C["ok"] if self.range_h == hrs else C["fg"])
+
+        top, bottom = TOP + 36, H - TABS - 6
+        side_x = W - 142
+        # Kacheln
+        gap = 4
+        th = (bottom - top - 3 * gap) // 4
+        for i, key in enumerate(("temp", "rh", "vpd", "ec")):
+            label, unit, digits, color, cur = meta[key]
+            y = top + i * (th + gap)
+            box = (side_x, y, W - 6, y + th)
+            sel = self.metric == key
+            d.rounded_rectangle(box, radius=9, fill=C["card2"] if sel else C["card"])
+            if sel:
+                d.rounded_rectangle((box[0], box[1] + 6, box[0] + 4, box[3] - 6), radius=2, fill=color)
+            d.text((box[0] + 10, y + 5), label, font=F["xs"], fill=C["mut"])
+            vals = [v for _, v in series[key]]
+            if key == "ec":
+                sub = f"vor {ago(series['ec'][-1][0], now)}" if series["ec"] else ""
+            else:
+                sub = f"Ø {sum(vals) / len(vals):.{digits}f}" if vals else ""
+            d.text((box[2] - 8, y + 5), sub, font=F["xs"], fill=C["mut"], anchor="ra")
+            d.text((box[0] + 10, box[3] - 5), "–" if cur is None else f"{cur:.{digits}f}", font=F["mb"], fill=color, anchor="ls")
+            d.text((box[2] - 8, box[3] - 6), unit, font=F["xs"], fill=C["mut"], anchor="rs")
+
+            def choose(_x, _y, k=key):
+                self.metric, self.cursor = k, None
+
+            self.buttons.append((box, choose))
+
+        # Großer Verlauf
+        label, unit, digits, color, _cur = meta[self.metric]
+        box = (6, top, side_x - 6, bottom)
+        cur = self.cursor if self.cursor and self.cursor[1] > now else None
+        if self.metric == "ec":
+            pts_ec = series["ec"]
+            t0 = pts_ec[0][0] if pts_ec else now - 7 * 86400
+            ec_span = max(now - t0, 86400) * 1.04
+            empty = ("Keine EC-Messungen im Grow" if card else "Kein Grow zugeordnet (App → Geräte)")
+            self.big_chart(d, box, pts_ec, [], now, ec_span, color, f"EC ({unit}) · Check-ins", digits, cur,
+                           dots=True, gap_s=None, empty=empty, date_axis=True)
+        else:
+            vals = [v for _, v in series[self.metric]]
+            avg = f" · Ø {sum(vals) / len(vals):.{digits}f} {unit}" if vals else ""
+            self.big_chart(d, box, series[self.metric], lights, now, span, color, f"{label}{avg}", digits, cur)
+
+    def big_chart(self, d, box, pts, lights, now, span, color, title, digits, cursor, *, dots=False, gap_s=GAP_S,
+                  empty="Verlauf wird gesammelt …", date_axis=False) -> None:
+        x0, y0, x1, y1 = box
         d.rounded_rectangle(box, radius=9, fill=C["card"])
-        d.text((x0 + 8, y0 + 5), label, font=F["xs"], fill=C["mut"])
-        d.text((x0 + 8, y1 - 6), "–" if cur is None else f"{cur:.{digits}f}", font=F["val"], fill=color, anchor="ls")
-        d.text((x0 + 8, y0 + 20), unit, font=F["xs"], fill=C["mut"])
-        gx0, gx1, gy0, gy1 = x0 + 96, x1 - 40, y0 + 6, y1 - 6
+        d.text((x0 + 8, y0 + 5), title, font=F["sb"], fill=color)
+        gx0, gx1, gy0, gy1 = x0 + 8, x1 - 40, y0 + 26, y1 - 20
 
         def gx(t):
             return gx0 + (t - (now - span)) / span * (gx1 - gx0)
@@ -383,12 +483,15 @@ class App:
         for frac in (0.25, 0.5, 0.75):
             x = gx0 + frac * (gx1 - gx0)
             d.line((x, gy0, x, gy1), fill=C["grid"])
-        if len(pts) < 2:
-            d.text(((gx0 + gx1) / 2, (gy0 + gy1) / 2), "Verlauf wird gesammelt …", font=F["xs"], fill=C["mut"], anchor="mm")
+        fmt = (lambda t: time.strftime("%d.%m.", time.localtime(t))) if date_axis else (lambda t: time.strftime("%H:%M", time.localtime(t)))
+        for frac, anchor in ((0, "la"), (0.5, "ma"), (1, "ra")):
+            d.text((gx0 + frac * (gx1 - gx0), gy1 + 4), fmt(now - span + frac * span), font=F["xs"], fill=C["mut"], anchor=anchor)
+        if len(pts) < (1 if dots else 2):
+            d.text(((gx0 + gx1) / 2, (gy0 + gy1) / 2), empty, font=F["s"], fill=C["mut"], anchor="mm")
             return
         vals = [v for _, v in pts]
         lo, hi = min(vals), max(vals)
-        pad = max((hi - lo) * 0.1, 0.5 * 10 ** -digits * 5)
+        pad = max((hi - lo) * 0.1, 0.5 * 10 ** -digits * 5, abs(hi) * 0.02)
         lo, hi = lo - pad, hi + pad
 
         def gy(v):
@@ -396,24 +499,32 @@ class App:
 
         seg, prev = [], None
         for t, v in pts:
-            if prev is not None and t - prev > GAP_S:
+            if gap_s is not None and prev is not None and t - prev > gap_s:
                 if len(seg) > 1:
-                    d.line(seg, fill=color, width=2)
+                    d.line(seg, fill=color, width=3)
                 seg = []
             seg.append((gx(t), gy(v)))
             prev = t
         if len(seg) > 1:
-            d.line(seg, fill=color, width=2)
+            d.line(seg, fill=color, width=3 if not dots else 2)
+        if dots:
+            for t, v in pts:
+                d.ellipse((gx(t) - 3, gy(v) - 3, gx(t) + 3, gy(v) + 3), fill=color)
         d.text((x1 - 6, gy0), f"{max(vals):.{digits}f}", font=F["xs"], fill=C["mut"], anchor="ra")
         d.text((x1 - 6, gy1), f"{min(vals):.{digits}f}", font=F["xs"], fill=C["mut"], anchor="rd")
+
+        def pick(x, _y):
+            self.cursor = (min(1, max(0, (x - gx0) / (gx1 - gx0))), time.time() + 15)
+
+        self.buttons.append(((gx0, gy0, gx1, gy1), pick))
         if cursor:
             t_at = now - span + cursor[0] * span
             near = min(pts, key=lambda p: abs(p[0] - t_at))
-            if abs(near[0] - t_at) < GAP_S:
+            if dots or abs(near[0] - t_at) < GAP_S:
                 cx = gx(near[0])
                 d.line((cx, gy0, cx, gy1), fill=C["fg"], width=1)
-                d.ellipse((cx - 4, gy(near[1]) - 4, cx + 4, gy(near[1]) + 4), fill=color)
-                txt = f"{near[1]:.{digits}f} · {time.strftime('%H:%M', time.localtime(near[0]))}"
+                d.ellipse((cx - 5, gy(near[1]) - 5, cx + 5, gy(near[1]) + 5), fill=color)
+                txt = f"{near[1]:.{digits}f} · {fmt(near[0]) if date_axis else time.strftime('%H:%M', time.localtime(near[0]))}"
                 tw = d.textlength(txt, font=F["sb"])
                 tx = min(max(cx - tw / 2, gx0), gx1 - tw)
                 d.rectangle((tx - 3, gy0, tx + tw + 3, gy0 + 17), fill=C["card2"])

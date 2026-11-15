@@ -1637,3 +1637,53 @@ $$;
 
 revoke execute on function public.client_ramp(text, text, integer, integer, integer) from public, anon, authenticated;
 grant execute on function public.client_ramp(text, text, integer, integer, integer) to anon, authenticated;
+
+-- ═══ v1.7.3: Grow-Kurzinfo fürs Pi-Display ══════════════════════════════
+-- Die App schickt für den Grow, der im Zelt steht, eine kleine Zusammenfassung: letztes Gießen
+-- (Zeit, Menge, gedüngt, EC/pH) und die gemessenen EC-Werte der Check-ins. Keine Fotos, keine Notizen.
+-- Wird überschrieben (nur der letzte Stand) und mit der Bridge gelöscht.
+alter table device_bridges add column if not exists grow_card jsonb;
+
+create or replace function public.client_grow_card(p_client text, p_card jsonb)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_bridge uuid := public.device_client_bridge(p_client);
+begin
+  if p_card is not null and (jsonb_typeof(p_card) <> 'object' or length(p_card::text) > 16000) then
+    raise exception 'invalid card';
+  end if;
+  update public.device_bridges set grow_card = p_card where id = v_bridge;
+end;
+$$;
+
+revoke execute on function public.client_grow_card(text, jsonb) from public, anon, authenticated;
+grant execute on function public.client_grow_card(text, jsonb) to anon, authenticated;
+
+create or replace function public.bridge_grow_card(p_token text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_card jsonb;
+  v_found boolean;
+begin
+  if p_token is null or length(p_token) < 32 or length(p_token) > 200 then
+    raise exception 'invalid token';
+  end if;
+  select b.grow_card, true into v_card, v_found from public.device_bridges b
+   where b.token_hash = encode(sha256(convert_to(p_token, 'UTF8')), 'hex');
+  if v_found is null then
+    raise exception 'unknown bridge';
+  end if;
+  return v_card;
+end;
+$$;
+
+revoke execute on function public.bridge_grow_card(text) from public, anon, authenticated;
+grant execute on function public.bridge_grow_card(text) to anon, authenticated;

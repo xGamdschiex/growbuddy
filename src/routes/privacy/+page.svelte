@@ -68,10 +68,11 @@
 		</p>
 		<ul class="text-sm space-y-1 list-disc list-inside text-gb-text-muted leading-relaxed">
 			<li>Klima-Messwerte (Temperatur, Luftfeuchte), Status von Lampe/Abluft, Schaltbefehle</li>
+			<li>Für den Grow, der dem Zelt zugeordnet ist, eine Kurzinfo fürs Zelt-Display: Phase/Woche, letztes Gießen (Zeitpunkt, Menge, gedüngt, EC/pH) und gemessene EC-Werte — nur der letzte Stand, wird überschrieben</li>
 			<li>Ein zufälliges Geräte-Token (nur als Hash gespeichert) — <strong>kein Konto, keine E-Mail</strong></li>
 		</ul>
 		<p class="text-xs text-gb-text-muted">
-			<strong>Grows, Check-ins und Fotos bleiben immer lokal.</strong><br />
+			<strong>Fotos, Notizen und alle übrigen Grow- und Check-in-Daten bleiben immer lokal.</strong><br />
 			<strong>Rechtsgrundlage:</strong> Art. 6 Abs. 1 lit. b DSGVO (Bereitstellung der Geräte-Funktion).<br />
 			<strong>Speicherort:</strong> Supabase EU (Frankfurt am Main, Deutschland).<br />
 			<strong>Speicherdauer:</strong> Messwerte max. 400 Tage; alles wird gelöscht, sobald das letzte Gerät entkoppelt ist.

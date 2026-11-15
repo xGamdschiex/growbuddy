@@ -16,6 +16,7 @@
 	import { onMount } from 'svelte';
 	import { logger } from '$lib/utils/logger';
 	import { startVpdFollow } from '$lib/utils/vpd-follow';
+	import { startGrowCardSync } from '$lib/utils/grow-card';
 	import { shouldShowBackupReminder, markReminderShown } from '$lib/utils/backup-reminder';
 
 	let { children }: { children: Snippet } = $props();
@@ -28,6 +29,7 @@
 		// Persistenten Speicher anfragen → OS verdrängt lokale Daten/Fotos nicht (Durability)
 		try { navigator.storage?.persist?.(); } catch { /* nicht unterstützt */ }
 		startVpdFollow(); // VPD-Ziel der Bridge folgt der Grow-Phase (nur wenn Geräte-Daten abgerufen werden)
+		startGrowCardSync(); // Grow-Kurzinfo (letztes Gießen, EC) fürs Pi-Display
 		const subs = [
 			onboardingStore.subscribe(v => onboarding = v),
 			growStore.subscribe(v => growState = v),

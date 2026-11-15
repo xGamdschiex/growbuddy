@@ -403,6 +403,22 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         await self.bridge.vpd_step()  # Mindestabstand: noch nicht erneut senden
         self.assertEqual(len(self.backend.conns[FAN].written), n)
 
+    async def test_grow_card_is_cleaned(self):
+        self.bridge.claimed = True
+        self.cloud.replies = [{"phase": "Veg", "week": 5, "day": 2, "unit": "ppm500", "notes": "geheim",
+                               "water": {"t": 1800000000, "ml": 1500, "mode": "x", "nutrients": True, "ec": 900, "ph": 5.9},
+                               "ec": [[1, 800], ["x", 1], [2, 900]]}]
+        await self.bridge.grow_card_step()
+        card = self.bridge.grow_card
+        self.assertNotIn("notes", card)
+        self.assertEqual(card["water"]["mode"], "hand")
+        self.assertEqual(card["ec"], [[1, 800], [2, 900]])
+        self.cloud.replies = [None]
+        await self.bridge.grow_card_step()
+        self.assertIsNone(self.bridge.grow_card)
+        self.cloud.fail = br.CloudError("Could not find the function")
+        await self.bridge.grow_card_step()  # SQL fehlt → still weiter
+
     async def test_vpd_step_hysteresis(self):
         await self.connect_all()
         fan = self.bridge.links[FAN_ID]
