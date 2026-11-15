@@ -4,6 +4,11 @@
 	import { t } from '$lib/i18n';
 	import { onMount } from 'svelte';
 	import RangeMeter from '$lib/components/RangeMeter.svelte';
+	import { devicesStore, INITIAL_DEVICES_STATE, linkedGrowId } from '$lib/stores/devices';
+	import type { DevicesState } from '$lib/stores/devices';
+	import { activeGrows } from '$lib/stores/grow';
+	import type { Grow } from '$lib/stores/grow';
+	import { AREA_KEY, DEFAULT_PPF, PPF_KEY, areaFromSpace, estimateDLI, estimatePPFD, readNumber, writeNumber } from '$lib/utils/lamp-dli';
 
 	let tr: (k: string, opts?: Record<string, string | number>) => string = $state((k: string) => k);
 
@@ -15,6 +20,28 @@
 	let ppfd = $state(600);
 	let hours = $state(18);
 	let phase: string = $state('vegetative');
+
+	// v1.6.6: Schätzung aus der eigenen Lampe (Pi-Bridge): Ziel-Helligkeit + Zeitschaltung + Zeltfläche
+	let dev = $state<DevicesState>(INITIAL_DEVICES_STATE);
+	let active = $state<Grow[]>([]);
+	onMount(() => {
+		const subs = [devicesStore.subscribe((v) => (dev = v)), activeGrows.subscribe((v) => (active = v)), devicesStore.start()];
+		return () => subs.forEach((u) => u());
+	});
+	let lamp = $derived(dev.gate === 'ok' ? dev.devices.find((d) => d.kind === 'lamp' && d.timerCfg) ?? null : null);
+	let tentGrow = $derived(active.find((g) => g.id === linkedGrowId(dev, active.map((x) => x.id))) ?? null);
+	let ppf100 = $state(readNumber(PPF_KEY, DEFAULT_PPF));
+	let areaCm = $state(readNumber(AREA_KEY, 0));
+	let area = $derived(areaCm > 0 ? areaCm / 10_000 : (areaFromSpace(tentGrow?.space) ?? 1.44));
+	let lampLevel = $derived(lamp?.rampCfg?.level ?? lamp?.level ?? 0);
+	let lampPpfd = $derived(estimatePPFD(ppf100, lampLevel, area));
+	let lampDli = $derived(lamp?.timerCfg ? estimateDLI(ppf100, area, lamp.timerCfg.minutes, lampLevel, lamp.rampCfg?.rise ?? 0, lamp.rampCfg?.set ?? 0) : null);
+
+	function useLamp() {
+		if (!lamp?.timerCfg) return;
+		ppfd = Math.round(lampPpfd / 10) * 10;
+		hours = Math.round(lamp.timerCfg.minutes / 60);
+	}
 
 	let dli = $derived(calcDLI(ppfd, hours));
 	let target = $derived(DLI_TARGETS[phase]);
@@ -39,6 +66,40 @@
 		<h1 class="text-xl font-bold">{tr('dli.title')}</h1>
 		<p class="text-gb-text-muted text-sm">{tr('dli.subtitle')}</p>
 	</div>
+
+	<!-- Aus der eigenen Lampe (Schätzung) -->
+	{#if lamp?.timerCfg}
+		<div class="bg-gb-surface rounded-2xl p-4 space-y-3">
+			<div class="flex items-center justify-between gap-2">
+				<p class="font-semibold">💡 {tr('dli.lamp_title')}</p>
+				<span class="text-[11px] text-gb-text-muted">{tr('dli.lamp_estimate')}</span>
+			</div>
+			<div class="grid grid-cols-2 gap-2 text-center">
+				<div>
+					<p class="text-2xl font-bold">{Math.round(lampPpfd)}</p>
+					<p class="text-[11px] text-gb-text-muted">PPFD µmol/m²/s · {lampLevel} %</p>
+				</div>
+				<div>
+					<p class="text-2xl font-bold text-gb-green">{lampDli !== null ? lampDli.toFixed(1) : '–'}</p>
+					<p class="text-[11px] text-gb-text-muted">DLI mol/m²/{tr('dli.day')} · {lamp.timerCfg.minutes / 60} h</p>
+				</div>
+			</div>
+			<div class="grid grid-cols-2 gap-2">
+				<label class="text-xs text-gb-text-muted">{tr('dli.lamp_ppf')}
+					<input type="number" min="100" max="3000" step="10" value={ppf100}
+						onchange={(e) => { const v = Number(e.currentTarget.value); if (v >= 100 && v <= 3000) { ppf100 = v; writeNumber(PPF_KEY, v); } }}
+						class="mt-1 w-full bg-gb-bg border border-gb-border rounded-lg px-3 text-sm text-gb-text" style="min-height:40px" />
+				</label>
+				<label class="text-xs text-gb-text-muted">{tr('dli.lamp_area')}
+					<input type="text" inputmode="numeric" placeholder={tentGrow?.space || '120x120'}
+						onchange={(e) => { const a = areaFromSpace(e.currentTarget.value); areaCm = a ? a * 10_000 : 0; writeNumber(AREA_KEY, areaCm || 0); }}
+						class="mt-1 w-full bg-gb-bg border border-gb-border rounded-lg px-3 text-sm text-gb-text" style="min-height:40px" />
+				</label>
+			</div>
+			<p class="text-[11px] text-gb-text-muted">{tr('dli.lamp_note', { area: area.toFixed(2) })}</p>
+			<button type="button" onclick={useLamp} class="w-full bg-gb-surface-2 rounded-xl text-sm font-medium" style="min-height:44px">{tr('dli.lamp_use')}</button>
+		</div>
+	{/if}
 
 	<!-- DLI Ergebnis -->
 	<div class="bg-gb-surface rounded-2xl p-6 text-center">

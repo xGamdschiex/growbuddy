@@ -15,6 +15,7 @@
 	import { classifyValue } from '$lib/utils/phase-targets';
 	import type { MetricKey } from '$lib/utils/phase-targets';
 	import { lightPlanHint } from '$lib/utils/light-plan';
+	import { DEFAULT_PPF, PPF_KEY, areaFromSpace, estimateDLI, readNumber } from '$lib/utils/lamp-dli';
 	import { hapticLight, hapticSuccess, hapticError } from '$lib/utils/haptic';
 	import ClimateChart from '$lib/components/ClimateChart.svelte';
 
@@ -129,6 +130,13 @@
 			{/if}
 
 			{#if lamp?.timerCfg}
+				{@const lvl = lamp.rampCfg?.level ?? lamp.level ?? 0}
+				{@const area = areaFromSpace(grow.space)}
+				{#if area}
+					<a href="/tools/dli" class="block text-xs text-gb-text-muted hover:text-gb-green">
+						☀️ {tr('tent.dli', { dli: estimateDLI(readNumber(PPF_KEY, DEFAULT_PPF), area, lamp.timerCfg.minutes, lvl, lamp.rampCfg?.rise ?? 0, lamp.rampCfg?.set ?? 0).toFixed(1) })}
+					</a>
+				{/if}
 				<p class="text-xs text-gb-text-muted">
 					💡 {tr('devices.timer_now', { start: lamp.timerCfg.start, end: timerEnd(lamp.timerCfg), on: `${lamp.timerCfg.minutes / 60} h`.replace('.', ','), off: `${(1440 - lamp.timerCfg.minutes) / 60} h`.replace('.', ',') })}
 				</p>

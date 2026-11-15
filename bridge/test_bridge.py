@@ -311,6 +311,19 @@ class LinkTest(unittest.IsolatedAsyncioTestCase):
         self.fan.check_vpd_issue(5000.0)
         self.assertIsNone(self.fan.vpd_issue)
 
+    async def test_drying_mode_sets_and_restores_limits(self):
+        saved = []
+        self.fan.on_auto = lambda: saved.append((self.fan.drying, dict(self.fan.auto_cfg)))
+        self.fan.vpd_min = 0.9
+        self.fan.auto_cfg = {"t_min": -18, "t_max": 30, "rh_min": 40, "rh_max": 58}
+        self.assertEqual(await self.fan.command("auto", 0, {"drying": True}), (True, None))
+        self.assertEqual(self.fan.conn.written[-1], f"55|0|32527|{FAN_ID}|1|0,70|40,62|0".encode())
+        self.assertEqual((self.fan.drying, self.fan.vpd_min, self.fan.snapshot()["state"]["drying"]), (True, None, True))
+        self.assertEqual(await self.fan.command("auto", 0, {"drying": False}), (True, None))
+        self.assertEqual(self.fan.conn.written[-1], f"55|0|32527|{FAN_ID}|1|0,86|40,58|0".encode())
+        self.assertEqual((self.fan.drying, self.fan.vpd_min, self.fan.auto_cfg["rh_max"]), (False, 0.9, 58))
+        self.assertEqual([s[0] for s in saved], [True, False])
+
     async def test_actions_with_side_effects_never_write(self):
         self.assertEqual(await self.fan.command("power", 0), (False, "unsupported"))  # würde die Automatik abschalten
         self.assertEqual(await self.lamp.command("level", 50), (False, "unsupported"))  # würde die Zeitschaltung abschalten
@@ -451,11 +464,11 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
     async def test_alerts_after_delay_and_all_clear(self):
         await self.connect_all()
         fan = self.bridge.links[FAN_ID]
-        self.backend.conns[FAN].on_data(status(FAN_ID, temp="31.5"))
+        self.backend.conns[FAN].on_data(status(FAN_ID, temp="41"))
         await self.bridge.alert_step()
         self.assertEqual(self.bridge.sent_alerts, [])  # erst nach 10 min
         self.mono.t += br.ALERT_CLIMATE_S
-        self.backend.conns[FAN].on_data(status(FAN_ID, temp="31.5"))
+        self.backend.conns[FAN].on_data(status(FAN_ID, temp="41"))
         self.backend.conns[LAMP].on_data(status(LAMP_ID))
         await self.bridge.alert_step()
         self.assertEqual([a[0] for a in self.bridge.sent_alerts], ["Zelt zu heiß"])
@@ -464,7 +477,7 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         fan.vpd_issue = {"kind": "humid", "since": 0}
         self.backend.conns[FAN].on_data(status(FAN_ID, temp="24"))
         await self.bridge.alert_step()
-        self.assertEqual([a[0] for a in self.bridge.sent_alerts], ["Zelt zu heiß", "VPD nicht haltbar", "Wieder in Ordnung"])
+        self.assertEqual([a[0] for a in self.bridge.sent_alerts], ["Zelt zu heiß", "Wieder in Ordnung"])  # VPD nie per Push
 
     async def test_offline_alert_not_during_pause(self):
         await self.connect_all()
