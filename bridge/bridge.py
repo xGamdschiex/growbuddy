@@ -59,6 +59,9 @@ CLOCK_RETRY_S = 600.0
 MAX_DEVICES = 4
 TZ_NAME = os.environ.get("GB_TZ", "Europe/Berlin")  # Ortszeit der Lampen-Zeitschaltung (Gerät rechnet in UTC)
 VPD_STEP_S = 60.0  # so oft prüft die VPD-Steuerung
+VPD_TOLERANCE = 0.05  # kPa unter dem Ziel gilt noch als gehalten
+VPD_DRY = 1.6  # kPa: darüber "sehr trocken" (kann die Abluft nicht beheben)
+VPD_ISSUE_S = 1200.0  # erst nach 20 min melden
 RAMP_STEP_S = 15.0  # Sonnenauf-/-untergang + Lampen-Wächter
 LOCAL_PORT =int(os.environ.get("GB_LOCAL_PORT", "8765"))  # Steuerung vom Zelt-Display, nur 127.0.0.1
 VPD_MIN_GAP_S = 300.0  # frühestens so oft wird rF-Max neu an den Lüfter geschickt
@@ -300,6 +303,9 @@ class DeviceLink:
         self.auto_cfg: dict[str, int] | None = dict(mh.AUTO_DEFAULT) if caps.get("auto") else None
         self.vpd_min: float | None = None  # VPD-Steuerung aktiv, wenn gesetzt
         self.vpd_sent_at = -1e9
+        # VPD nicht haltbar: {"kind": "humid"|"dry", "since": Unix-Zeit}, erst nach VPD_ISSUE_S gemeldet
+        self.vpd_issue: dict | None = None
+        self._vpd_off: tuple[str, float] | None = None
         # Lampe: Zeitschaltung in Ortszeit + zuletzt ans Gerät gesendeter UTC-Start (für Sommer-/Winterzeit)
         self.timer_cfg: dict | None = dict(mh.TIMER_DEFAULT) if caps.get("timer") else None
         self.timer_utc: str | None = None
@@ -389,6 +395,7 @@ class DeviceLink:
             state["rpm"] = st.rpm if st else None
             state["auto_cfg"] = self.auto_cfg
             state["vpd_min"] = self.vpd_min
+            state["vpd_issue"] = self.vpd_issue
         if self.timer_cfg is not None:
             state["timer_cfg"] = self.timer_cfg
         if self.ramp_cfg is not None:
@@ -411,6 +418,22 @@ class DeviceLink:
             finally:
                 self._last_write = self._mono()
         return None
+
+    def check_vpd_issue(self, now: float) -> None:
+        """Merkt sich, wenn die VPD-Steuerung ihr Ziel dauerhaft nicht hält (zu feucht) oder es sehr trocken ist."""
+        st = self.status if self.fresh else None
+        if self.vpd_min is None or st is None or st.temp_c is None or st.rh is None:
+            self._vpd_off, self.vpd_issue = None, None
+            return
+        v = mh.vpd(st.temp_c, st.rh)
+        kind = "humid" if v < self.vpd_min - VPD_TOLERANCE else "dry" if v > VPD_DRY else None
+        if kind is None:
+            self._vpd_off, self.vpd_issue = None, None
+            return
+        if self._vpd_off is None or self._vpd_off[0] != kind:
+            self._vpd_off = (kind, now)
+        if now - self._vpd_off[1] >= VPD_ISSUE_S:
+            self.vpd_issue = {"kind": kind, "since": int(self._vpd_off[1])}
 
     async def lamp_level(self, pct: int) -> tuple[bool, str | None]:
         """Nur für Sonnenauf-/-untergang: Lampe dimmen (schaltet die Zeitschaltung ab!) – nur wenn sie AN ist."""
@@ -938,6 +961,8 @@ class Bridge:
     async def status_step(self) -> None:
         """Status atomar in eine Datei schreiben (Display-Dienst liest sie)."""
         self._watchdog()
+        for link in self.links.values():
+            link.check_vpd_issue(time.time())
         if not self.status_file.parent.is_dir():
             return
         tmp = self.status_file.with_suffix(".tmp")

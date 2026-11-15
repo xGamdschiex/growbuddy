@@ -13,6 +13,7 @@
 	import Lightbox from '$lib/components/Lightbox.svelte';
 	import CheckInForm from '$lib/components/CheckInForm.svelte';
 	import HealthCard from '$lib/components/HealthCard.svelte';
+	import TentGrowCard from '$lib/components/TentGrowCard.svelte';
 	import HarvestPredictModal from '$lib/components/HarvestPredictModal.svelte';
 	import Card from '$lib/components/ui/Card.svelte';
 	import StatTile from '$lib/components/ui/StatTile.svelte';
@@ -409,6 +410,7 @@
 				</div>
 				<p class="text-[11px] text-gb-text-muted mt-1">Heutige Position · für Calc + Check-in</p>
 			</div>
+			<TentGrowCard {grow} phase={pos.phase} />
 		{/if}
 
 		<!-- AutoPot-Fahrplan (Eintopfen → +5 Air Domes → +8 Tankbetrieb) — Meilenstein-Hinweise -->

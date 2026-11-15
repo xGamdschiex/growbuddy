@@ -11,7 +11,7 @@
 		<p class="font-bold text-lg text-gb-green">Alle Funktionen frei</p>
 		<p class="text-sm text-gb-text-muted leading-relaxed">
 			GrowBuddy ist für dich und deine Freunde — kein Abo, keine Limits.
-			Unbegrenzte Grows, AI-Pflanzen-Doktor, alle Düngerlinien, erweiterte Charts und
+			Unbegrenzte Grows, Zelt-Steuerung über die Pi-Bridge, alle Düngerlinien, erweiterte Charts und
 			Reminder sind freigeschaltet.
 		</p>
 	</div>

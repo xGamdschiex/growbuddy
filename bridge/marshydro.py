@@ -166,6 +166,11 @@ def _svp(t: float) -> float:
     return 0.6108 * 2.718281828459045 ** (17.27 * t / (t + 237.3))
 
 
+def vpd(temp_c: float, rh: float, leaf_offset: float = -2.0) -> float:
+    """Wie calcVPD in der App (Blatt 2 °C kühler als Luft)."""
+    return _svp(temp_c + leaf_offset) - _svp(temp_c) * rh / 100
+
+
 def rh_for_vpd(temp_c: float, vpd_min: float, leaf_offset: float = -2.0) -> int:
     """Höchste rF, bei der der VPD (Blatt 2 °C kühler, wie in der App) noch ≥ vpd_min ist."""
     rh = (_svp(temp_c + leaf_offset) - vpd_min) / _svp(temp_c) * 100

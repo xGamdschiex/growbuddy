@@ -295,6 +295,11 @@
 			{#if d.kind === 'fan' && d.rpm !== null}
 				<p class="text-xs text-gb-text-muted">{tr('devices.rpm', { rpm: d.rpm })}</p>
 			{/if}
+			{#if d.kind === 'fan' && d.vpdIssue}
+				<p class="text-sm bg-gb-warning/10 border border-gb-warning/30 text-gb-warning rounded-lg p-3">
+					⚠️ {tr(d.vpdIssue.kind === 'humid' ? 'tent.vpd_humid' : 'tent.vpd_dry', { since: `${Math.max(1, Math.round((dev.now - d.vpdIssue.since) / 60))} min` })}
+				</p>
+			{/if}
 
 			{#if d.kind === 'fan' && d.caps.auto && d.autoCfg}
 				{@const cfg = autoDraft ?? d.autoCfg}

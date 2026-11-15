@@ -89,6 +89,8 @@ export interface DeviceInfo {
 	rampCfg: RampCfg | null;
 	/** VPD-Steuerung (Bridge führt rF-Max nach): Ziel-Minimum in kPa, null = aus */
 	vpdMin: number | null;
+	/** VPD-Ziel seit ≥ 20 min nicht gehalten: zu feucht / sehr trocken (meldet die Bridge) */
+	vpdIssue: { kind: 'humid' | 'dry'; since: number } | null;
 	/** Lampen-Zeitschaltung in Ortszeit (die Lampe meldet sie nicht selbst zurück) */
 	timerCfg: TimerCfg | null;
 	/** Zuletzt gesetzte Automatik-Grenzen (Gerät meldet sie nicht selbst zurück) */
@@ -160,6 +162,22 @@ export const INITIAL_DEVICES_STATE: DevicesState = {
 export const CLIENT_KEY = 'growbuddy_device_client';
 const POLL_MS = 3000;
 const PENDING_TIMEOUT_MS = 25_000;
+
+/**
+ * Welcher Grow steht im Zelt der Bridge? Fest zugeordnet (bridge.growId, gilt für alle gekoppelten Geräte),
+ * sonst implizit der einzige aktive Grow.
+ */
+export function linkedGrowId(s: DevicesState, activeGrowIds: string[]): string | null {
+	if (!s.bridge) return null;
+	if (s.bridge.growId) return activeGrowIds.includes(s.bridge.growId) ? s.bridge.growId : null;
+	return activeGrowIds.length === 1 ? activeGrowIds[0] : null;
+}
+
+/** Aktuelle Sensorwerte des Lüfters (null, wenn nicht frisch) */
+export function liveClimate(s: DevicesState): { temp: number; rh: number } | null {
+	const fan = s.devices.find((d) => d.kind === 'fan');
+	return fan?.online && fan.tempC !== null && fan.rh !== null ? { temp: fan.tempC, rh: fan.rh } : null;
+}
 
 export function pendingKey(deviceKey: string, action: DeviceAction): string {
 	return `${deviceKey}:${action}`;
@@ -270,6 +288,7 @@ function mapDevice(raw: any, bridgeUp: boolean): DeviceInfo {
 		},
 		autoCfg: parseAuto(st.auto_cfg),
 		vpdMin: num(st.vpd_min),
+		vpdIssue: (st.vpd_issue?.kind === 'humid' || st.vpd_issue?.kind === 'dry') && typeof st.vpd_issue?.since === 'number' ? { kind: st.vpd_issue.kind, since: st.vpd_issue.since } : null,
 		timerCfg: parseTimer(st.timer_cfg),
 		rampCfg: parseRamp(st.ramp_cfg),
 		rpm: num(st.rpm),

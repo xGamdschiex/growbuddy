@@ -11,7 +11,8 @@
 	 *
 	 * Persistenz + Sync passieren im Component (growStore + syncStore), danach `onDone()`.
 	 */
-	import { growStore } from '$lib/stores/grow';
+	import { growStore, activeGrows } from '$lib/stores/grow';
+	import { devicesStore, linkedGrowId, liveClimate } from '$lib/stores/devices';
 	import { xpStore } from '$lib/stores/xp';
 	import { streakStore, currentStreak, streakMultiplier } from '$lib/stores/streak';
 	import { toastStore } from '$lib/stores/toast';
@@ -129,6 +130,28 @@
 	let ciPhotos = $state<string[]>(init.photos);
 	let ciMore = $state(init.more);
 	let ciPrefilled = $state(init.prefilled);
+
+	// v1.6.4: Neuer Check-in im Zelt-Grow → Temp/RH live vom Sensor der Pi-Bridge (solange nicht von Hand geändert)
+	let sensorFilled = $state(false);
+	let climateTouched = false;
+	onMount(() => {
+		if (editingCi) return;
+		const unsubs = [
+			devicesStore.subscribe((s) => {
+				if (climateTouched) return;
+				let active: Grow[] = [];
+				activeGrows.subscribe((g) => (active = g))();
+				if (linkedGrowId(s, active.map((g) => g.id)) !== grow.id) return;
+				const live = liveClimate(s);
+				if (!live) return;
+				ciTemp = Math.round(live.temp * 10) / 10;
+				ciRh = Math.round(live.rh);
+				sensorFilled = true;
+			}),
+			devicesStore.start(),
+		];
+		return () => unsubs.forEach((u) => u());
+	});
 	let compressing = $state(false);
 	// v1.4.8: Success-Burst beim Submit (kurze ✓-Animation vor onDone)
 	let submitSuccess = $state(false);
@@ -399,16 +422,16 @@
 	<div class="ci-card">
 		<div class="ci-sec-head">
 			<span class="ci-sec-title">Klima</span>
-			<span class="ci-sec-hint">{ciPrefilled ? '↺ aus letztem Check-in' : 'Temp · RH → VPD'}</span>
+			<span class="ci-sec-hint">{sensorFilled ? '📡 live vom Zelt-Sensor' : ciPrefilled ? '↺ aus letztem Check-in' : 'Temp · RH → VPD'}</span>
 		</div>
 		<div class="ci-grid2 ci-mb10">
 			<label class="ci-field">
 				<span class="ci-field-label">{tr('checkin.temp')}</span>
-				<input class="ci-input" type="number" step="0.5" min="0" max="50" placeholder="25" bind:value={ciTemp} />
+				<input class="ci-input" type="number" step="0.5" min="0" max="50" placeholder="25" bind:value={ciTemp} oninput={() => { climateTouched = true; sensorFilled = false; }} />
 			</label>
 			<label class="ci-field">
 				<span class="ci-field-label">{tr('checkin.rh')}</span>
-				<input class="ci-input" type="number" step="1" min="0" max="100" placeholder="60" bind:value={ciRh} />
+				<input class="ci-input" type="number" step="1" min="0" max="100" placeholder="60" bind:value={ciRh} oninput={() => { climateTouched = true; sensorFilled = false; }} />
 			</label>
 		</div>
 		<div class="ci-card2 ci-vpd">

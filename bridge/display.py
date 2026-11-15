@@ -308,6 +308,10 @@ class App:
             dot, msg = C["warn"], "Cloud offline"
         else:
             dot, msg = C["ok"], "online"
+            issue = devices(st)[1].get("vpd_issue")
+            if issue:  # VPD-Steuerung hält ihr Ziel seit ≥ 20 min nicht
+                mins = max(1, int((time.time() - issue.get("since", time.time())) / 60))
+                dot, msg = C["warn"], f"VPD {'zu feucht' if issue.get('kind') == 'humid' else 'sehr trocken'} seit {mins} min"
         x = 10 + int(d.textlength("GrowBuddy", font=F["hb"])) + 10
         d.ellipse((x, 11, x + 10, 21), fill=dot)
         d.text((x + 16, 8), msg, font=F["s"], fill=C["mut"])

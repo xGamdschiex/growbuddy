@@ -16,11 +16,11 @@
 - SvelteKit 2 + Svelte 5 (Runes: `$state`, `$derived`, `$effect`)
 - Tailwind CSS 4 mit `@theme` Design-Tokens (gb-green, gb-surface, gb-bg etc.)
 - TypeScript, adapter-static, Auslieferung nur als Android-APK (Vercel/Web-Version abgeschaltet 2026-11-14)
-- PWA mit manifest.json + Service Worker (stale-while-revalidate)
-- Supabase: Auth (Magic Link + Google OAuth) + DB (grows, checkins mit RLS)
-- Gemini 2.0 Flash: AI Plant Doctor (Vision API, Pro-Feature)
-- Stripe: Payment Links für Pro-Abo (4.99€/mo, 39.99€/yr)
-- Capacitor: Für zukünftige Android APK
+- Lokal-only: Grows, Check-ins, Fotos nur auf dem Gerät (localStorage + IndexedDB), kein Login/Konto
+- Einzige Ausnahme Supabase: Geräte-Relay (Pi-Bridge ↔ App) per Geräte-Token, RPCs `client_*`/`bridge_*` in `supabase-schema.sql` (SQL spielt der Nutzer im SQL Editor ein)
+- Pi-Bridge in `bridge/` (Python: bridge.py, marshydro.py, display.py, test_bridge.py) – steuert Mars-Hydro-Lampe/-Lüfter per BLE
+- Capacitor Android-App `app.growbuddy.de.next` („GrowBuddy Next“)
+- Kein Gemini, kein Stripe mehr (`stores/pro.ts` ist Altlast: `isPro` immer true)
 
 ## Store-Pattern (Svelte 5 Runes)
 
@@ -83,9 +83,8 @@ Nur Android-APK (`app.growbuddy.de.next`): Vite-Build → `npx cap sync android`
 | File | Export | Zweck |
 |------|--------|-------|
 | `grow.ts` | `growStore`, `activeGrows`, `harvestedGrows` | Grows + Check-ins (localStorage) |
-| `auth.ts` | `authStore`, `isLoggedIn`, `currentUser` | Supabase Auth (Magic Link + Google) |
-| `sync.ts` | `syncStore`, `syncStatus` | Cloud-Sync Push/Pull zu Supabase |
-| `pro.ts` | `proStore`, `isPro`, `limits`, `TIER_LIMITS` | Free/Pro/CSC Tier-System |
+| `devices.ts` | `devicesStore`, `linkedGrowId`, `liveClimate` | Pi-Bridge: Status, Befehle, Verlauf, Kopplung (Geräte-Token) |
+| `pro.ts` | `isPro` (immer true) | Altlast, nur noch Imports |
 | `xp.ts` | `xpStore`, `currentLevel`, `xpProgress` | XP, Level, Achievements |
 | `toast.ts` | `toastStore` | UI-Notifications |
 | `onboarding.ts` | `onboardingStore` | Onboarding-Flow State |
@@ -102,19 +101,18 @@ Nur Android-APK (`app.growbuddy.de.next`): Vite-Build → `npx cap sync android`
 ### Routen
 | Route | Zweck |
 |-------|-------|
-| `/` | Dashboard (Quick Actions, Active Grows) |
+| `/` | Dashboard (Zelt live + Klima-Graph, Active Grows) |
+| `/tools/devices` | Geräte: Lampe/Abluft, Grenzen, VPD-Steuerung, Zeitschaltung, Sonnenauf/-untergang, Kopplung |
 | `/grow` | Grow-Liste + `/grow/new` + `/grow/[id]` |
 | `/calc` | Düngerrechner (Pro-Gate: max 2 Feedlines free) |
 | `/tools` | Tool-Übersicht |
 | `/tools/vpd` | VPD-Rechner |
 | `/tools/dli` | DLI-Rechner |
 | `/tools/dry` | Trocknungs-Timer |
-| `/tools/doctor` | AI Plant Doctor (Pro-Feature) |
 | `/guide/ipm` | IPM Guide (8 Schädlinge, kein Neem) |
 | `/guide/training` | Training Guide (7 Techniken) |
-| `/pro` | Pro-Abo + Beta-Code (GROWBUDDY2026) |
-| `/profile` | XP, Achievements, Settings, Auth, Cloud-Sync |
-| `/auth/callback` | OAuth Redirect Handler |
+| `/pro` | „Alles freigeschaltet“ (Altlast) |
+| `/profile` | XP, Achievements, Backup |
 | `/onboarding` | 4 Slides + Experience + Goal |
 | `/legal` | Impressum + Datenschutz |
 

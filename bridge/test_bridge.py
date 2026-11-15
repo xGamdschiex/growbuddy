@@ -298,6 +298,19 @@ class LinkTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.fan.command("vpd", 0, {"vpd_min": None}), (True, None))
         self.assertIsNone(self.fan.snapshot()["state"]["vpd_min"])
 
+    async def test_vpd_issue_reported_after_20_min(self):
+        self.fan.check_vpd_issue(1000.0)
+        self.assertIsNone(self.fan.vpd_issue)  # VPD-Steuerung aus → nie
+        self.fan.vpd_min = 1.0  # 22 °C / 58,9 % → ~0,78 kPa: zu feucht
+        self.fan.check_vpd_issue(1000.0)
+        self.assertIsNone(self.fan.vpd_issue)
+        self.fan.check_vpd_issue(1000.0 + br.VPD_ISSUE_S)
+        self.assertEqual(self.fan.vpd_issue, {"kind": "humid", "since": 1000})
+        self.assertEqual(self.fan.snapshot()["state"]["vpd_issue"], {"kind": "humid", "since": 1000})
+        self.fan.vpd_min = 0.6  # Ziel erreicht → Meldung weg
+        self.fan.check_vpd_issue(5000.0)
+        self.assertIsNone(self.fan.vpd_issue)
+
     async def test_actions_with_side_effects_never_write(self):
         self.assertEqual(await self.fan.command("power", 0), (False, "unsupported"))  # würde die Automatik abschalten
         self.assertEqual(await self.lamp.command("level", 50), (False, "unsupported"))  # würde die Zeitschaltung abschalten

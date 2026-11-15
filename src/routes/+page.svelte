@@ -12,7 +12,7 @@
 	import { phaseStyle } from '$lib/utils/phase-colors';
 	import { summarizeStrains } from '$lib/utils/grow-strains';
 	import { phaseHex, growProgressPct } from '$lib/utils/grow-progress';
-	import { devicesStore, INITIAL_DEVICES_STATE } from '$lib/stores/devices';
+	import { devicesStore, INITIAL_DEVICES_STATE, linkedGrowId } from '$lib/stores/devices';
 	import type { DevicesState } from '$lib/stores/devices';
 	import { calcVPD } from '$lib/data/science';
 	import ClimateChart from '$lib/components/ClimateChart.svelte';
@@ -163,6 +163,15 @@
 				{#if lamp?.online}💡 {lamp.on ? `${tr('devices.on')} ${lamp.level ?? '–'} %` : tr('devices.off')}{/if}
 				{#if fan?.online} · 🌀 {fan.level ?? '–'} % · {fan.on ? `${fan.rpm ?? '–'} U/min` : tr('devices.fan_idle')}{/if}
 			</p>
+			{@const tentGrow = active.find((g) => g.id === linkedGrowId(dev, active.map((x) => x.id)))}
+			{#if tentGrow}
+				<a href="/grow/{tentGrow.id}" class="block text-[11px] text-gb-text-muted mt-1 truncate hover:text-gb-green">🌱 {tentGrow.name}</a>
+			{/if}
+			{#if fan?.vpdIssue}
+				<p class="text-xs bg-gb-warning/10 border border-gb-warning/30 text-gb-warning rounded-lg p-2 mt-2">
+					⚠️ {tr(fan.vpdIssue.kind === 'humid' ? 'tent.vpd_humid' : 'tent.vpd_dry', { since: `${Math.max(1, Math.round((dev.now - fan.vpdIssue.since) / 60))} min` })}
+				</p>
+			{/if}
 			<div class="mt-3 pt-3 border-t border-gb-border">
 				<ClimateChart {dev} {tr} compact />
 			</div>

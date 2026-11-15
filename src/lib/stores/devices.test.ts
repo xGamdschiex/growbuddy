@@ -8,7 +8,7 @@ import { get } from 'svelte/store';
 const h = vi.hoisted(() => ({ rpc: vi.fn() }));
 vi.mock('@supabase/supabase-js', () => ({ createClient: () => ({ rpc: h.rpc }) }));
 
-import { devicesStore, newClientToken, pendingKey, timerEnd } from './devices';
+import { devicesStore, linkedGrowId, liveClimate, newClientToken, pendingKey, timerEnd } from './devices';
 
 const NOW = 1_800_000_000;
 function poll(over: Record<string, unknown> = {}, commands: unknown[] = []) {
@@ -188,6 +188,17 @@ describe('devicesStore', () => {
 		h.rpc.mockResolvedValueOnce(poll({}, [{ id: 'cmd-t', status: 'done', error: null }]));
 		expect(await devicesStore.sendTimer('L1', { start: '06:00', minutes: 720 })).toEqual({ ok: true });
 		expect(h.rpc).toHaveBeenCalledWith('client_timer', { p_client: token, p_device_key: 'L1', p_start: '06:00', p_minutes: 720 });
+	});
+
+	it('Zelt-Grow: fest zugeordnet, sonst einziger aktiver Grow', async () => {
+		await pair();
+		const s = get(devicesStore);
+		expect(linkedGrowId(s, ['g1'])).toBe('g1');
+		expect(linkedGrowId(s, ['g1', 'g2'])).toBeNull();
+		const assigned = { ...s, bridge: { ...s.bridge!, growId: 'g2' } };
+		expect(linkedGrowId(assigned, ['g1', 'g2'])).toBe('g2');
+		expect(linkedGrowId(assigned, ['g1'])).toBeNull(); // zugeordneter Grow nicht mehr aktiv
+		expect(liveClimate(s)).toEqual({ temp: 24.5, rh: 58 });
 	});
 
 	it('Lichtende aus Start + Dauer', () => {
