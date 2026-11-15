@@ -34,6 +34,7 @@ GAP_S = 6 * SAMPLE_S
 W, H = 480, 320
 TOP, TABS = 30, 46  # Kopfzeile, Reiterleiste unten
 ROW, STEP = 40, 44  # Einstellungszeilen
+IDLE_S = 120  # ohne Berührung zurück zur Übersicht
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 FONT_B = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 
@@ -270,6 +271,7 @@ class App:
         self.tab = "klima"
         self.range_h = 12
         self.metric = "vpd"  # großer Verlauf der Übersicht: temp/rh/vpd/ec
+        self.last_touch = time.time()
         self.cursor: tuple[float, float] | None = None  # (Anteil 0..1, Ablauf-Zeitpunkt)
         self.draft: dict[str, dict] = {}  # "fan"/"lamp" → Entwurf der Einstellungen
         self.draft_at = 0.0
@@ -299,6 +301,7 @@ class App:
         threading.Thread(target=run, daemon=True).start()
 
     def tap(self, raw: tuple[int, int], st: dict | None) -> None:
+        self.last_touch = time.time()
         if self.cal_raws is not None:
             self.cal_raws.append(raw)
             if len(self.cal_raws) == 3:
@@ -327,6 +330,10 @@ class App:
         if self.cal_raws is not None:
             self.draw_calibration(d)
             return img
+        # 2 min ohne Berührung → zurück zur Übersicht, nicht übernommene Änderungen verwerfen
+        if now - self.last_touch > IDLE_S and not self.busy and (self.tab != "klima" or self.draft):
+            self.tab, self.cursor = "klima", None
+            self.draft.clear()
         self.draw_header(d, st, now)
         lamp, fan, lk, fk = devices(st)
         getattr(self, f"draw_{self.tab}")(d, st, lamp, fan, lk, fk, now)
@@ -369,25 +376,84 @@ class App:
         d.text((W - 10, 6), time.strftime("%H:%M", time.localtime(now)), font=F["hb"], fill=C["fg"], anchor="ra")
 
     def draw_tabs(self, d: ImageDraw.ImageDraw) -> None:
-        tabs = [("klima", "Übersicht"), ("luefter", "Lüfter"), ("lampe", "Lampe"), ("system", "System")]
+        tabs = [("klima", "Übersicht", "chart"), ("luefter", "Abluft", "fan"), ("lampe", "Lampe", "bulb"), ("system", "System", "gear")]
         w = W / len(tabs)
         y0 = H - TABS
         d.rectangle((0, y0, W, H), fill=C["card"])
-        for i, (key, label) in enumerate(tabs):
+        for i, (key, label, ic) in enumerate(tabs):
             box = (int(i * w) + 4, y0 + 4, int((i + 1) * w) - 4, H - 4)
             sel = self.tab == key
             if sel:
                 d.rounded_rectangle(box, radius=9, fill=C["card2"])
                 d.line((box[0] + 16, H - 6, box[2] - 16, H - 6), fill=C["ok"], width=3)
-            d.text(((box[0] + box[2]) / 2, (box[1] + box[3]) / 2 - 1), label, font=F["mb"], fill=C["fg"] if sel else C["mut"], anchor="mm")
+            col = C["fg"] if sel else C["mut"]
+            tw = d.textlength(label, font=F["sb"])
+            cx = (box[0] + box[2]) / 2
+            x_ic = cx - (tw + 24) / 2 + 9
+            icon(d, ic, x_ic, (box[1] + box[3]) / 2 - 1, C["ok"] if sel else C["mut"])
+            d.text((x_ic + 15, (box[1] + box[3]) / 2 - 1), label, font=F["sb"], fill=col, anchor="lm")
 
             def go(_x, _y, k=key):
                 self.tab, self.cursor = k, None
 
             self.buttons.append((box, go))
 
+    # ─── Bausteine ──
+    def panel(self, d, box, title: str | None = None) -> None:
+        d.rounded_rectangle(box, radius=10, fill=C["card"])
+        if title:
+            d.text((box[0] + 10, box[1] + 6), title, font=F["xs"], fill=C["mut"])
+
+    def gauge(self, d, cx, cy, r, frac: float | None, color, big: str, small: str) -> None:
+        """Halbkreis-Anzeige (270°) mit Wert in der Mitte."""
+        bb = (cx - r, cy - r, cx + r, cy + r)
+        d.arc(bb, 135, 405, fill=C["grid"], width=10)
+        if frac is not None and frac > 0:
+            d.arc(bb, 135, 135 + 270 * min(1.0, frac), fill=color, width=10)
+        d.text((cx, cy - 4), big, font=F["l"], fill=C["fg"], anchor="mm")
+        d.text((cx, cy + 18), small, font=F["xs"], fill=C["mut"], anchor="mm")
+
+    def stepper(self, d, x0, y, label, value_txt, minus, plus, *, enabled=True, note=None) -> None:
+        r = W - 6
+        d.rounded_rectangle((x0, y, r, y + ROW), radius=9, fill=C["card"])
+        col = C["fg"] if enabled else C["mut"]
+        if note:
+            d.text((x0 + 10, y + 4), label, font=F["s"], fill=col, anchor="la")
+            d.text((x0 + 10, y + 23), note, font=F["xs"], fill=C["warn"], anchor="la")
+        else:
+            d.text((x0 + 10, y + ROW / 2), label, font=F["s"], fill=col, anchor="lm")
+        self.button(d, (r - 158, y + 3, r - 116, y + ROW - 3), "−", minus, active=enabled and minus is not None, f="l")
+        d.text((r - 79, y + ROW / 2), value_txt, font=F["mb"], fill=col, anchor="mm")
+        self.button(d, (r - 43, y + 3, r - 3, y + ROW - 3), "+", plus, active=enabled and plus is not None, f="l")
+
+    def edit(self, kind: str, base: dict, key: str, delta: float, lo: float, hi: float, digits: int = 0) -> callable:
+        def fn(_x, _y):
+            cur = dict(self.draft.get(kind) or base)
+            v = round(min(hi, max(lo, cur[key] + delta)), digits) if digits else int(min(hi, max(lo, cur[key] + delta)))
+            cur[key] = v
+            self.draft[kind] = cur
+            self.draft_at = time.time()
+
+        return fn
+
+    def bottom_row(self, d, x0, kind: str, changed: bool, send, hint: str) -> None:
+        """Unten rechts: bei Änderungen Verwerfen/Übernehmen, sonst ein Hinweis."""
+        y = H - TABS - 42
+        if not changed:
+            d.text((x0 + 4, y + 18), fit(d, hint, F["xs"], W - 10 - x0), font=F["xs"], fill=C["mut"], anchor="lm")
+            return
+        mid = x0 + (W - 6 - x0) * 0.42
+        self.button(d, (x0, y, mid - 3, y + 36), "Verwerfen", lambda _x, _y: self.draft.pop(kind, None), f="sb")
+        self.button(d, (mid + 3, y, W - 6, y + 36), "Übernehmen", lambda _x, _y: send(), fill=C["ok"], color=C["bg"],
+                    active=not self.busy, f="mb")
+
+    def offline(self, d, text: str) -> None:
+        d.rounded_rectangle((40, 100, W - 40, 190), radius=12, fill=C["card"])
+        d.text((W / 2, 132), text, font=F["l"], fill=C["bad"], anchor="mm")
+        d.text((W / 2, 162), "Bridge verbindet sich neu …", font=F["s"], fill=C["mut"], anchor="mm")
+
     # ─── Reiter Übersicht ──
-    # Kopf: Phase + letztes Gießen · rechts Zeitraum. Groß: Verlauf der gewählten Messgröße (Standard VPD).
+    # Kopf: Phase + letztes Gießen. Groß: Verlauf der gewählten Messgröße (Standard VPD), Zeitraum im Verlauf.
     # Rechts 4 Kacheln (Temp, rF, VPD, EC) mit aktuellem Wert + Ø – Tippen wechselt den großen Verlauf.
     def draw_klima(self, d, st, lamp, fan, lk, fk, now) -> None:
         fan_on = fan.get("online") is True and st is not None and st["age"] <= 30
@@ -412,20 +478,12 @@ class App:
             "ec": ("EC", unit_ec, ec_digits, C["ec"], series["ec"][-1][1] if series["ec"] else None),
         }
 
-        # Kopfzeile: Phase + letztes Gießen
         title, detail = grow_line(card, now)
-        tw = (W - 10 - 3 * 50 - 6 if self.metric != "ec" else W - 10) - 10
-        d.text((10, TOP + 1), fit(d, title, F["sb"], tw), font=F["sb"], fill=C["fg"] if card else C["mut"])
-        d.text((10, TOP + 18), fit(d, detail, F["xs"], tw), font=F["xs"], fill=C["mut"])
-        if self.metric != "ec":
-            for i, hrs in enumerate((6, 12, 24)):
-                box = (W - 10 - (3 - i) * 50, TOP + 2, W - 10 - (3 - i) * 50 + 44, TOP + 30)
-                self.button(d, box, f"{hrs} h", lambda _x, _y, h=hrs: setattr(self, "range_h", h) or setattr(self, "cursor", None),
-                            fill=C["card2"] if self.range_h == hrs else C["btn"], f="sb", color=C["ok"] if self.range_h == hrs else C["fg"])
+        d.text((10, TOP + 1), fit(d, title, F["sb"], W - 20), font=F["sb"], fill=C["fg"] if card else C["mut"])
+        d.text((10, TOP + 18), fit(d, detail, F["xs"], W - 20), font=F["xs"], fill=C["mut"])
 
         top, bottom = TOP + 36, H - TABS - 6
         side_x = W - 142
-        # Kacheln
         gap = 4
         th = (bottom - top - 3 * gap) // 4
         for i, key in enumerate(("temp", "rh", "vpd", "ec")):
@@ -451,7 +509,6 @@ class App:
 
             self.buttons.append((box, choose))
 
-        # Großer Verlauf
         label, unit, digits, color, _cur = meta[self.metric]
         box = (6, top, side_x - 6, bottom)
         cur = self.cursor if self.cursor and self.cursor[1] > now else None
@@ -459,20 +516,27 @@ class App:
             pts_ec = series["ec"]
             t0 = pts_ec[0][0] if pts_ec else now - 7 * 86400
             ec_span = max(now - t0, 86400) * 1.04
-            empty = ("Keine EC-Messungen im Grow" if card else "Kein Grow zugeordnet (App → Geräte)")
-            self.big_chart(d, box, pts_ec, [], now, ec_span, color, f"EC ({unit}) · Check-ins", digits, cur,
+            empty = "Keine EC-Messungen im Grow" if card else "Kein Grow zugeordnet"
+            self.big_chart(d, box, pts_ec, [], now, ec_span, color, f"EC ({unit})", digits, cur,
                            dots=True, gap_s=None, empty=empty, date_axis=True)
         else:
             vals = [v for _, v in series[self.metric]]
-            avg = f" · Ø {sum(vals) / len(vals):.{digits}f} {unit}" if vals else ""
+            avg = f" Ø {sum(vals) / len(vals):.{digits}f}" if vals else ""
             self.big_chart(d, box, series[self.metric], lights, now, span, color, f"{label}{avg}", digits, cur)
+            # Zeitraum oben rechts im Verlauf
+            for i, hrs in enumerate((24, 12, 6)):
+                bx1 = box[2] - 6 - i * 42
+                b = (bx1 - 38, box[1] + 4, bx1, box[1] + 28)
+                sel = self.range_h == hrs
+                self.button(d, b, f"{hrs}h", lambda _x, _y, h=hrs: setattr(self, "range_h", h) or setattr(self, "cursor", None),
+                            fill=C["card2"] if sel else C["btn"], f="xs" if not sel else "sb", color=C["ok"] if sel else C["fg"])
 
     def big_chart(self, d, box, pts, lights, now, span, color, title, digits, cursor, *, dots=False, gap_s=GAP_S,
                   empty="Verlauf wird gesammelt …", date_axis=False) -> None:
         x0, y0, x1, y1 = box
         d.rounded_rectangle(box, radius=9, fill=C["card"])
-        d.text((x0 + 8, y0 + 5), title, font=F["sb"], fill=color)
-        gx0, gx1, gy0, gy1 = x0 + 8, x1 - 40, y0 + 26, y1 - 20
+        d.text((x0 + 8, y0 + 8), title, font=F["sb"], fill=color)
+        gx0, gx1, gy0, gy1 = x0 + 8, x1 - 40, y0 + 34, y1 - 20
 
         def gx(t):
             return gx0 + (t - (now - span)) / span * (gx1 - gx0)
@@ -516,7 +580,7 @@ class App:
         def pick(x, _y):
             self.cursor = (min(1, max(0, (x - gx0) / (gx1 - gx0))), time.time() + 15)
 
-        self.buttons.append(((gx0, gy0, gx1, gy1), pick))
+        self.buttons.insert(0, ((gx0, gy0, gx1, gy1), pick))  # hinter den Zeitraum-Knöpfen
         if cursor:
             t_at = now - span + cursor[0] * span
             near = min(pts, key=lambda p: abs(p[0] - t_at))
@@ -524,84 +588,66 @@ class App:
                 cx = gx(near[0])
                 d.line((cx, gy0, cx, gy1), fill=C["fg"], width=1)
                 d.ellipse((cx - 5, gy(near[1]) - 5, cx + 5, gy(near[1]) + 5), fill=color)
-                txt = f"{near[1]:.{digits}f} · {fmt(near[0]) if date_axis else time.strftime('%H:%M', time.localtime(near[0]))}"
+                txt = f"{near[1]:.{digits}f} · {fmt(near[0])}"
                 tw = d.textlength(txt, font=F["sb"])
                 tx = min(max(cx - tw / 2, gx0), gx1 - tw)
                 d.rectangle((tx - 3, gy0, tx + tw + 3, gy0 + 17), fill=C["card2"])
                 d.text((tx, gy0 + 1), txt, font=F["sb"], fill=C["fg"])
 
-    # ─── Einstellungs-Zeilen ──
-    def stepper(self, d, y, label, value_txt, minus, plus, *, enabled=True, note=None) -> None:
-        d.rounded_rectangle((8, y, W - 8, y + ROW), radius=9, fill=C["card"])
-        if note:
-            d.text((18, y + 3), label, font=F["m"], fill=C["fg"] if enabled else C["mut"], anchor="la")
-            d.text((18, y + 23), note, font=F["xs"], fill=C["warn"], anchor="la")
-        else:
-            d.text((18, y + ROW / 2), label, font=F["m"], fill=C["fg"] if enabled else C["mut"], anchor="lm")
-        self.button(d, (W - 186, y + 3, W - 140, y + ROW - 3), "−", minus, active=enabled and minus is not None, f="l")
-        d.text((W - 95, y + ROW / 2), value_txt, font=F["mb"], fill=C["fg"] if enabled else C["mut"], anchor="mm")
-        self.button(d, (W - 54, y + 3, W - 10, y + ROW - 3), "+", plus, active=enabled and plus is not None, f="l")
-
-    def edit(self, kind: str, base: dict, key: str, delta: float, lo: float, hi: float, digits: int = 0) -> callable:
-        def fn(_x, _y):
-            cur = dict(self.draft.get(kind) or base)
-            v = round(min(hi, max(lo, cur[key] + delta)), digits) if digits else int(min(hi, max(lo, cur[key] + delta)))
-            cur[key] = v
-            self.draft[kind] = cur
-            self.draft_at = time.time()
-
-        return fn
-
-    def apply_row(self, d, kind: str, changed: bool, send) -> None:
-        if not changed:
-            return
-        y = H - TABS - 41
-        self.button(d, (8, y, 160, y + 36), "Verwerfen", lambda _x, _y: self.draft.pop(kind, None), f="sb")
-        self.button(d, (W - 200, y, W - 8, y + 36), "Übernehmen", lambda _x, _y: send(), fill=C["ok"], color=C["bg"],
-                    active=not self.busy, f="mb")
-
-    # ─── Reiter Lüfter ──
+    # ─── Reiter Abluft ──
     def draw_luefter(self, d, st, lamp, fan, lk, fk, now) -> None:
         if fan.get("online") is not True:
-            d.text((W / 2, 140), "Abluft nicht erreichbar", font=F["l"], fill=C["bad"], anchor="mm")
+            self.offline(d, "Abluft nicht erreichbar")
             return
         auto = fan.get("auto_cfg") or {"t_min": -18, "t_max": 38, "rh_min": 40, "rh_max": 60}
         base = {"level": fan.get("level") or 25, **auto, "vpd_on": fan.get("vpd_min") is not None,
                 "vpd": fan.get("vpd_min") if fan.get("vpd_min") is not None else 0.8}
         dr = self.draft.get("fan") or base
-        run = f"läuft {fan.get('rpm') or 0} U/min" if fan.get("on") else "Standby"
-        d.text((12, TOP + 6), f"Abluft: {run} · {fan.get('temp_c', '–')} °C · {fan.get('rh', '–')} %", font=F["sb"], fill=C["mut"])
-        if fan.get("mode") == "cmd":
-            d.text((W - 12, TOP + 6), "HANDBETRIEB", font=F["sb"], fill=C["warn"], anchor="ra")
-        y = TOP + 24
-        self.stepper(d, y, "Stufe", f"{dr['level']} %", self.edit("fan", base, "level", -5, 25, 100),
+        # Links: Zustand
+        lp = (6, TOP + 6, 150, H - TABS - 6)
+        self.panel(d, lp)
+        cx = (lp[0] + lp[2]) / 2
+        lvl = fan.get("level")
+        self.gauge(d, cx, lp[1] + 62, 46, (lvl or 0) / 100 if fan.get("on") else 0, C["ok"],
+                   f"{lvl} %" if lvl is not None else "–", "Stufe")
+        mode = "Handbetrieb" if fan.get("mode") == "cmd" else ("Automatik" if fan.get("on") else "Standby")
+        d.text((cx, lp[1] + 128), f"{fan.get('rpm') or 0} U/min", font=F["mb"], fill=C["fg"], anchor="mm")
+        d.text((cx, lp[1] + 150), mode, font=F["sb"], fill=C["warn"] if mode == "Handbetrieb" else C["ok"], anchor="mm")
+        t, rh = fan.get("temp_c"), fan.get("rh")
+        d.text((cx, lp[1] + 180), f"{t:.1f} °C" if t is not None else "– °C", font=F["sb"], fill=C["temp"], anchor="mm")
+        d.text((cx, lp[1] + 200), f"{rh:.1f} % rF" if rh is not None else "– % rF", font=F["sb"], fill=C["rh"], anchor="mm")
+        # Rechts: Einstellungen
+        x0 = 156
+        y = TOP + 6
+        self.stepper(d, x0, y, "Stufe", f"{dr['level']} %", self.edit("fan", base, "level", -5, 25, 100),
                      self.edit("fan", base, "level", 5, 25, 100))
-        self.stepper(d, y + STEP, "Feuchte max.", f"{dr['rh_max']} %", self.edit("fan", base, "rh_max", -1, dr["rh_min"] + 2, 95),
+        self.stepper(d, x0, y + STEP, "Feuchte max.", f"{dr['rh_max']} %", self.edit("fan", base, "rh_max", -1, dr["rh_min"] + 2, 95),
                      self.edit("fan", base, "rh_max", 1, dr["rh_min"] + 2, 95), enabled=not dr["vpd_on"],
                      note="von VPD geführt" if dr["vpd_on"] else None)
-        self.stepper(d, y + 2 * STEP, "Temperatur max.", f"{dr['t_max']} °C", self.edit("fan", base, "t_max", -1, dr["t_min"] + 2, 45),
+        self.stepper(d, x0, y + 2 * STEP, "Temp. max.", f"{dr['t_max']} °C", self.edit("fan", base, "t_max", -1, dr["t_min"] + 2, 45),
                      self.edit("fan", base, "t_max", 1, dr["t_min"] + 2, 45))
-        # VPD-Zeile mit Schalter
         yv = y + 3 * STEP
-        d.rounded_rectangle((8, yv, W - 8, yv + ROW), radius=9, fill=C["card"])
+        r = W - 6
+        d.rounded_rectangle((x0, yv, r, yv + ROW), radius=9, fill=C["card"])
 
         def toggle(_x, _y):
             cur = dict(self.draft.get("fan") or base)
             cur["vpd_on"] = not cur["vpd_on"]
             self.draft["fan"] = cur
+            self.draft_at = time.time()
 
-        sw = (18, yv + 8, 66, yv + 32)
-        d.rounded_rectangle(sw, radius=12, fill=C["ok"] if dr["vpd_on"] else C["dis"])
-        kx = sw[2] - 22 if dr["vpd_on"] else sw[0] + 2
-        d.ellipse((kx, sw[1] + 2, kx + 20, sw[3] - 2), fill=C["fg"])
-        self.buttons.append(((8, yv, 190, yv + ROW), toggle))
-        d.text((76, yv + ROW / 2), "VPD-Steuerung", font=F["m"], fill=C["fg"], anchor="lm")
+        sw = (x0 + 8, yv + 9, x0 + 52, yv + 31)
+        d.rounded_rectangle(sw, radius=11, fill=C["ok"] if dr["vpd_on"] else C["dis"])
+        kx = sw[2] - 20 if dr["vpd_on"] else sw[0] + 2
+        d.ellipse((kx, sw[1] + 2, kx + 18, sw[3] - 2), fill=C["fg"])
+        self.buttons.append(((x0, yv, r - 162, yv + ROW), toggle))
+        d.text((x0 + 60, yv + ROW / 2), "VPD", font=F["s"], fill=C["fg"], anchor="lm")
         if dr["vpd_on"]:
-            self.button(d, (W - 186, yv + 3, W - 140, yv + ROW - 3), "−", self.edit("fan", base, "vpd", -0.05, 0.4, 1.6, 2), f="l")
-            d.text((W - 95, yv + ROW / 2), f"≥ {dr['vpd']:.2f}", font=F["mb"], fill=C["fg"], anchor="mm")
-            self.button(d, (W - 54, yv + 3, W - 10, yv + ROW - 3), "+", self.edit("fan", base, "vpd", 0.05, 0.4, 1.6, 2), f="l")
-
-        changed = dr != base
+            self.button(d, (r - 158, yv + 3, r - 116, yv + ROW - 3), "−", self.edit("fan", base, "vpd", -0.05, 0.4, 1.6, 2), f="l")
+            d.text((r - 79, yv + ROW / 2), f"≥ {dr['vpd']:.2f}", font=F["mb"], fill=C["vpd"], anchor="mm")
+            self.button(d, (r - 43, yv + 3, r - 3, yv + ROW - 3), "+", self.edit("fan", base, "vpd", 0.05, 0.4, 1.6, 2), f="l")
+        else:
+            d.text((r - 79, yv + ROW / 2), "aus", font=F["mb"], fill=C["mut"], anchor="mm")
 
         def send():
             reqs = []
@@ -617,37 +663,78 @@ class App:
             self.draft.pop("fan", None)
             self.submit("Abluft", reqs)
 
-        if changed:
-            self.apply_row(d, "fan", True, send)
+        hint = f"Hochschalten ab {auto['rh_max']} % rF oder {auto['t_max']} °C"
+        self.bottom_row(d, x0, "fan", dr != base, send, hint)
 
     # ─── Reiter Lampe ──
     def draw_lampe(self, d, st, lamp, fan, lk, fk, now) -> None:
         if lamp.get("online") is not True:
-            d.text((W / 2, 140), "Lampe nicht erreichbar", font=F["l"], fill=C["bad"], anchor="mm")
+            self.offline(d, "Lampe nicht erreichbar")
             return
         timer = lamp.get("timer_cfg") or {"start": "14:00", "minutes": 1200}
         ramp = lamp.get("ramp_cfg") or {"rise": 0, "set": 0, "level": 36}
         h, m = (int(x) for x in timer["start"].split(":"))
-        end = (h * 60 + m + timer["minutes"]) % 1440
-        state = f"{'AN' if lamp.get('on') else 'AUS'} · {lamp.get('level', '–')} %"
-        mode = "Zeitschaltung aktiv" if lamp.get("mode") == "auto" else "Handbetrieb (Rampe läuft?)"
-        d.text((12, TOP + 6), f"Lampe: {state} · {mode}", font=F["sb"], fill=C["ok"] if lamp.get("on") else C["mut"])
-        d.text((12, TOP + 26), f"Licht {timer['start']}–{end // 60:02d}:{end % 60:02d} · {timer['minutes'] / 60:g} h an / "
-                               f"{(1440 - timer['minutes']) / 60:g} h aus (Zeitplan am Handy)", font=F["xs"], fill=C["mut"])
+        start = h * 60 + m
+        end = (start + timer["minutes"]) % 1440
         dr = self.draft.get("lamp") or ramp
-        y = TOP + 44
-        self.stepper(d, y, "Helligkeit (Ziel)", f"{dr['level']} %", self.edit("lamp", ramp, "level", -2, 10, 100),
+        # Links: Zustand
+        lp = (6, TOP + 6, 150, H - TABS - 6)
+        self.panel(d, lp)
+        cx = (lp[0] + lp[2]) / 2
+        on = lamp.get("on") is True
+        lvl = lamp.get("level")
+        self.gauge(d, cx, lp[1] + 62, 46, (lvl or 0) / 100 if on else 0, C["warn"],
+                   f"{lvl} %" if on and lvl is not None else "AUS", "Helligkeit" if on else "Dunkelphase")
+        manual = lamp.get("mode") != "auto"
+        d.text((cx, lp[1] + 128), "AN" if on else "AUS", font=F["mb"], fill=C["warn"] if on else C["mut"], anchor="mm")
+        d.text((cx, lp[1] + 150), "Handbetrieb" if manual else "Zeitschaltung", font=F["sb"],
+               fill=C["warn"] if manual else C["ok"], anchor="mm")
+        d.text((cx, lp[1] + 180), f"{timer['start']}–{end // 60:02d}:{end % 60:02d}", font=F["sb"], fill=C["fg"], anchor="mm")
+        d.text((cx, lp[1] + 200), f"{timer['minutes'] / 60:g} h an · {(1440 - timer['minutes']) / 60:g} h aus",
+               font=F["xs"], fill=C["mut"], anchor="mm")
+        # Rechts: Einstellungen + 24-h-Lichtband
+        x0 = 156
+        y = TOP + 6
+        self.stepper(d, x0, y, "Ziel-Helligkeit", f"{dr['level']} %", self.edit("lamp", ramp, "level", -2, 10, 100),
                      self.edit("lamp", ramp, "level", 2, 10, 100))
-        self.stepper(d, y + STEP, "Sonnenaufgang", f"{dr['rise']} min" if dr["rise"] else "aus",
+        self.stepper(d, x0, y + STEP, "Sonnenaufgang", f"{dr['rise']} min" if dr["rise"] else "aus",
                      self.edit("lamp", ramp, "rise", -5, 0, 120), self.edit("lamp", ramp, "rise", 5, 0, 120))
-        self.stepper(d, y + 2 * STEP, "Sonnenuntergang", f"{dr['set']} min" if dr["set"] else "aus",
+        self.stepper(d, x0, y + 2 * STEP, "Sonnenunterg.", f"{dr['set']} min" if dr["set"] else "aus",
                      self.edit("lamp", ramp, "set", -5, 0, 120), self.edit("lamp", ramp, "set", 5, 0, 120))
+        self.light_band(d, (x0, y + 3 * STEP, W - 6, y + 3 * STEP + ROW + 8), start, timer["minutes"], dr, now)
 
         def send():
             self.draft.pop("lamp", None)
             self.submit("Lampe", [{"action": "ramp", "device_key": lk, "params": dr}])
 
-        self.apply_row(d, "lamp", dr != ramp, send)
+        self.bottom_row(d, x0, "lamp", dr != ramp, send, "Zeitplan (Licht an/aus) wird in der App eingestellt")
+
+    def light_band(self, d, box, start: int, minutes: int, ramp: dict, now: float) -> None:
+        """24 h als Band: Licht (gelb, mit Rampen), Dunkel, Strich = jetzt."""
+        x0, y0, x1, y1 = box
+        d.rounded_rectangle(box, radius=9, fill=C["card"])
+        bx0, bx1, by0, by1 = x0 + 10, x1 - 10, y0 + 8, y0 + 26
+        dark, lit = C["card2"], C["warn"]
+        n = int(bx1 - bx0)
+        for i in range(n):
+            minute = i / n * 1440
+            rel = (minute - start) % 1440
+            if rel >= minutes:
+                f = 0.0
+            else:
+                f = 1.0
+                if ramp.get("rise") and rel < ramp["rise"]:
+                    f = rel / ramp["rise"]
+                if ramp.get("set") and rel > minutes - ramp["set"]:
+                    f = min(f, (minutes - rel) / ramp["set"])
+                f = 0.25 + 0.75 * f
+            col = tuple(int(dark[k] + (lit[k] - dark[k]) * f) for k in range(3))
+            d.line((bx0 + i, by0, bx0 + i, by1), fill=col)
+        lt = time.localtime(now)
+        xn = bx0 + (lt.tm_hour * 60 + lt.tm_min) / 1440 * n
+        d.line((xn, by0 - 3, xn, by1 + 3), fill=C["fg"], width=2)
+        for hh in (0, 6, 12, 18, 24):
+            d.text((bx0 + hh / 24 * n, by1 + 3), f"{hh}", font=F["xs"], fill=C["mut"], anchor="ma" if 0 < hh < 24 else ("la" if hh == 0 else "ra"))
 
     # ─── Reiter System ──
     def draw_system(self, d, st, lamp, fan, lk, fk, now) -> None:
@@ -657,31 +744,85 @@ class App:
             except Exception:  # noqa: BLE001
                 self._ip = ("–", now)
 
-        def ip() -> str:
-            return self._ip[0]
+        def dev_txt(x: dict) -> tuple[str, tuple]:
+            if not x.get("linked"):
+                return "getrennt", C["bad"]
+            rssi = x.get("rssi")
+            return (f"ok · {rssi} dBm" if rssi is not None else "ok"), C["ok"]
 
-        rows = [
-            ("Bridge", "läuft" if st and st["age"] < 30 else "keine Daten"),
-            ("Cloud-Abgleich", f"vor {st['cloud_age_s']} s" if st and st.get("cloud_age_s") is not None else "–"),
-            ("Gekoppelt", "ja" if st and st.get("claimed") else "nein"),
-            ("Lampe", "verbunden" if lamp.get("linked") else "nicht verbunden"),
-            ("Abluft", "verbunden" if fan.get("linked") else "nicht verbunden"),
-            ("Adresse", ip()),
-            ("ntfy", (st or {}).get("ntfy") or "aus"),
+        alive = st is not None and st["age"] < 30
+        cloud = st.get("cloud_age_s") if st else None
+        left = [
+            ("Bridge", ("läuft", C["ok"]) if alive else ("keine Daten", C["bad"])),
+            ("Cloud", (f"vor {cloud} s", C["ok"] if cloud < 120 else C["warn"]) if cloud is not None else ("–", C["mut"])),
+            ("Gekoppelt", ("ja", C["ok"]) if st and st.get("claimed") else ("nein", C["warn"])),
+            ("Lampe", dev_txt(lamp)),
+            ("Abluft", dev_txt(fan)),
         ]
-        y = TOP + 8
-        for k, v in rows:
-            d.text((16, y), k, font=F["m"], fill=C["mut"])
-            d.text((W - 16, y + 2), v, font=F["sb"] if len(v) > 20 else F["mb"], fill=C["fg"], anchor="ra")
-            y += 26
+        right = [
+            ("Adresse", (self._ip[0], C["fg"])),
+            ("CPU", (pi_temp(), C["fg"])),
+            ("Laufzeit", (uptime(), C["fg"])),
+            ("Alarme", ("ntfy an", C["ok"]) if (st or {}).get("ntfy") else ("aus", C["mut"])),
+            ("Pause", ("Bluetooth frei", C["warn"]) if (st or {}).get("paused") else ("nein", C["fg"])),
+        ]
+        half = (W - 18) / 2
+        for i, (title, rows) in enumerate((("Verbindung", left), ("Pi", right))):
+            bx0 = 6 + i * (half + 6)
+            box = (bx0, TOP + 6, bx0 + half, TOP + 152)
+            self.panel(d, box, title)
+            yy = TOP + 30
+            for k, (v, col) in rows:
+                d.text((bx0 + 10, yy), k, font=F["s"], fill=C["mut"])
+                d.text((bx0 + half - 10, yy), fit(d, v, F["sb"], half - 90), font=F["sb"], fill=col, anchor="ra")
+                yy += 24
+        if (st or {}).get("ntfy"):
+            d.text((10, TOP + 160), f"ntfy-Thema: {st['ntfy']}", font=F["xs"], fill=C["mut"])
 
         def recal(_x, _y):
             self.cal_raws = []
 
-        self.button(d, (W - 210, H - TABS - 46, W - 8, H - TABS - 8), "Touch einmessen", recal, f="sb")
+        y = H - TABS - 44
+        self.button(d, (W / 2 + 3, y, W - 6, y + 38), "Touch einmessen", recal, f="sb")
         if (st or {}).get("ntfy"):
-            self.button(d, (8, H - TABS - 46, 200, H - TABS - 8), "Test-Alarm",
+            self.button(d, (6, y, W / 2 - 3, y + 38), "Test-Alarm",
                         lambda _x, _y: self.submit("Test-Alarm", [{"action": "ntfy_test"}]), active=not self.busy, f="sb")
+
+
+def icon(d, name: str, cx: float, cy: float, col) -> None:
+    """Kleine Reiter-Symbole (ohne Symbol-Schrift)."""
+    if name == "chart":
+        for i, hgt in enumerate((6, 11, 15)):
+            x = cx - 7 + i * 6
+            d.rectangle((x, cy + 7 - hgt, x + 3, cy + 7), fill=col)
+    elif name == "fan":
+        d.ellipse((cx - 8, cy - 8, cx + 8, cy + 8), outline=col, width=2)
+        for a in (90, 210, 330):
+            r = math.radians(a)
+            d.line((cx, cy, cx + 6 * math.cos(r), cy - 6 * math.sin(r)), fill=col, width=3)
+    elif name == "bulb":
+        d.ellipse((cx - 6, cy - 9, cx + 6, cy + 3), outline=col, width=2)
+        d.rectangle((cx - 3, cy + 4, cx + 3, cy + 8), fill=col)
+    elif name == "gear":
+        for a in range(0, 360, 45):
+            r = math.radians(a)
+            d.line((cx + 5 * math.cos(r), cy + 5 * math.sin(r), cx + 9 * math.cos(r), cy + 9 * math.sin(r)), fill=col, width=3)
+        d.ellipse((cx - 6, cy - 6, cx + 6, cy + 6), outline=col, width=3)
+
+
+def pi_temp() -> str:
+    try:
+        return f"{int(Path('/sys/class/thermal/thermal_zone0/temp').read_text()) / 1000:.1f} °C"
+    except (OSError, ValueError):
+        return "–"
+
+
+def uptime() -> str:
+    try:
+        s = float(Path("/proc/uptime").read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        return "–"
+    return f"{int(s // 86400)} T {int(s % 86400 // 3600)} h" if s >= 86400 else f"{int(s // 3600)} h {int(s % 3600 // 60)} min"
 
 
 # ─── Framebuffer ────────────────────────────────────────────────────────
