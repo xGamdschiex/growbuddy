@@ -350,7 +350,7 @@ class App:
         pts = [p for p in self.hist.points if p[0] > now - self.range_h * 3600]
         lights = [(p[0], p[3]) for p in pts]
         rows = [("Temperatur", "°C", 1, C["temp"], [(p[0], p[1]) for p in pts if p[1] is not None], t_cur),
-                ("Luftfeuchte", "% rF", 0, C["rh"], [(p[0], p[2]) for p in pts if p[2] is not None], rh_cur),
+                ("Luftfeuchte", "% rF", 1, C["rh"], [(p[0], p[2]) for p in pts if p[2] is not None], rh_cur),
                 ("VPD", "kPa", 2, C["vpd"], [(p[0], vpd(p[1], p[2])) for p in pts if p[1] is not None and p[2] is not None], v_cur)]
         top, gap = TOP + 36, 4
         ch = (H - TABS - 6 - top - 2 * gap) // 3

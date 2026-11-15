@@ -545,7 +545,7 @@
 						<p class="text-xs text-gb-text-muted">{tr('devices.metric_temp')}</p>
 					</div>
 					<div>
-						<p class="text-2xl font-bold {tone('rh', rh)}">{rh !== null ? rh.toFixed(0) : '–'}<span class="text-sm font-medium">%</span></p>
+						<p class="text-2xl font-bold {tone('rh', rh)}">{rh !== null ? rh.toFixed(1) : '–'}<span class="text-sm font-medium">%</span></p>
 						<p class="text-xs text-gb-text-muted">{tr('devices.metric_rh')}</p>
 					</div>
 					<div>

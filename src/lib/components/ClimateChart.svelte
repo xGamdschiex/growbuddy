@@ -18,7 +18,7 @@
 	const BOX = { width: 320, height: compact ? 110 : 150, padX: 10, padTop: 12, padBottom: 20 };
 	const METRICS: Record<Metric, { color: string; unit: string; digits: number; label: string }> = {
 		temp: { color: CHART_COLORS.temp, unit: '°C', digits: 1, label: 'devices.metric_temp' },
-		rh: { color: CHART_COLORS.rh, unit: '%', digits: 0, label: 'devices.metric_rh' },
+		rh: { color: CHART_COLORS.rh, unit: '%', digits: 1, label: 'devices.metric_rh' },
 		vpd: { color: CHART_COLORS.vpd, unit: ' kPa', digits: 2, label: 'devices.metric_vpd' },
 	};
 	const RANGES: HistoryRange[] = ['24h', '7d', '30d'];

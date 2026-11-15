@@ -59,7 +59,7 @@
 	const BOX = { width: 320, height: 130, padX: 10, padTop: 10, padBottom: 18 };
 	const METRICS: Record<Metric, { color: string; label: string; digits: number; unit: string }> = {
 		temp: { color: CHART_COLORS.temp, label: 'devices.metric_temp', digits: 1, unit: '°C' },
-		rh: { color: CHART_COLORS.rh, label: 'devices.metric_rh', digits: 0, unit: '%' },
+		rh: { color: CHART_COLORS.rh, label: 'devices.metric_rh', digits: 1, unit: '%' },
 		vpd: { color: CHART_COLORS.vpd, label: 'devices.metric_vpd', digits: 2, unit: ' kPa' },
 	};
 	let chart = $derived.by(() => {
@@ -120,7 +120,7 @@
 							<tr class="border-t border-gb-border">
 								<td class="py-1.5 font-medium">{s.phase}</td>
 								<td class="text-center">{fmt(s.temp, 1)}</td>
-								<td class="text-center">{fmt(s.rh, 0)}</td>
+								<td class="text-center">{fmt(s.rh, 1)}</td>
 								<td class="text-center">{fmt(s.vpd, 2)}</td>
 								<td class="text-center {s.vpdInRange === null ? '' : s.vpdInRange >= 0.7 ? 'text-gb-green' : s.vpdInRange >= 0.4 ? 'text-gb-warning' : 'text-gb-danger'}">{s.vpdInRange === null ? '–' : `${Math.round(s.vpdInRange * 100)} %`}</td>
 								<td class="text-center">{s.lightHours === null ? '–' : `${s.lightHours.toFixed(1)} h`}</td>

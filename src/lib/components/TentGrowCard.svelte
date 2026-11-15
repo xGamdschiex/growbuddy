@@ -113,7 +113,7 @@
 					<p class="text-[11px] text-gb-text-muted">{tr('devices.metric_temp')}</p>
 				</div>
 				<div>
-					<p class="text-xl font-bold tabular-nums {tone('rh', live?.rh ?? null)}">{live ? live.rh.toFixed(0) : '–'}<span class="text-xs font-medium">%</span></p>
+					<p class="text-xl font-bold tabular-nums {tone('rh', live?.rh ?? null)}">{live ? live.rh.toFixed(1) : '–'}<span class="text-xs font-medium">%</span></p>
 					<p class="text-[11px] text-gb-text-muted">{tr('devices.metric_rh')}</p>
 				</div>
 				<div>

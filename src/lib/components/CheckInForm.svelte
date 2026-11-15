@@ -145,7 +145,7 @@
 				const live = liveClimate(s);
 				if (!live) return;
 				ciTemp = Math.round(live.temp * 10) / 10;
-				ciRh = Math.round(live.rh);
+				ciRh = Math.round(live.rh * 10) / 10;
 				sensorFilled = true;
 			}),
 			devicesStore.start(),
@@ -431,7 +431,7 @@
 			</label>
 			<label class="ci-field">
 				<span class="ci-field-label">{tr('checkin.rh')}</span>
-				<input class="ci-input" type="number" step="1" min="0" max="100" placeholder="60" bind:value={ciRh} oninput={() => { climateTouched = true; sensorFilled = false; }} />
+				<input class="ci-input" type="number" step="0.1" min="0" max="100" placeholder="60" bind:value={ciRh} oninput={() => { climateTouched = true; sensorFilled = false; }} />
 			</label>
 		</div>
 		<div class="ci-card2 ci-vpd">

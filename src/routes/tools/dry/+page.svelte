@@ -18,7 +18,7 @@
 		// Messwerte live vom Sensor übernehmen (statt Abtippen)
 		if (live) {
 			temp = Math.round(live.temp * 10) / 10;
-			rh = Math.round(live.rh);
+			rh = Math.round(live.rh * 10) / 10;
 		}
 	});
 
