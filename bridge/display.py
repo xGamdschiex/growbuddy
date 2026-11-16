@@ -24,6 +24,8 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
+import targets as tg
+
 STATUS = Path(os.environ.get("GB_STATUS_FILE", "/run/growbuddy-bridge/status.json"))
 HISTORY = Path(os.environ.get("GB_DISPLAY_HISTORY", str(Path.home() / ".cache" / "gb-display-history.json")))
 CALIB = Path(os.environ.get("GB_TOUCH_CALIB", str(Path.home() / ".config" / "gb-display" / "touch.json")))
@@ -40,7 +42,7 @@ FONT_B = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 
 C = {"bg": (14, 21, 18), "card": (23, 34, 29), "card2": (32, 46, 39), "grid": (38, 54, 46), "fg": (232, 241, 236),
      "mut": (142, 166, 154), "ok": (61, 220, 132), "warn": (255, 176, 32), "bad": (255, 93, 93), "light": (52, 48, 22),
-     "temp": (255, 157, 92), "rh": (92, 200, 255), "vpd": (190, 140, 255), "ec": (255, 120, 200), "btn": (44, 62, 53), "dis": (60, 70, 65)}
+     "temp": (255, 157, 92), "rh": (92, 200, 255), "vpd": (190, 140, 255), "ec": (255, 120, 200), "btn": (44, 62, 53), "dis": (60, 70, 65), "band": (34, 72, 50)}
 
 
 def font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
@@ -522,7 +524,13 @@ class App:
         else:
             vals = [v for _, v in series[self.metric]]
             avg = f" Ø {sum(vals) / len(vals):.{digits}f}" if vals else ""
-            self.big_chart(d, box, series[self.metric], lights, now, span, color, f"{label}{avg}", digits, cur)
+            kind = tg.phase_kind((card or {}).get("phase"))
+            va = fan.get("vpd_auto") or {}
+            vt = va.get("target") if va.get("on") else None
+            if vt is None:
+                vt = tg.vpd_curve(kind, tg.days_in_phase(card, now))
+            band = tg.climate_band(kind, self.metric, vt)
+            self.big_chart(d, box, series[self.metric], lights, now, span, color, f"{label}{avg}", digits, cur, band=band)
             # Zeitraum oben rechts im Verlauf
             for i, hrs in enumerate((24, 12, 6)):
                 bx1 = box[2] - 6 - i * 42
@@ -532,7 +540,7 @@ class App:
                             fill=C["card2"] if sel else C["btn"], f="xs" if not sel else "sb", color=C["ok"] if sel else C["fg"])
 
     def big_chart(self, d, box, pts, lights, now, span, color, title, digits, cursor, *, dots=False, gap_s=GAP_S,
-                  empty="Verlauf wird gesammelt …", date_axis=False) -> None:
+                  empty="Verlauf wird gesammelt …", date_axis=False, band=None) -> None:
         x0, y0, x1, y1 = box
         d.rounded_rectangle(box, radius=9, fill=C["card"])
         d.text((x0 + 8, y0 + 8), title, font=F["sb"], fill=color)
@@ -555,11 +563,18 @@ class App:
             return
         vals = [v for _, v in pts]
         lo, hi = min(vals), max(vals)
+        if band:  # Optimalband sichtbar halten
+            lo, hi = min(lo, band[0]), max(hi, band[1])
         pad = max((hi - lo) * 0.1, 0.5 * 10 ** -digits * 5, abs(hi) * 0.02)
         lo, hi = lo - pad, hi + pad
 
         def gy(v):
             return gy1 - (v - lo) / (hi - lo) * (gy1 - gy0)
+
+        if band:  # Optimalband nur in der Lichtphase (die Zielwerte gelten bei Licht)
+            for (t, on), (t2, _) in zip(lights, lights[1:] + [(now, None)]):
+                if on == 1 and t2 - t < GAP_S:
+                    d.rectangle((gx(t), gy(band[1]), gx(t2), gy(band[0])), fill=C["band"])
 
         seg, prev = [], None
         for t, v in pts:
@@ -600,8 +615,11 @@ class App:
             self.offline(d, "Abluft nicht erreichbar")
             return
         auto = fan.get("auto_cfg") or {"t_min": -18, "t_max": 38, "rh_min": 40, "rh_max": 60}
+        va = fan.get("vpd_auto") or {}
+        kind = va.get("phase")
         base = {"level": fan.get("level") or 25, **auto, "vpd_on": fan.get("vpd_min") is not None,
-                "vpd": fan.get("vpd_min") if fan.get("vpd_min") is not None else 0.8}
+                "vpd": fan.get("vpd_min") if fan.get("vpd_min") is not None else 0.8,
+                "auto_on": va.get("on") is True, "ramp": dict(va.get("ramp") or tg.RAMP_DEFAULT)}
         dr = self.draft.get("fan") or base
         # Links: Zustand
         lp = (6, TOP + 6, 150, H - TABS - 6)
@@ -621,9 +639,11 @@ class App:
         y = TOP + 6
         self.stepper(d, x0, y, "Stufe", f"{dr['level']} %", self.edit("fan", base, "level", -5, 25, 100),
                      self.edit("fan", base, "level", 5, 25, 100))
-        self.stepper(d, x0, y + STEP, "Feuchte max.", f"{dr['rh_max']} %", self.edit("fan", base, "rh_max", -1, dr["rh_min"] + 2, 95),
-                     self.edit("fan", base, "rh_max", 1, dr["rh_min"] + 2, 95), enabled=not dr["vpd_on"],
-                     note="von VPD geführt" if dr["vpd_on"] else None)
+        if dr["vpd_on"]:
+            self.auto_row(d, x0, y + STEP, base, dr, kind)
+        else:
+            self.stepper(d, x0, y + STEP, "Feuchte max.", f"{dr['rh_max']} %", self.edit("fan", base, "rh_max", -1, dr["rh_min"] + 2, 95),
+                         self.edit("fan", base, "rh_max", 1, dr["rh_min"] + 2, 95))
         self.stepper(d, x0, y + 2 * STEP, "Temp. max.", f"{dr['t_max']} °C", self.edit("fan", base, "t_max", -1, dr["t_min"] + 2, 45),
                      self.edit("fan", base, "t_max", 1, dr["t_min"] + 2, 45))
         yv = y + 3 * STEP
@@ -643,9 +663,13 @@ class App:
         self.buttons.append(((x0, yv, r - 162, yv + ROW), toggle))
         d.text((x0 + 60, yv + ROW / 2), "VPD", font=F["s"], fill=C["fg"], anchor="lm")
         if dr["vpd_on"]:
-            self.button(d, (r - 158, yv + 3, r - 116, yv + ROW - 3), "−", self.edit("fan", base, "vpd", -0.05, 0.4, 1.6, 2), f="l")
-            d.text((r - 79, yv + ROW / 2), f"≥ {dr['vpd']:.2f}", font=F["mb"], fill=C["vpd"], anchor="mm")
-            self.button(d, (r - 43, yv + 3, r - 3, yv + ROW - 3), "+", self.edit("fan", base, "vpd", 0.05, 0.4, 1.6, 2), f="l")
+            manual = not dr["auto_on"]
+            shown = dr["vpd"] if manual or va.get("target") is None else va["target"]
+            self.button(d, (r - 158, yv + 3, r - 116, yv + ROW - 3), "−", self.edit("fan", base, "vpd", -0.05, 0.4, 1.6, 2),
+                        active=manual, f="l")
+            d.text((r - 79, yv + ROW / 2), f"≥ {shown:.2f}", font=F["mb"], fill=C["vpd"], anchor="mm")
+            self.button(d, (r - 43, yv + 3, r - 3, yv + ROW - 3), "+", self.edit("fan", base, "vpd", 0.05, 0.4, 1.6, 2),
+                        active=manual, f="l")
         else:
             d.text((r - 79, yv + ROW / 2), "aus", font=F["mb"], fill=C["mut"], anchor="mm")
 
@@ -658,13 +682,58 @@ class App:
                 lim["rh_max"] = dr["rh_max"]  # bei VPD-Steuerung führt die Bridge rF-Max selbst
             if lim != auto:
                 reqs.append({"action": "auto", "device_key": fk, "params": lim})
-            if dr["vpd_on"] != base["vpd_on"] or (dr["vpd_on"] and dr["vpd"] != base["vpd"]):
+            if dr["vpd_on"] != base["vpd_on"] or (dr["vpd_on"] and not dr["auto_on"] and dr["vpd"] != base["vpd"]):
                 reqs.append({"action": "vpd", "device_key": fk, "params": {"vpd_min": dr["vpd"] if dr["vpd_on"] else None}})
+            if dr["auto_on"] != base["auto_on"] or dr["ramp"] != base["ramp"] or (dr["auto_on"] and reqs and reqs[-1]["action"] == "vpd"):
+                reqs.append({"action": "vpd_auto", "device_key": fk, "params": {"on": dr["auto_on"], "ramp": dr["ramp"]}})
             self.draft.pop("fan", None)
             self.submit("Abluft", reqs)
 
         hint = f"Hochschalten ab {auto['rh_max']} % rF oder {auto['t_max']} °C"
+        if base["vpd_on"] and base["auto_on"]:
+            if va.get("target") is None:
+                hint = "Automatik: keine Phase aus der App – Ziel bleibt"
+            elif va.get("end") is not None:
+                hint = (f"Auto {va['target']:.2f} kPa · steigt bis {time.strftime('%d.%m.', time.localtime(va['end_t']))} "
+                        f"auf {va['end']:.2f}")
+            else:
+                hint = f"Auto {va['target']:.2f} kPa · Ziel der Phase erreicht"
         self.bottom_row(d, x0, "fan", dr != base, send, hint)
+
+    def auto_row(self, d, x0, y, base, dr, kind) -> None:
+        """VPD-Ziel automatisch nach Phase: Schalter + Rampenlänge der aktuellen Phase (Tage)."""
+        r = W - 6
+        d.rounded_rectangle((x0, y, r, y + ROW), radius=9, fill=C["card"])
+
+        def toggle(_x, _y):
+            cur = dict(self.draft.get("fan") or base)
+            cur["auto_on"] = not cur["auto_on"]
+            self.draft["fan"] = cur
+            self.draft_at = time.time()
+
+        sw = (x0 + 8, y + 9, x0 + 52, y + 31)
+        d.rounded_rectangle(sw, radius=11, fill=C["ok"] if dr["auto_on"] else C["dis"])
+        kx = sw[2] - 20 if dr["auto_on"] else sw[0] + 2
+        d.ellipse((kx, sw[1] + 2, kx + 18, sw[3] - 2), fill=C["fg"])
+        self.buttons.append(((x0, y, r - 162, y + ROW), toggle))
+        d.text((x0 + 60, y + 4), "Nach Phase", font=F["s"], fill=C["fg"])
+        has_ramp = kind in tg.VPD_CURVES
+        d.text((x0 + 60, y + 23), f"Rampe {tg.KIND_LABEL.get(kind, '–')}" if has_ramp else "Phase unbekannt",
+               font=F["xs"], fill=C["mut"])
+
+        def ramp(delta):
+            def fn(_x, _y):
+                cur = dict(self.draft.get("fan") or base)
+                cur["ramp"] = tg.clamp_ramp({**cur["ramp"], kind: cur["ramp"][kind] + delta})
+                self.draft["fan"] = cur
+                self.draft_at = time.time()
+            return fn
+
+        on = dr["auto_on"] and has_ramp
+        self.button(d, (r - 158, y + 3, r - 116, y + ROW - 3), "−", ramp(-7) if on else None, active=on, f="l")
+        d.text((r - 79, y + ROW / 2), f"{dr['ramp'][kind]} T" if has_ramp else "–", font=F["mb"],
+               fill=C["fg"] if on else C["mut"], anchor="mm")
+        self.button(d, (r - 43, y + 3, r - 3, y + ROW - 3), "+", ramp(7) if on else None, active=on, f="l")
 
     # ─── Reiter Lampe ──
     def draw_lampe(self, d, st, lamp, fan, lk, fk, now) -> None:
@@ -689,9 +758,21 @@ class App:
         d.text((cx, lp[1] + 128), "AN" if on else "AUS", font=F["mb"], fill=C["warn"] if on else C["mut"], anchor="mm")
         d.text((cx, lp[1] + 150), "Handbetrieb" if manual else "Zeitschaltung", font=F["sb"],
                fill=C["warn"] if manual else C["ok"], anchor="mm")
-        d.text((cx, lp[1] + 180), f"{timer['start']}–{end // 60:02d}:{end % 60:02d}", font=F["sb"], fill=C["fg"], anchor="mm")
-        d.text((cx, lp[1] + 200), f"{timer['minutes'] / 60:g} h an · {(1440 - timer['minutes']) / 60:g} h aus",
+        d.text((cx, lp[1] + 172), f"{timer['start']}–{end // 60:02d}:{end % 60:02d} · {timer['minutes'] / 60:g} h",
                font=F["xs"], fill=C["mut"], anchor="mm")
+        # DLI (Schätzung wie in der App; folgt dem Entwurf, damit man die Wirkung vor dem Übernehmen sieht)
+        card = (st or {}).get("grow") or {}
+        kind = tg.phase_kind(card.get("phase"))
+        dli = tg.dli_estimate(card.get("ppf") or 0, card.get("area_m2") or 0, timer["minutes"], dr["level"], dr["rise"], dr["set"])
+        goal = tg.DLI_TARGET.get(kind or "")
+        if dli is None:
+            d.text((cx, lp[1] + 194), "DLI: –", font=F["sb"], fill=C["mut"], anchor="mm")
+            d.text((cx, lp[1] + 212), "Zeltgröße im Grow fehlt", font=F["xs"], fill=C["mut"], anchor="mm")
+        else:
+            ok = goal is None or goal[0] <= dli <= goal[1]
+            d.text((cx, lp[1] + 194), f"DLI ≈ {dli:.1f}".replace(".", ","), font=F["mb"], fill=C["ok"] if ok else C["warn"], anchor="mm")
+            d.text((cx, lp[1] + 212), (f"Ziel {goal[0]}–{goal[1]} · " if goal else "") + "geschätzt", font=F["xs"],
+                   fill=C["mut"], anchor="mm")
         # Rechts: Einstellungen + 24-h-Lichtband
         x0 = 156
         y = TOP + 6

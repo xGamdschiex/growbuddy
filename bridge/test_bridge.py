@@ -419,6 +419,40 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.cloud.fail = br.CloudError("Could not find the function")
         await self.bridge.grow_card_step()  # SQL fehlt → still weiter
 
+    async def test_vpd_auto_follows_curve_rate_limited(self):
+        await self.connect_all()
+        fan = self.bridge.links[FAN_ID]
+        now = 1_800_000_000.0
+        fan.vpd_min = 0.8
+        fan.vpd_auto.update(on=True, value=0.8, t=now - 86400)
+        self.bridge.grow_card = {"phase": "Veg", "phase_start": now - 14 * 86400}  # Kurve: 1,0
+        await self.bridge.vpd_auto_step(now)
+        self.assertAlmostEqual(fan.vpd_min, 0.85)  # nur +0,05 nach einem Tag
+        info = fan.vpd_auto_info
+        self.assertEqual(info["phase"], "veg")
+        self.assertAlmostEqual(info["end"], 1.2)
+        # ohne Phase: letzter Wert bleibt
+        self.bridge.grow_card = None
+        await self.bridge.vpd_auto_step(now + 86400)
+        self.assertAlmostEqual(fan.vpd_min, 0.85)
+        # Hand-Eingabe hat Vorrang → Automatik aus
+        ok, _ = await fan.command("vpd", 0, {"vpd_min": 0.9})
+        self.assertTrue(ok)
+        self.assertFalse(fan.vpd_auto["on"])
+        await self.bridge.vpd_auto_step(now + 2 * 86400)
+        self.assertAlmostEqual(fan.vpd_min, 0.9)
+
+    async def test_vpd_auto_local_switch(self):
+        await self.connect_all()
+        fan = self.bridge.links[FAN_ID]
+        fan.vpd_min = 0.8
+        res = await self.bridge.local_command({"action": "vpd_auto", "device_key": FAN_ID, "params": {"on": True, "ramp": {"veg": 14}}})
+        self.assertEqual(res, {"ok": True, "error": None})
+        self.assertTrue(fan.vpd_auto["on"])
+        self.assertEqual(fan.vpd_auto["ramp"]["veg"], 14)
+        res = await self.bridge.local_command({"action": "vpd_auto", "device_key": LAMP_ID, "params": {"on": True}})
+        self.assertFalse(res["ok"])
+
     async def test_vpd_step_hysteresis(self):
         await self.connect_all()
         fan = self.bridge.links[FAN_ID]

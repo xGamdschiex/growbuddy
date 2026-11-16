@@ -351,8 +351,17 @@
 						</button>
 					</div>
 					<p class="text-xs text-gb-text-muted">{tr('devices.vpd_hint')}</p>
+					{#if shown !== null && d.vpdAuto?.on}
+						<p class="text-xs text-gb-text-muted">
+							{tr('devices.vpd_pi_auto', { target: (d.vpdAuto.target ?? shown).toFixed(2) })}
+							{#if d.vpdAuto.end !== null && d.vpdAuto.endT !== null}
+								{tr('devices.vpd_pi_auto_end', { end: d.vpdAuto.end.toFixed(2), date: new Date(d.vpdAuto.endT * 1000).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' }) })}
+							{/if}
+						</p>
+					{/if}
 					{#if shown !== null}
-						{@const ft = followTarget(dev)}
+						{@const ft = d.vpdAuto?.on ? null : followTarget(dev)}
+						{#if !d.vpdAuto?.on}
 						<label class="flex items-center justify-between gap-2 text-sm">
 							<span>{tr('devices.vpd_follow')}
 								<span class="block text-xs text-gb-text-muted">
@@ -362,6 +371,7 @@
 							<input type="checkbox" class="w-5 h-5 accent-gb-green" checked={follow}
 								onchange={(e) => { follow = e.currentTarget.checked; setFollowEnabled(follow); vpdDraft = undefined; }} />
 						</label>
+						{/if}
 						<div class="flex items-center justify-between gap-2">
 							<span class="text-sm">{tr('devices.vpd_min')}</span>
 							<div class="flex items-center gap-2">

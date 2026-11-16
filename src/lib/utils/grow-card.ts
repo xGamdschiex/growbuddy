@@ -12,7 +12,8 @@ import type { CheckIn, Grow } from '$lib/stores/grow';
 import { displayPrefs } from '$lib/stores/display-prefs';
 import { fromMsPerCm } from '$lib/calc/units';
 import type { ECEinheit } from '$lib/calc/units';
-import { currentPhasePosition } from '$lib/utils/phase';
+import { currentPhasePosition, phaseBoundaries } from '$lib/utils/phase';
+import { DEFAULT_PPF, PPF_KEY, areaFromSpace, readNumber } from '$lib/utils/lamp-dli';
 
 export const EC_POINTS = 40;
 const SENT_KEY = 'growbuddy_grow_card_sent';
@@ -24,6 +25,11 @@ export interface GrowCard {
 	week: number;
 	day: number;
 	unit: ECEinheit;
+	/** Beginn der aktuellen Phase (Unix-s) – der Pi rechnet daraus den Tag in der Phase (VPD-Kurve) */
+	phase_start: number | null;
+	/** Zeltfläche (m², aus dem Grow) + Lampen-PPF (DLI-Tool) – für die DLI-Schätzung am Pi */
+	area_m2: number | null;
+	ppf: number;
 	water: { t: number; ml: number | null; mode: 'hand' | 'reservoir'; nutrients: boolean; ec: number | null; ph: number | null } | null;
 	ec: [number, number][];
 }
@@ -34,19 +40,24 @@ function ecIn(ms: number | null, unit: ECEinheit): number | null {
 	return unit === 'mS/cm' ? Math.round(v * 100) / 100 : Math.round(v);
 }
 
-export function buildGrowCard(grow: Grow, checkins: CheckIn[], unit: ECEinheit): GrowCard {
+export function buildGrowCard(grow: Grow, checkins: CheckIn[], unit: ECEinheit, ppf = DEFAULT_PPF): GrowCard {
 	const own = checkins
 		.filter((c) => c.grow_id === grow.id)
 		.sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
 	const sec = (c: CheckIn) => Math.floor(new Date(c.created_at).getTime() / 1000);
 	const lastWater = [...own].reverse().find((c) => c.watered);
 	const pos = currentPhasePosition(grow, own);
+	const bounds = phaseBoundaries(grow, own).filter((b) => b.phase === pos.phase);
+	const phaseStart = bounds.length ? Math.floor(bounds[bounds.length - 1].start_ms / 1000) : null;
 	return {
 		v: 1,
 		phase: pos.phase,
 		week: pos.week,
 		day: pos.day,
 		unit,
+		phase_start: phaseStart,
+		area_m2: areaFromSpace(grow.space),
+		ppf,
 		water: lastWater
 			? {
 					t: sec(lastWater),
@@ -83,7 +94,7 @@ function sync(): void {
 	const active = g.grows.filter((x) => x.status === 'active');
 	const id = linkedGrowId(s, active.map((x) => x.id));
 	const grow = id ? active.find((x) => x.id === id) : undefined;
-	const card = grow ? buildGrowCard(grow, g.checkins, get(displayPrefs).ec_einheit) : null;
+	const card = grow ? buildGrowCard(grow, g.checkins, get(displayPrefs).ec_einheit, readNumber(PPF_KEY, DEFAULT_PPF)) : null;
 	const key = `${s.bridge.id}:${JSON.stringify(card)}`;
 	if (key === sentKey()) return;
 	if (key === pendingKey && Date.now() - lastTry < RETRY_MS) return; // Fehlschlag (z. B. SQL fehlt) → später erneut

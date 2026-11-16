@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import marshydro as mh
+import targets as tg
 
 log = logging.getLogger("bridge")
 
@@ -72,6 +73,7 @@ ALERT_RESOLVED = {"offline": "Gerät ist wieder erreichbar.", "hot": "Temperatur
 RAMP_STEP_S = 15.0  # Sonnenauf-/-untergang + Lampen-Wächter
 LOCAL_PORT =int(os.environ.get("GB_LOCAL_PORT", "8765"))  # Steuerung vom Zelt-Display, nur 127.0.0.1
 VPD_MIN_GAP_S = 300.0  # frühestens so oft wird rF-Max neu an den Lüfter geschickt
+VPD_AUTO_S = 300.0  # so oft wird das VPD-Ziel nach Phase nachgeführt
 GROW_CARD_S = 120.0  # so oft holt die Bridge die Grow-Kurzinfo
 VPD_RAISE_MIN = 2  # rF-Max erst anheben, wenn das Ziel mindestens so viel höher liegt (Hysterese)
 
@@ -312,6 +314,10 @@ class DeviceLink:
         self.auto_cfg: dict[str, int] | None = dict(mh.AUTO_DEFAULT) if caps.get("auto") else None
         self.vpd_min: float | None = None  # VPD-Steuerung aktiv, wenn gesetzt
         self.vpd_sent_at = -1e9
+        # VPD-Ziel automatisch nach Phase (Kurve aus targets.py, max. 0,05 kPa/Tag); Hand-Eingabe schaltet es ab
+        self.vpd_auto: dict | None = ({"on": False, "value": None, "t": None, "ramp": dict(tg.RAMP_DEFAULT)}
+                                      if caps.get("auto") else None)
+        self.vpd_auto_info: dict | None = None  # für Display/App: Ziel, Phase, wohin die Rampe läuft
         # VPD nicht haltbar: {"kind": "humid"|"dry", "since": Unix-Zeit}, erst nach VPD_ISSUE_S gemeldet
         self.vpd_issue: dict | None = None
         self._vpd_off: tuple[str, float] | None = None
@@ -407,6 +413,7 @@ class DeviceLink:
             state["auto_cfg"] = self.auto_cfg
             state["vpd_min"] = self.vpd_min
             state["vpd_issue"] = self.vpd_issue
+            state["vpd_auto"] = self.vpd_auto_info
         if self.timer_cfg is not None:
             state["timer_cfg"] = self.timer_cfg
         if self.ramp_cfg is not None:
@@ -499,6 +506,9 @@ class DeviceLink:
             if raw is not None and vpd is None:
                 return False, "invalid"
             self.vpd_min, self.vpd_sent_at = vpd, -1e9
+            if vpd is not None and self.vpd_auto and self.vpd_auto["on"]:
+                self.vpd_auto.update(on=False, value=None, t=None)  # Hand hat Vorrang
+                log.info("VPD-Ziel von Hand gesetzt → Automatik nach Phase aus")
             if self.on_auto:
                 self.on_auto()
             return True, None
@@ -620,6 +630,9 @@ def clean_grow_card(card: Any) -> dict | None:
         "week": num(card.get("week")),
         "day": num(card.get("day")),
         "unit": str(card.get("unit") or "mS/cm")[:8],
+        "phase_start": num(card.get("phase_start")),
+        "area_m2": num(card.get("area_m2")),
+        "ppf": num(card.get("ppf")),
         "water": None,
         "ec": [],
     }
@@ -690,6 +703,7 @@ class Bridge:
         self._ignored: set[str] = set()
         self.grow_card: dict | None = None  # Kurzinfo des Zelt-Grows aus der App (letztes Gießen, EC)
         self._card_warned = False
+        self._card_seen_at: float | None = None
 
     @property
     def paused(self) -> bool:
@@ -918,6 +932,12 @@ class Bridge:
         if link.auto_cfg is not None:
             link.auto_cfg = mh.check_auto(s.get("auto")) or link.auto_cfg
             link.vpd_min = mh.check_vpd(s.get("vpd_min")) if s.get("vpd_min") is not None else None
+            va = s.get("vpd_auto")
+            if link.vpd_auto is not None and isinstance(va, dict):
+                num = lambda v: float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None  # noqa: E731
+                value = num(va.get("value"))
+                link.vpd_auto = {"on": va.get("on") is True, "value": None if value is None else tg._clamp(value),
+                                 "t": num(va.get("t")), "ramp": tg.clamp_ramp(va.get("ramp"))}
         if link.timer_cfg is not None:
             saved = mh.check_timer(s.get("timer"))
             if saved:
@@ -950,6 +970,8 @@ class Bridge:
             entry: dict[str, Any] = {}
             if l.auto_cfg is not None:
                 entry.update(auto=l.auto_cfg, vpd_min=l.vpd_min)
+                if l.vpd_auto is not None:
+                    entry.update(vpd_auto=l.vpd_auto)
             if l.timer_cfg is not None:
                 entry.update(timer=l.timer_cfg, timer_utc=l.timer_utc)
             if l.ramp_cfg is not None:
@@ -984,6 +1006,40 @@ class Bridge:
             ok, err = await link.command("auto", 0, new)
             log.info("VPD-Steuerung: %.1f °C, Ziel ≥ %.2f kPa → rF-Max %s → %s: %s",
                      st.temp_c, link.vpd_min, cur["rh_max"], target, "ok" if ok else err)
+
+    async def vpd_auto_step(self, now: float | None = None) -> None:
+        """VPD-Ziel nach Phase nachführen (nur wenn Automatik + VPD-Steuerung an). Ohne Phase: letzter Wert bleibt."""
+        now = now if now is not None else time.time()
+        card = self.grow_card
+        kind = tg.phase_kind((card or {}).get("phase"))
+        days = tg.days_in_phase(card, now, self._card_seen_at)
+        changed = False
+        for link in self.links.values():
+            va = link.vpd_auto
+            if va is None:
+                continue
+            info: dict[str, Any] = {"on": va["on"], "phase": kind, "ramp": va["ramp"], "target": None, "end": None, "end_t": None}
+            if va["on"] and link.vpd_min is not None:
+                cur = va["value"] if va["value"] is not None else link.vpd_min
+                t0 = va["t"] if va["t"] is not None else now
+                goal = tg.vpd_curve(kind, days, va["ramp"], last=cur)
+                if goal is not None:
+                    cur = tg.limit_step(cur, t0, goal, now)
+                va["value"], va["t"] = cur, now
+                new = round(cur, 2)
+                if abs(new - link.vpd_min) >= 0.005:
+                    log.info("VPD-Automatik (%s, Tag %.1f): Ziel %.2f → %.2f kPa (Kurve %s)", kind, days or 0, link.vpd_min, new,
+                             "–" if goal is None else f"{goal:.2f}")
+                    link.vpd_min, link.vpd_sent_at = new, -1e9
+                    changed = True
+                info["target"] = cur
+                out = tg.vpd_outlook(kind, days, va["ramp"], now)
+                if out:
+                    info["end"], info["end_t"] = out
+            link.vpd_auto_info = info
+        if changed:
+            self._save_settings()
+            await self.vpd_step()
 
     async def ramp_step(self, now: datetime | None = None) -> None:
         """Sonnenauf-/-untergang + Wächter der Lampe.
@@ -1130,7 +1186,10 @@ class Bridge:
                 log.info("Grow-Info nicht verfügbar (%s)", e)
                 self._card_warned = True
             return
-        self.grow_card = clean_grow_card(card)
+        card = clean_grow_card(card)
+        if card != self.grow_card:
+            self._card_seen_at = time.time()
+        self.grow_card = card
 
     def local_status(self) -> dict:
         return {
@@ -1166,6 +1225,18 @@ class Bridge:
             return {"ok": False, "error": "unknown device"}
         if self.paused:
             return {"ok": False, "error": "paused"}
+        if action == "vpd_auto":
+            p = req.get("params") if isinstance(req.get("params"), dict) else {}
+            if link.vpd_auto is None or not isinstance(p.get("on"), bool):
+                return {"ok": False, "error": "invalid"}
+            if p["on"] != link.vpd_auto["on"]:
+                link.vpd_auto.update(on=p["on"], value=None, t=None)  # Start immer beim aktuellen Ziel
+            if "ramp" in p:
+                link.vpd_auto["ramp"] = tg.clamp_ramp({**link.vpd_auto["ramp"], **(p["ramp"] if isinstance(p["ramp"], dict) else {})})
+            self._save_settings()
+            log.info("Display: VPD-Automatik %s, Rampen %s", "an" if p["on"] else "aus", link.vpd_auto["ramp"])
+            await self.vpd_auto_step()
+            return {"ok": True, "error": None}
         if action not in ("level", "auto", "vpd", "timer", "ramp"):
             return {"ok": False, "error": "unsupported"}
         try:
@@ -1210,6 +1281,7 @@ class Bridge:
             self._loop("Zeitschaltung", self.timer_step, 600.0),
             self._loop("Messwerte", self.sample_step, SAMPLE_S),
             self._loop("Grow-Info", self.grow_card_step, GROW_CARD_S),
+            self._loop("VPD-Automatik", self.vpd_auto_step, VPD_AUTO_S),
             self._sync_loop(),
         )
 

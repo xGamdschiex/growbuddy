@@ -69,6 +69,7 @@ export function startVpdFollow(): void {
 		if (s.gate !== 'ok' || !s.bridge?.online || s.error || !followEnabled()) return;
 		const fan = s.devices.find((d) => d.kind === 'fan');
 		if (!fan?.caps.vpd || fan.vpdMin === null || !fan.linked) return; // nur wenn die VPD-Steuerung an ist
+		if (fan.vpdAuto?.on) return; // der Pi führt das Ziel selbst nach Phase (sonst würde die App es ihm abnehmen)
 		if (s.pending[pendingKey(fan.key, 'vpd')] || Date.now() - lastTry < RETRY_MS) return;
 		const t = followTarget(s);
 		if (!t || Math.abs(t.target - fan.vpdMin) < 0.025) return;
