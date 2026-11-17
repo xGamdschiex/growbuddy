@@ -15,6 +15,9 @@ ADB="${LOCALAPPDATA:-$HOME/AppData/Local}/Android/Sdk/platform-tools/adb.exe"
 DEVICE="192.168.2.62:5555"
 APK="$PROJECT_DIR/android/app/build/outputs/apk/release/app-release.apk"
 KEYSTORE="$PROJECT_DIR/keystore/growbuddy-release.jks"
+# Passwort nie im Repo: aus GROWBUDDY_KEYSTORE_PASSWORD oder keystore/keystore.properties (lokal, gitignored)
+KS_PASS="${GROWBUDDY_KEYSTORE_PASSWORD:-$(sed -n 's/^storePassword=//p' "$PROJECT_DIR/keystore/keystore.properties" 2>/dev/null)}"
+[ -n "$KS_PASS" ] || { echo "Keystore-Passwort fehlt (keystore/keystore.properties oder GROWBUDDY_KEYSTORE_PASSWORD)"; exit 1; }
 
 cd "$PROJECT_DIR"
 
@@ -37,9 +40,9 @@ npm run cap:sync >/dev/null 2>&1
 echo "→ Gradle assembleRelease"
 (cd android && ./gradlew assembleRelease \
   -PGROWBUDDY_KEYSTORE_FILE="$KEYSTORE" \
-  -PGROWBUDDY_KEYSTORE_PASSWORD=growbuddy2026 \
+  -PGROWBUDDY_KEYSTORE_PASSWORD="$KS_PASS" \
   -PGROWBUDDY_KEY_ALIAS=growbuddy \
-  -PGROWBUDDY_KEY_PASSWORD=growbuddy2026) >/dev/null 2>&1
+  -PGROWBUDDY_KEY_PASSWORD="$KS_PASS" >/dev/null 2>&1
 
 # 4. ADB install + push (best-effort — WLAN-Debug kann aus sein, blockiert den Release NICHT)
 # Ziel-Gerät: bevorzugt $DEVICE, sonst erstes bereits verbundenes Gerät

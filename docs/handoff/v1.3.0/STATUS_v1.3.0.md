@@ -30,7 +30,7 @@
 - ✅ **D5 Water-Lookup:** safeSetItem + Logger statt blindem localStorage.setItem
 
 ### Deployment
-- ✅ APK signed mit `growbuddy-release.jks` (PW: growbuddy2026)
+- ✅ APK signed mit `growbuddy-release.jks` (PW: <siehe keystore/keystore.properties>)
 - ✅ versionCode 3, versionName 1.3.0
 - ✅ Install via `adb -s 192.168.2.62:5555 install -r` → Success
 

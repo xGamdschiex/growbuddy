@@ -6,7 +6,7 @@ Ohne diesen Keystore können keine Updates im Play Store veröffentlicht werden.
 ## Infos
 - **Datei:** `growbuddy-release.jks`
 - **Alias:** `growbuddy`
-- **Passwort (store + key):** `growbuddy2026`
+- **Passwort (store + key):** lokal in `keystore/keystore.properties` (gitignored) + Passwort-Manager – nie hier eintragen
 - **Gültigkeit:** 10.000 Tage (bis ~2053)
 - **Algorithmus:** RSA 2048, SHA384withRSA
 - **Zertifikat:** CN=Lauritz Wirtz, OU=GrowBuddy, O=GrowBuddy, C=DE
@@ -25,17 +25,17 @@ Beim ersten AAB-Upload im Play Console aktivieren.
 cd android
 ./gradlew bundleRelease \
   -PGROWBUDDY_KEYSTORE_FILE="C:/Users/lauri/OneDrive/Desktop/growbuddy/keystore/growbuddy-release.jks" \
-  -PGROWBUDDY_KEYSTORE_PASSWORD=growbuddy2026 \
+  -PGROWBUDDY_KEYSTORE_PASSWORD=<siehe keystore.properties> \
   -PGROWBUDDY_KEY_ALIAS=growbuddy \
-  -PGROWBUDDY_KEY_PASSWORD=growbuddy2026
+  -PGROWBUDDY_KEY_PASSWORD=<siehe keystore.properties>
 ```
 
 Oder dauerhaft in `~/.gradle/gradle.properties` (nicht committen!):
 ```properties
 GROWBUDDY_KEYSTORE_FILE=C:/Users/lauri/OneDrive/Desktop/growbuddy/keystore/growbuddy-release.jks
-GROWBUDDY_KEYSTORE_PASSWORD=growbuddy2026
+GROWBUDDY_KEYSTORE_PASSWORD=<siehe keystore.properties>
 GROWBUDDY_KEY_ALIAS=growbuddy
-GROWBUDDY_KEY_PASSWORD=growbuddy2026
+GROWBUDDY_KEY_PASSWORD=<siehe keystore.properties>
 ```
 
 Dann einfach: `npm run aab:release`

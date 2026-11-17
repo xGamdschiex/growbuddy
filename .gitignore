@@ -19,6 +19,7 @@ android/
 # Keystore - NIEMALS committen!
 keystore/*.jks
 keystore/*.keystore
+keystore/keystore.properties
 *.jks
 *.keystore
 

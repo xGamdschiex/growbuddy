@@ -21,7 +21,7 @@ adb devices    # muss 192.168.2.62:5555 device zeigen
 ## Keystore
 
 - Datei: `~/Desktop/growbuddy/android/app/growbuddy-release.jks`
-- Passwort: `growbuddy2026`
+- Passwort: `<siehe keystore/keystore.properties>`
 - Alias: `growbuddy`
 - **NIE verlieren** — ohne den Key kann niemand (auch nicht Google Play) Updates ausrollen.
 - Backup an sicheren Ort kopieren!
