@@ -112,5 +112,10 @@ def dli_estimate(ppf100: float, area_m2: float, light_min: float, level: float, 
     return (full * plateau * 60 + ramp_avg * ramp_min * 60) / 1_000_000
 
 
+def climate_ok(temp: float, rh: float) -> bool:
+    """Plausible Zeltwerte? Einzelne Sensor-Aussetzer melden z. B. 100 % rF oder −10 °C."""
+    return 0.0 < temp < 50.0 and 5.0 < rh < 99.5
+
+
 def _clamp(v: float) -> float:
     return max(VPD_CLAMP[0], min(VPD_CLAMP[1], v))

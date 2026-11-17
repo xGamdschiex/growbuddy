@@ -56,6 +56,11 @@ class TargetsTest(unittest.TestCase):
         self.assertAlmostEqual(dli, (full * 1140 * 60 + ramp * 60 * 60) / 1e6)
         self.assertIsNone(t.dli_estimate(1100, 0, 1200, 40))
 
+    def test_climate_ok(self):
+        self.assertTrue(t.climate_ok(22.5, 60.0))
+        self.assertFalse(t.climate_ok(18.7, 100.0))
+        self.assertFalse(t.climate_ok(-10.1, 60.0))
+
     def test_ramp_clamped(self):
         self.assertEqual(t.clamp_ramp({"veg": 3, "bloom": 500, "x": 1})["veg"], 7)
         self.assertEqual(t.clamp_ramp({"bloom": 500})["bloom"], 120)

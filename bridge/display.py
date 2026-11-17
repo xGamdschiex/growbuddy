@@ -81,6 +81,11 @@ def devices(st: dict | None) -> tuple[dict, dict, str, str]:
     return lamp, fan, lk, fk
 
 
+def plausible(temp, rh) -> bool:
+    """Sensor-Aussetzer des Lüfters (z. B. 100 % rF oder −10 °C für eine Meldung) nicht in den Verlauf nehmen."""
+    return isinstance(temp, (int, float)) and isinstance(rh, (int, float)) and tg.climate_ok(temp, rh)
+
+
 def ago(t: float, now: float) -> str:
     s = max(0, now - t)
     if s < 3600:
@@ -140,7 +145,8 @@ class History:
         self.points: list[list] = []
         self.saved_at = 0.0
         try:
-            self.points = [p for p in json.loads(path.read_text(encoding="utf-8")) if isinstance(p, list) and len(p) == 4]
+            self.points = [p for p in json.loads(path.read_text(encoding="utf-8"))
+                           if isinstance(p, list) and len(p) == 4 and plausible(p[1], p[2])]
         except (OSError, ValueError):
             pass
 
@@ -148,7 +154,7 @@ class History:
         if self.points and now - self.points[-1][0] < SAMPLE_S:
             return
         lamp, fan, _, _ = devices(st)
-        if not st or st["age"] > 30 or fan.get("online") is not True or fan.get("temp_c") is None:
+        if not st or st["age"] > 30 or fan.get("online") is not True or not plausible(fan.get("temp_c"), fan.get("rh")):
             return
         light = (1 if lamp.get("on") else 0) if lamp.get("online") is True else None
         self.points.append([int(now), fan["temp_c"], fan["rh"], light])

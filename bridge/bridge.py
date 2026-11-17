@@ -991,7 +991,7 @@ class Bridge:
             st = link.status
             if link.vpd_min is None or link.auto_cfg is None or not link.connected or not link.fresh or st is None:
                 continue
-            if st.temp_c is None or st.mode != "auto" or self.paused:
+            if st.temp_c is None or st.rh is None or not tg.climate_ok(st.temp_c, st.rh) or st.mode != "auto" or self.paused:
                 continue
             target = mh.rh_for_vpd(st.temp_c, link.vpd_min)
             cur = link.auto_cfg
