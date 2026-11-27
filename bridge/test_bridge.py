@@ -636,6 +636,19 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         await self.bridge.sync_once()
         self.assertEqual(self.cloud.calls[-1][1]["p_readings"][0]["fan_pct"], 0)
 
+    async def test_sensor_glitch_is_not_logged(self):
+        await self.connect_all()
+        await self.bridge.sync_once()
+        self.backend.conns[FAN].on_data(status(FAN_ID, temp="22", rh="100"))  # Aussetzer
+        await self.bridge.sample_step()
+        self.backend.conns[FAN].on_data(status(FAN_ID, temp="22", rh="60"))
+        await self.bridge.sample_step()
+        self.mono.t += 600
+        await self.bridge.sync_once()
+        row = self.cloud.calls[-1][1]["p_readings"][0]
+        self.assertEqual((row["temp_c"], row["rh"]), (22.0, 60.0))  # Mittel nur aus dem gültigen Wert
+        self.assertIsNotNone(row["fan_pct"])  # Lüfterstufe wird trotzdem erfasst
+
     async def test_stale_status_is_not_logged(self):
         await self.connect_all()
         self.mono.t += br.FRESH_S + 1

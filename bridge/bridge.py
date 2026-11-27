@@ -799,7 +799,10 @@ class Bridge:
                 continue
             if link.ident.kind == "fan":
                 sample["fan_pct"] = st.level if st.on else 0
-                sample["temp_c"], sample["rh"], sample["fan_rpm"] = st.temp_c, st.rh, st.rpm
+                sample["fan_rpm"] = st.rpm
+                # Sensor-Aussetzer (z. B. 100 % rF / −10 °C für eine Meldung) nicht in den Verlauf: sie verzerren das 5-min-Mittel
+                if st.temp_c is not None and st.rh is not None and tg.climate_ok(st.temp_c, st.rh):
+                    sample["temp_c"], sample["rh"] = st.temp_c, st.rh
             else:
                 sample["lamp_pct"], sample["lamp_on"] = st.level, st.on
         self.agg.add(self._mono(), sample)
