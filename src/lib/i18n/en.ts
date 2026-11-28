@@ -571,6 +571,8 @@ export const en: Record<string, string> = {
 	'devices.metric_vpd': 'VPD',
 	'devices.history_empty': 'No data in this period yet',
 	'devices.dark_phase': 'Dark phase (lamp off)',
+	'devices.optimal_band': 'Optimal',
+	'devices.dark_short': 'Lamp off',
 	'devices.assign': 'Targets from grow',
 	'devices.assign_none': 'No grow',
 	'devices.pause_title': 'Release Bluetooth',

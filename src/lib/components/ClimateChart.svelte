@@ -1,7 +1,7 @@
 <script lang="ts">
 	/**
 	 * Klima-Verlauf der Pi-Bridge (Temperatur / Luftfeuchte / VPD) mit Zeitraum-Wahl (6 h … 30 T, Veg, Blüte
-	 * des Zelt-Grows), Ø-Werten je Zeitraum, Dunkelphasen und Antippen-Wert. Startseite + Tools → Geräte.
+	 * des Zelt-Grows), Ø-Werten je Zeitraum, Dunkelphasen, Optimalband (wie Pi, nur bei Licht) und Antippen-Wert. Startseite + Tools → Geräte.
 	 */
 	import { onMount, untrack } from 'svelte';
 	import { devicesStore, linkedGrowId } from '$lib/stores/devices';
@@ -13,6 +13,7 @@
 	import { climateAverages, darkBands, fillGaps, linePath, nearestIndex, xAt, yAt, yDomain } from '$lib/utils/devices';
 	import type { HistoryRange } from '$lib/utils/devices';
 	import { phaseBoundaries, phaseWindow } from '$lib/utils/phase';
+	import { bandAt } from '$lib/utils/climate-targets';
 
 	type Metric = 'temp' | 'rh' | 'vpd';
 	type Range = HistoryRange | 'veg' | 'bloom';
@@ -87,12 +88,44 @@
 			if (metric === 'rh') return p.rh;
 			return p.temp_c !== null && p.rh !== null ? calcVPD(p.temp_c, p.rh) : null;
 		});
-		const domain = yDomain(values);
 		const lamp = slots.map((p) => p?.lamp_on ?? null);
+		// Optimalband je Zeitpunkt aus der Phase des Zelt-Grows – nur bei Licht (die Zielwerte gelten für die Lichtphase)
+		const bounds = tentGrow ? phaseBoundaries(tentGrow, grows.checkins) : [];
+		const ramp = dev.devices.find((x) => x.kind === 'fan')?.vpdAuto?.ramp ?? null;
+		const h = hist;
+		const bands = slots.map((p, i) =>
+			p?.lamp_on === true && bounds.length ? bandAt(metric, bounds, (h.fromS + i * h.bucketS) * 1000, ramp) : null,
+		);
+		const domain = yDomain([...values, ...bands.flatMap((b) => (b ? [b[0], b[1]] : []))]);
 		// Hell/Dunkel nur bei Raster ≤ 2 h sinnvoll (gröber verschmiert die Dunkelphasen)
 		const dark = hist.bucketS <= 7200 ? darkBands(lamp, BOX) : [];
-		return { values, lamp, slots, domain, path: domain ? linePath(values, domain, BOX) : '', dark };
+		return { values, lamp, slots, domain, path: domain ? linePath(values, domain, BOX) : '', dark, band: domain ? bandPath(bands, domain) : '' };
 	});
+
+	/** Fläche des Optimalbands: je zusammenhängender Strecke oben hin, unten zurück. */
+	function bandPath(bands: ([number, number] | null)[], domain: { min: number; max: number }): string {
+		const n = bands.length;
+		const half = n > 1 ? (BOX.width - 2 * BOX.padX) / (n - 1) / 2 : 0;
+		const x = (i: number, side: number) => Math.min(BOX.width - BOX.padX, Math.max(BOX.padX, xAt(i, n, BOX) + side * half)).toFixed(1);
+		let d = '';
+		for (let i = 0; i < n; ) {
+			if (!bands[i]) { i++; continue; }
+			let j = i;
+			while (j + 1 < n && bands[j + 1]) j++;
+			const top: string[] = [];
+			const bottom: string[] = [];
+			for (let k = i; k <= j; k++) {
+				const [lo, hi] = bands[k]!;
+				const yHi = yAt(hi, domain, BOX).toFixed(1);
+				const yLo = yAt(lo, domain, BOX).toFixed(1);
+				top.push(`${x(k, -1)} ${yHi}`, `${x(k, 1)} ${yHi}`);
+				bottom.unshift(`${x(k, 1)} ${yLo}`, `${x(k, -1)} ${yLo}`);
+			}
+			d += `M${top.join(' L')} L${bottom.join(' L')} Z `;
+			i = j + 1;
+		}
+		return d.trim();
+	}
 
 	function slotTime(i: number): number {
 		return hist ? hist.fromS + i * hist.bucketS : 0;
@@ -162,6 +195,9 @@
 			{#each chart.dark as b}
 				<rect x={b.x} y={BOX.padTop} width={b.w} height={BOX.height - BOX.padTop - BOX.padBottom} fill={CHART_COLORS.night} opacity="0.13" />
 			{/each}
+			{#if chart.band}
+				<path d={chart.band} fill={CHART_COLORS.vpd} opacity="0.14" />
+			{/if}
 			<line x1={BOX.padX} x2={BOX.width - BOX.padX} y1={BOX.height - BOX.padBottom} y2={BOX.height - BOX.padBottom}
 				stroke="currentColor" class="text-gb-border" stroke-width="1" />
 			<path d={chart.path} fill="none" stroke={m.color} stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
@@ -175,9 +211,14 @@
 		</svg>
 		<div class="flex items-center justify-between text-xs text-gb-text-muted">
 			<span>{chart.domain.min.toFixed(m.digits)}{m.unit}</span>
-			{#if chart.dark.length}
-				<span class="flex items-center gap-1"><span class="inline-block w-3 h-3 rounded-sm" style="background: {CHART_COLORS.night}; opacity: 0.35"></span>{tr('devices.dark_phase')}</span>
-			{/if}
+			<span class="flex items-center gap-3">
+				{#if chart.band}
+					<span class="flex items-center gap-1"><span class="inline-block w-3 h-3 rounded-sm" style="background: {CHART_COLORS.vpd}; opacity: 0.35"></span>{tr('devices.optimal_band')}</span>
+				{/if}
+				{#if chart.dark.length}
+					<span class="flex items-center gap-1"><span class="inline-block w-3 h-3 rounded-sm" style="background: {CHART_COLORS.night}; opacity: 0.35"></span>{tr('devices.dark_short')}</span>
+				{/if}
+			</span>
 		</div>
 	{:else if hist}
 		<p class="text-sm text-gb-text-muted py-6 text-center">{tr('devices.history_empty')}</p>

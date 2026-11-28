@@ -571,6 +571,8 @@ export const de: Record<string, string> = {
 	'devices.metric_vpd': 'VPD',
 	'devices.history_empty': 'Noch keine Daten in diesem Zeitraum',
 	'devices.dark_phase': 'Dunkelphase (Lampe aus)',
+	'devices.optimal_band': 'Optimal',
+	'devices.dark_short': 'Lampe aus',
 	'devices.assign': 'Zielwerte von Grow',
 	'devices.assign_none': 'Kein Grow',
 	'devices.pause_title': 'Bluetooth freigeben',
