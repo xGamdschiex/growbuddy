@@ -600,8 +600,10 @@ class App:
                 ty = gy(v)
                 x, xe = max(gx0, gx(t)), min(gx1, gx(t2))
                 while x < xe:
-                    d.line((x, ty, min(x + 6, xe), ty), fill=C["fg"], width=1)
+                    d.line((x, ty, min(x + 6, xe), ty), fill=C["fg"], width=2)
                     x += 10
+            # aktueller Zielwert am rechten Ende der Linie
+            d.text((gx1 + 3, gy(target[-1][1])), f"{target[-1][1]:.2f}", font=F["xs"], fill=C["fg"], anchor="lm")
         seg, prev = [], None
         for t, v in pts:
             if gap_s is not None and prev is not None and t - prev > gap_s:
