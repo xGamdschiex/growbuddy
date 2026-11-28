@@ -1,0 +1,49 @@
+#!/bin/sh
+# gb-deploy – einziger Befehl, den der Benutzer "pi" ohne Passwort als root ausführen darf (sudoers).
+# Alles andere braucht das pi-Passwort. Bewusst klein und ohne frei wählbare Pfade/Argumente.
+#
+#   sudo gb-deploy install          Dateien aus ~pi/gb-staging nach /opt/growbuddy-bridge (feste Liste)
+#   sudo gb-deploy restart-bridge   Bridge stoppen, Bluetooth-Verbindungen der Geräte lösen, starten
+#   sudo gb-deploy restart-display  Display-Dienst neu starten
+#   sudo gb-deploy check            nur prüfen, ob der Aufruf erlaubt ist
+set -eu
+STAGING=/home/pi/gb-staging
+DEST=/opt/growbuddy-bridge
+FILES="bridge.py marshydro.py targets.py display.py"
+
+case "${1:-}" in
+  install)
+    n=0
+    for f in $FILES; do
+      src="$STAGING/$f"
+      [ -e "$src" ] || continue
+      # nur echte Dateien, keine Verknüpfungen (sonst ließen sich root-Dateien herauskopieren)
+      if [ -L "$src" ] || [ ! -f "$src" ]; then echo "abgelehnt: $f ist keine normale Datei" >&2; exit 1; fi
+      case "$(realpath "$src")" in "$STAGING/$f") ;; *) echo "abgelehnt: $f" >&2; exit 1 ;; esac
+      install -m 644 -o root -g root "$src" "$DEST/$f"
+      n=$((n + 1))
+    done
+    echo "installiert: $n Datei(en)"
+    ;;
+  restart-bridge)
+    systemctl stop growbuddy-bridge
+    # Nach einem Neustart hielt BlueZ sonst alte Verbindungen fest (Geräte minutenlang nicht erreichbar)
+    for mac in $(bluetoothctl devices Connected | awk '$3 ~ /^MZ_/ {print $2}'); do
+      bluetoothctl disconnect "$mac" >/dev/null 2>&1 || true
+    done
+    sleep 3
+    systemctl start growbuddy-bridge
+    echo "Bridge neu gestartet"
+    ;;
+  restart-display)
+    systemctl restart gb-display
+    echo "Display neu gestartet"
+    ;;
+  check)
+    echo ok
+    ;;
+  *)
+    echo "Aufruf: gb-deploy install|restart-bridge|restart-display|check" >&2
+    exit 2
+    ;;
+esac
