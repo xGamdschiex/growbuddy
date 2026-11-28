@@ -230,13 +230,22 @@ function cloud(): Promise<SupabaseClient> {
 	return clientPromise;
 }
 
+/** Zeitlimit je Abfrage: friert Android die App im Hintergrund ein, kann ein laufender Request sonst ewig hängen. */
+export const RPC_TIMEOUT_MS = 15_000;
+
 async function rpc(fn: string, params: Record<string, unknown>): Promise<{ data: any; error: string | null }> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
 		const sb = await cloud();
-		const { data, error } = await sb.rpc(fn, params);
+		const timeout = new Promise<never>((_, reject) => {
+			timer = setTimeout(() => reject(new Error('timeout')), RPC_TIMEOUT_MS);
+		});
+		const { data, error } = await Promise.race([sb.rpc(fn, params), timeout]);
 		return { data, error: error ? error.message : null };
 	} catch (e) {
 		return { data: null, error: e instanceof Error ? e.message : String(e) };
+	} finally {
+		clearTimeout(timer);
 	}
 }
 
@@ -316,6 +325,8 @@ function createDevicesStore() {
 	let seq = 0;
 	let token: string | null = null;
 	let inFlight = false;
+	let inFlightSince = 0;
+	let pollSeq = 0;
 	let watchers = 0;
 	let timer: ReturnType<typeof setInterval> | null = null;
 
@@ -395,8 +406,11 @@ function createDevicesStore() {
 
 	async function refresh(): Promise<void> {
 		const t = token;
-		if (!t || inFlight) return;
+		// Hängender Abruf (z. B. App war eingefroren) blockiert höchstens kurz, danach neu versuchen
+		if (!t || (inFlight && Date.now() - inFlightSince < RPC_TIMEOUT_MS + 5_000)) return;
 		inFlight = true;
+		inFlightSince = Date.now();
+		const seq = ++pollSeq;
 		try {
 			const { data, error } = await rpc('client_poll', {
 				p_client: t,
@@ -407,7 +421,7 @@ function createDevicesStore() {
 			if (error) update((s) => ({ ...s, loaded: true, error }));
 			else apply(data);
 		} finally {
-			inFlight = false;
+			if (seq === pollSeq) inFlight = false; // ein später zurückkommender alter Abruf gibt nicht den neuen frei
 		}
 	}
 

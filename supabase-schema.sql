@@ -1687,3 +1687,166 @@ $$;
 
 revoke execute on function public.bridge_grow_card(text) from public, anon, authenticated;
 grant execute on function public.bridge_grow_card(text) to anon, authenticated;
+
+
+-- ═══ v1.7.8: VPD-Ziel im Verlauf ════════════════════════════════════════
+-- Die Bridge schickt mit jedem 5-min-Wert das gerade gültige VPD-Ziel (null = VPD-Steuerung aus).
+-- So zeigen die Graphen, welches Ziel wann galt (statt das heutige über den ganzen Zeitraum).
+alter table device_readings add column if not exists vpd_target real;
+
+create or replace function public.bridge_sync(
+  p_token text,
+  p_states jsonb default '[]',
+  p_readings jsonb default '[]',
+  p_acks jsonb default '[]',
+  p_info jsonb default '{}'
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_b public.device_bridges;
+  v_paused boolean;
+  v_cmds jsonb := '[]'::jsonb;
+begin
+  if p_token is null or length(p_token) < 32 or length(p_token) > 200 then
+    raise exception 'invalid token';
+  end if;
+  select * into v_b from public.device_bridges b
+   where b.token_hash = encode(sha256(convert_to(p_token, 'UTF8')), 'hex');
+  if not found then
+    raise exception 'unknown bridge';
+  end if;
+
+  update public.device_bridges
+     set last_seen = now(),
+         info = case when jsonb_typeof(p_info) = 'object' then p_info else info end
+   where id = v_b.id;
+
+  if v_b.user_id is null and not exists (select 1 from public.device_clients c where c.bridge_id = v_b.id) then
+    return jsonb_build_object('claimed', false, 'now', extract(epoch from now()));
+  end if;
+
+  if jsonb_typeof(p_states) = 'array' then
+    insert into public.device_state (bridge_id, device_key, kind, name, state, updated_at)
+    select v_b.id, q.device_key, q.kind, q.name, q.state, now()
+      from (
+        select distinct on (s.device_key)
+               s.device_key, s.kind, coalesce(s.name, '') as name, coalesce(s.state, '{}'::jsonb) as state
+          from jsonb_to_recordset(p_states) as s(device_key text, kind text, name text, state jsonb)
+         where s.device_key is not null and length(s.device_key) between 1 and 64
+           and s.kind in ('lamp', 'fan')
+         order by s.device_key
+         limit 8
+      ) q
+    on conflict (bridge_id, device_key) do update
+       set kind = excluded.kind, name = excluded.name, state = excluded.state, updated_at = now();
+  end if;
+
+  if jsonb_typeof(p_readings) = 'array' then
+    insert into public.device_readings (bridge_id, t, temp_c, rh, fan_pct, fan_rpm, lamp_pct, lamp_on, vpd_target)
+    select v_b.id, q.t, q.temp_c, q.rh, q.fan_pct, q.fan_rpm, q.lamp_pct, q.lamp_on, q.vpd_target
+      from (
+        select distinct on (r.t) r.t, r.temp_c, r.rh, r.fan_pct, r.fan_rpm, r.lamp_pct, r.lamp_on, r.vpd_target
+          from jsonb_to_recordset(p_readings)
+               as r(t timestamptz, temp_c real, rh real, fan_pct smallint, fan_rpm integer, lamp_pct smallint, lamp_on boolean, vpd_target real)
+         where r.t is not null
+           and r.t <= now() + interval '10 minutes'
+           and r.t > now() - interval '400 days'
+         order by r.t
+         limit 300
+      ) q
+    on conflict (bridge_id, t) do update
+       set temp_c = excluded.temp_c, rh = excluded.rh, fan_pct = excluded.fan_pct,
+           fan_rpm = excluded.fan_rpm, lamp_pct = excluded.lamp_pct, lamp_on = excluded.lamp_on,
+           vpd_target = excluded.vpd_target;
+  end if;
+
+  if jsonb_typeof(p_acks) = 'array' then
+    update public.device_commands c
+       set status = case when a.ok then 'done' else 'failed' end,
+           error = case when a.ok then null else left(coalesce(a.error, 'failed'), 200) end,
+           done_at = now()
+      from jsonb_to_recordset(p_acks) as a(id uuid, ok boolean, error text)
+     where c.id = a.id and c.bridge_id = v_b.id and c.status in ('pending', 'sent');
+  end if;
+
+  update public.device_commands c
+     set status = 'failed', error = 'timeout', done_at = now()
+   where c.bridge_id = v_b.id
+     and ((c.status = 'pending' and c.created_at < now() - interval '45 seconds')
+       or (c.status = 'sent' and c.created_at < now() - interval '120 seconds'));
+
+  v_paused := v_b.pause_until is not null and v_b.pause_until > now();
+  if v_paused then
+    update public.device_commands c
+       set status = 'failed', error = 'paused', done_at = now()
+     where c.bridge_id = v_b.id and c.status = 'pending';
+  else
+    update public.device_commands c
+       set status = 'failed', error = 'superseded', done_at = now()
+     where c.bridge_id = v_b.id and c.status = 'pending'
+       and exists (
+         select 1 from public.device_commands n
+          where n.bridge_id = c.bridge_id and n.device_key = c.device_key and n.action = c.action
+            and n.status = 'pending' and (n.created_at, n.id) > (c.created_at, c.id)
+       );
+    with picked as (
+      update public.device_commands c
+         set status = 'sent'
+       where c.bridge_id = v_b.id and c.status = 'pending'
+      returning c.id, c.device_key, c.action, c.value, c.params, c.created_at
+    )
+    select coalesce(jsonb_agg(jsonb_build_object(
+             'id', p.id, 'device_key', p.device_key, 'action', p.action, 'value', p.value, 'params', p.params
+           ) order by p.created_at, p.id), '[]'::jsonb)
+      into v_cmds
+      from picked p;
+  end if;
+
+  delete from public.device_readings r where r.bridge_id = v_b.id and r.t < now() - interval '400 days';
+
+  return jsonb_build_object(
+    'claimed', true,
+    'now', extract(epoch from now()),
+    'fast', v_b.watch_until is not null and v_b.watch_until > now(),
+    'pause_s', case when v_paused then ceil(extract(epoch from (v_b.pause_until - now())))::int else 0 end,
+    'commands', v_cmds
+  );
+end;
+$$;
+
+create or replace function public.client_history(p_client text, p_from timestamptz, p_to timestamptz, p_bucket_s integer default 300)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_bridge uuid := public.device_client_bridge(p_client);
+  v_bucket integer := greatest(300, coalesce(p_bucket_s, 300));
+  v_out jsonb;
+begin
+  if p_from is null or p_to is null or p_to <= p_from
+     or extract(epoch from (p_to - p_from)) / v_bucket > 500 then
+    raise exception 'invalid range';
+  end if;
+  select coalesce(jsonb_agg(to_jsonb(q) order by q.t), '[]'::jsonb) into v_out
+    from (
+      select extract(epoch from date_bin(make_interval(secs => v_bucket), r.t, timestamptz '2000-01-01 00:00:00+00'))::bigint as t,
+             round(avg(r.temp_c)::numeric, 2) as temp_c,
+             round(avg(r.rh)::numeric, 1) as rh,
+             round(avg(r.fan_pct))::int as fan_pct,
+             round(avg(r.fan_rpm))::int as fan_rpm,
+             round(avg(r.lamp_pct))::int as lamp_pct,
+             bool_or(r.lamp_on) as lamp_on,
+             round(avg(r.vpd_target)::numeric, 2) as vpd_target
+        from public.device_readings r
+       where r.bridge_id = v_bridge and r.t >= p_from and r.t < p_to
+       group by 1
+    ) q;
+  return v_out;
+end;
+$$;

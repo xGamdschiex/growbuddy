@@ -146,7 +146,7 @@ class History:
         self.saved_at = 0.0
         try:
             self.points = [p for p in json.loads(path.read_text(encoding="utf-8"))
-                           if isinstance(p, list) and len(p) == 4 and plausible(p[1], p[2])]
+                           if isinstance(p, list) and len(p) in (4, 5) and plausible(p[1], p[2])]
         except (OSError, ValueError):
             pass
 
@@ -157,7 +157,8 @@ class History:
         if not st or st["age"] > 30 or fan.get("online") is not True or not plausible(fan.get("temp_c"), fan.get("rh")):
             return
         light = (1 if lamp.get("on") else 0) if lamp.get("online") is True else None
-        self.points.append([int(now), fan["temp_c"], fan["rh"], light])
+        # 5. Feld: gültiges VPD-Ziel (Graph zeigt, welches Ziel wann galt); ältere Punkte haben nur 4 Felder
+        self.points.append([int(now), fan["temp_c"], fan["rh"], light, fan.get("vpd_min")])
         self.points = [p for p in self.points if p[0] > now - WINDOW_S]
         if now - self.saved_at > 300:
             self.save()
@@ -539,7 +540,12 @@ class App:
             # Aktuelles VPD-Ziel (danach regelt die Abluft rF-Max) als gestrichelte Linie + im Titel
             target = fan.get("vpd_min") if self.metric == "vpd" else None
             title = f"{label}{avg}" + (f" · Ziel {target:.2f}" if target is not None else "")
-            self.big_chart(d, box, series[self.metric], lights, now, span, color, title, digits, cur, band=band, target=target)
+            # Ziel-Verlauf: aus den Punkten (was wann galt); ohne gespeichertes Ziel nur die letzten Minuten = aktuelles Ziel
+            tline = [(p[0], p[4]) for p in pts if len(p) > 4 and p[4] is not None] if self.metric == "vpd" else []
+            if target is not None:
+                tline = tline or [(now - span * 0.08, target)]
+                tline.append((now, target))
+            self.big_chart(d, box, series[self.metric], lights, now, span, color, title, digits, cur, band=band, target=tline)
             # Zeitraum oben rechts im Verlauf
             for i, hrs in enumerate((24, 12, 6)):
                 bx1 = box[2] - 6 - i * 42
@@ -574,8 +580,8 @@ class App:
         lo, hi = min(vals), max(vals)
         if band:  # Optimalband sichtbar halten
             lo, hi = min(lo, band[0]), max(hi, band[1])
-        if target is not None:
-            lo, hi = min(lo, target), max(hi, target)
+        if target:
+            lo, hi = min(lo, min(v for _, v in target)), max(hi, max(v for _, v in target))
         pad = max((hi - lo) * 0.1, 0.5 * 10 ** -digits * 5, abs(hi) * 0.02)
         lo, hi = lo - pad, hi + pad
 
@@ -587,12 +593,15 @@ class App:
                 if on == 1 and t2 - t < GAP_S:
                     d.rectangle((gx(t), gy(band[1]), gx(t2), gy(band[0])), fill=C["band"])
 
-        if target is not None:  # Ziellinie gestrichelt
-            ty = gy(target)
-            x = gx0
-            while x < gx1:
-                d.line((x, ty, min(x + 6, gx1), ty), fill=C["fg"], width=1)
-                x += 10
+        if target:  # Ziellinie gestrichelt, als Treppe über die Zeit
+            for (t, v), (t2, _v2) in zip(target, target[1:] + [(now, None)]):
+                if t2 - t > GAP_S and t2 != now:
+                    continue  # Lücke im Verlauf
+                ty = gy(v)
+                x, xe = max(gx0, gx(t)), min(gx1, gx(t2))
+                while x < xe:
+                    d.line((x, ty, min(x + 6, xe), ty), fill=C["fg"], width=1)
+                    x += 10
         seg, prev = [], None
         for t, v in pts:
             if gap_s is not None and prev is not None and t - prev > gap_s:

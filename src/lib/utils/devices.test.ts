@@ -123,3 +123,14 @@ describe('climateAverages', () => {
 		expect(climateAverages([], () => 0)).toEqual({ temp: null, rh: null, vpd: null });
 	});
 });
+
+import { stepPath } from './devices';
+
+describe('stepPath', () => {
+	const box = { width: 110, height: 100, padX: 5, padTop: 0, padBottom: 0 };
+	it('Treppe je Slot, Lücke unterbricht', () => {
+		const d = stepPath([1, 1, null, 2], { min: 0, max: 2 }, box);
+		expect(d.split('M').length - 1).toBe(2); // zwei Abschnitte
+		expect(stepPath([], { min: 0, max: 1 }, box)).toBe('');
+	});
+});

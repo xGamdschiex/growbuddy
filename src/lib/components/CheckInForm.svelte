@@ -211,6 +211,10 @@
 	}
 
 	// Steckling-Grows starten in Clone (nicht Seedling) → passenden Phasen-Chip zeigen
+	// Phasenwechsel mit diesem Check-in (nur neuer Check-in): kurz sagen, was sich damit ändert
+	let prevPhase = $derived(editingCi ? null : currentPhasePosition(grow, allCheckins).phase);
+	let phaseChange = $derived(prevPhase !== null && ciPhase !== prevPhase && ['Veg', 'Bloom', 'Flush'].includes(ciPhase) ? ciPhase : null);
+
 	let CI_PHASES = $derived(grow.propagation === 'steckling'
 		? ['Clone', 'Veg', 'Bloom', 'Flush', 'Dry', 'Cure']
 		: ['Seedling', 'Veg', 'Bloom', 'Flush', 'Dry', 'Cure']);
@@ -404,6 +408,12 @@
 				<button type="button" class="ci-chip" class:active={ciPhase === p} onclick={() => { ciPhase = p; ciWeekDayManual = true; }}>{p}</button>
 			{/each}
 		</div>
+		{#if phaseChange}
+			<p class="text-xs text-gb-text-muted mt-2 leading-relaxed">
+				🔄 {tr('checkin.phase_change_' + phaseChange.toLowerCase())}
+				{#if phaseChange === 'Bloom' && grow.strain_type !== 'auto'} {tr('checkin.phase_change_bloom_photo')}{/if}
+			</p>
+		{/if}
 		<div class="ci-grid2 ci-mt10">
 			<div class="ci-stepper">
 				<button type="button" onclick={() => ciStepWeek(-1)} aria-label="Woche minus">−</button>

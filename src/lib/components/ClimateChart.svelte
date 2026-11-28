@@ -10,7 +10,7 @@
 	import type { GrowState } from '$lib/stores/grow';
 	import { calcVPD } from '$lib/data/science';
 	import { CHART_COLORS } from '$lib/utils/chart-colors';
-	import { climateAverages, darkBands, fillGaps, linePath, nearestIndex, xAt, yAt, yDomain } from '$lib/utils/devices';
+	import { bandArea, climateAverages, darkBands, fillGaps, linePath, nearestIndex, stepPath, xAt, yAt, yDomain } from '$lib/utils/devices';
 	import type { HistoryRange } from '$lib/utils/devices';
 	import { phaseBoundaries, phaseWindow } from '$lib/utils/phase';
 	import { bandAt } from '$lib/utils/climate-targets';
@@ -98,38 +98,20 @@
 		const bands = slots.map((p, i) =>
 			p?.lamp_on === true && bounds.length ? bandAt(metric, bounds, (h.fromS + i * h.bucketS) * 1000, ramp, floor) : null,
 		);
-		// Aktuelles VPD-Ziel der Abluft (Pi regelt rF-Max danach) als Linie – nur im VPD-Graphen
+		// VPD-Ziel (danach regelt der Pi rF-Max): aus dem Verlauf, was wann galt; der letzte Slot bekommt das aktuelle Ziel
 		const target = metric === 'vpd' ? (dev.devices.find((x) => x.kind === 'fan')?.vpdMin ?? null) : null;
-		const domain = yDomain([...values, ...bands.flatMap((b) => (b ? [b[0], b[1]] : [])), target]);
+		const targets = metric === 'vpd' ? slots.map((p) => (typeof p?.vpd_target === 'number' ? p.vpd_target : null)) : [];
+		const hasHistory = targets.some((v) => v !== null);
+		if (metric === 'vpd' && targets.length && target !== null) {
+			// ohne gespeicherten Verlauf (vor SQL v1.7.8) nur kurz am rechten Rand, statt das heutige Ziel über alles zu ziehen
+			const tail = hasHistory ? 1 : Math.max(1, Math.round(targets.length * 0.08));
+			for (let i = targets.length - tail; i < targets.length; i++) targets[i] = target;
+		}
+		const domain = yDomain([...values, ...bands.flatMap((b) => (b ? [b[0], b[1]] : [])), ...targets]);
 		// Hell/Dunkel nur bei Raster ≤ 2 h sinnvoll (gröber verschmiert die Dunkelphasen)
 		const dark = hist.bucketS <= 7200 ? darkBands(lamp, BOX) : [];
-		return { values, lamp, slots, domain, path: domain ? linePath(values, domain, BOX) : '', dark, band: domain ? bandPath(bands, domain) : '', target };
+		return { values, lamp, slots, domain, path: domain ? linePath(values, domain, BOX) : '', dark, band: domain ? bandArea(bands, domain, BOX) : '', target, targetPath: domain && targets.length ? stepPath(targets, domain, BOX) : '' };
 	});
-
-	/** Fläche des Optimalbands: je zusammenhängender Strecke oben hin, unten zurück. */
-	function bandPath(bands: ([number, number] | null)[], domain: { min: number; max: number }): string {
-		const n = bands.length;
-		const half = n > 1 ? (BOX.width - 2 * BOX.padX) / (n - 1) / 2 : 0;
-		const x = (i: number, side: number) => Math.min(BOX.width - BOX.padX, Math.max(BOX.padX, xAt(i, n, BOX) + side * half)).toFixed(1);
-		let d = '';
-		for (let i = 0; i < n; ) {
-			if (!bands[i]) { i++; continue; }
-			let j = i;
-			while (j + 1 < n && bands[j + 1]) j++;
-			const top: string[] = [];
-			const bottom: string[] = [];
-			for (let k = i; k <= j; k++) {
-				const [lo, hi] = bands[k]!;
-				const yHi = yAt(hi, domain, BOX).toFixed(1);
-				const yLo = yAt(lo, domain, BOX).toFixed(1);
-				top.push(`${x(k, -1)} ${yHi}`, `${x(k, 1)} ${yHi}`);
-				bottom.unshift(`${x(k, 1)} ${yLo}`, `${x(k, -1)} ${yLo}`);
-			}
-			d += `M${top.join(' L')} L${bottom.join(' L')} Z `;
-			i = j + 1;
-		}
-		return d.trim();
-	}
 
 	function slotTime(i: number): number {
 		return hist ? hist.fromS + i * hist.bucketS : 0;
@@ -205,9 +187,8 @@
 			{#if chart.band}
 				<path d={chart.band} fill={CHART_COLORS.vpd} opacity="0.14" />
 			{/if}
-			{#if chart.target !== null}
-				{@const ty = yAt(chart.target, chart.domain, BOX)}
-				<line x1={BOX.padX} x2={BOX.width - BOX.padX} y1={ty} y2={ty} stroke={CHART_COLORS.textOnDark} stroke-width="1" stroke-dasharray="4 3" opacity="0.6" />
+			{#if chart.targetPath}
+				<path d={chart.targetPath} fill="none" stroke={CHART_COLORS.textOnDark} stroke-width="1" stroke-dasharray="4 3" opacity="0.6" />
 			{/if}
 			<line x1={BOX.padX} x2={BOX.width - BOX.padX} y1={BOX.height - BOX.padBottom} y2={BOX.height - BOX.padBottom}
 				stroke="currentColor" class="text-gb-border" stroke-width="1" />

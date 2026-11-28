@@ -78,7 +78,7 @@ GROW_CARD_S = 120.0  # so oft holt die Bridge die Grow-Kurzinfo
 VPD_RAISE_MIN = 2  # rF-Max erst anheben, wenn das Ziel mindestens so viel höher liegt (Hysterese)
 
 MEAN_KEYS = ("temp_c", "rh", "fan_rpm")
-LAST_KEYS = ("fan_pct", "lamp_pct", "lamp_on")
+LAST_KEYS = ("fan_pct", "lamp_pct", "lamp_on", "vpd_target")  # vpd_target: gültiges VPD-Ziel (Graph zeigt, was wann galt)
 
 
 # ─── Konfiguration ───────────────────────────────────────────────────────
@@ -803,6 +803,7 @@ class Bridge:
             if link.ident.kind == "fan":
                 sample["fan_pct"] = st.level if st.on else 0
                 sample["fan_rpm"] = st.rpm
+                sample["vpd_target"] = link.vpd_min
                 # Sensor-Aussetzer (z. B. 100 % rF / −10 °C für eine Meldung) nicht in den Verlauf: sie verzerren das 5-min-Mittel
                 if st.temp_c is not None and st.rh is not None and tg.climate_ok(st.temp_c, st.rh):
                     sample["temp_c"], sample["rh"] = st.temp_c, st.rh

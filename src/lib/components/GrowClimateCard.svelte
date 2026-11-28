@@ -13,7 +13,8 @@
 	import { growClimateStats } from '$lib/utils/grow-climate';
 	import { calcVPD } from '$lib/data/science';
 	import { CHART_COLORS } from '$lib/utils/chart-colors';
-	import { darkBands, fillGaps, linePath, yDomain } from '$lib/utils/devices';
+	import { bandArea, darkBands, fillGaps, linePath, stepPath, yDomain } from '$lib/utils/devices';
+	import { bandAt } from '$lib/utils/climate-targets';
 
 	type Tr = (key: string, params?: Record<string, string | number>) => string;
 	type Metric = 'temp' | 'rh' | 'vpd';
@@ -71,10 +72,20 @@
 			if (metric === 'rh') return p.rh;
 			return p.temp_c !== null && p.rh !== null ? calcVPD(p.temp_c, p.rh) : null;
 		});
-		const domain = yDomain(values);
+		// Optimalband je Zeitpunkt (Phase des Grows; bei feinem Raster nur bei Licht) + VPD-Ziel, wie es galt
+		const fine = hist.bucketS <= 7200;
+		const va = dev.devices.find((x) => x.kind === 'fan')?.vpdAuto ?? null;
+		const h = hist;
+		const bands = slots.map((p, i) =>
+			p && (!fine || p.lamp_on === true) ? bandAt(metric, bounds, (h.fromS + i * h.bucketS) * 1000, va?.ramp ?? null) : null,
+		);
+		const targets = metric === 'vpd' ? slots.map((p) => (typeof p?.vpd_target === 'number' ? p.vpd_target : null)) : [];
+		const domain = yDomain([...values, ...bands.flatMap((b) => (b ? [b[0], b[1]] : [])), ...targets]);
 		// Hell/Dunkel nur bei Raster ≤ 2 h sinnvoll (gröber verschmiert die 4–12-h-Dunkelphasen)
 		const dark = hist.bucketS <= 7200 ? darkBands(slots.map((p) => p?.lamp_on ?? null), BOX) : [];
-		return domain ? { domain, path: linePath(values, domain, BOX), dark } : null;
+		return domain
+			? { domain, path: linePath(values, domain, BOX), dark, band: bandArea(bands, domain, BOX), target: stepPath(targets, domain, BOX) }
+			: null;
 	});
 
 	function xOf(ms: number): number {
@@ -106,6 +117,12 @@
 					{#each chart.dark as d}
 						<rect x={d.x} y={BOX.padTop} width={d.w} height={BOX.height - BOX.padTop - BOX.padBottom} fill={CHART_COLORS.night} opacity="0.13" />
 					{/each}
+					{#if chart.band}
+						<path d={chart.band} fill={CHART_COLORS.vpd} opacity="0.14" />
+					{/if}
+					{#if chart.target}
+						<path d={chart.target} fill="none" stroke={CHART_COLORS.textOnDark} stroke-width="1" stroke-dasharray="4 3" opacity="0.6" />
+					{/if}
 					{#each bounds as b}
 						{#if b.start_ms / 1000 > hist.fromS && b.start_ms / 1000 < hist.toS}
 							<line x1={xOf(b.start_ms)} x2={xOf(b.start_ms)} y1={BOX.padTop} y2={BOX.height - BOX.padBottom} stroke="currentColor" class="text-gb-border" stroke-dasharray="3 3" />
@@ -116,9 +133,14 @@
 				</svg>
 				<div class="flex items-center justify-between text-xs text-gb-text-muted">
 					<span>{chart.domain.min.toFixed(m.digits)}{m.unit}</span>
-					{#if chart.dark.length}
-						<span class="flex items-center gap-1"><span class="inline-block w-3 h-3 rounded-sm" style="background: {CHART_COLORS.night}; opacity: 0.35"></span>{tr('devices.dark_phase')}</span>
-					{/if}
+					<span class="flex items-center gap-3">
+						{#if chart.band}
+							<span class="flex items-center gap-1"><span class="inline-block w-3 h-3 rounded-sm" style="background: {CHART_COLORS.vpd}; opacity: 0.35"></span>{tr('devices.optimal_band')}</span>
+						{/if}
+						{#if chart.dark.length}
+							<span class="flex items-center gap-1"><span class="inline-block w-3 h-3 rounded-sm" style="background: {CHART_COLORS.night}; opacity: 0.35"></span>{tr('devices.dark_short')}</span>
+						{/if}
+					</span>
 				</div>
 			{/if}
 			<div class="overflow-x-auto">

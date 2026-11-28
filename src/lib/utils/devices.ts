@@ -13,6 +13,8 @@ export interface HistoryPoint {
 	fan_rpm: number | null;
 	lamp_pct: number | null;
 	lamp_on: boolean | null;
+	/** Gültiges VPD-Ziel in diesem Zeitraum (ab SQL v1.7.8; fehlt bei älteren Daten) */
+	vpd_target?: number | null;
 }
 
 /** Die Bridge meldet sich spätestens alle 10 s; nach 90 s Funkstille gilt sie als offline. */
@@ -145,6 +147,60 @@ export function climateAverages(points: HistoryPoint[], vpdOf: (t: number, rh: n
 	const rhs = points.map((p) => p.rh).filter((v): v is number => v !== null && Number.isFinite(v));
 	const vpds = points.filter((p) => p.temp_c !== null && p.rh !== null).map((p) => vpdOf(p.temp_c as number, p.rh as number));
 	return { temp: mean(temps), rh: mean(rhs), vpd: mean(vpds) };
+}
+
+/** Fläche eines Bands [min, max] je Slot: je zusammenhängender Strecke oben hin, unten zurück. */
+export function bandArea(bands: ([number, number] | null)[], domain: { min: number; max: number }, box: ChartBox): string {
+	const n = bands.length;
+	const half = n > 1 ? (box.width - 2 * box.padX) / (n - 1) / 2 : 0;
+	const x = (i: number, side: number) => Math.min(box.width - box.padX, Math.max(box.padX, xAt(i, n, box) + side * half)).toFixed(1);
+	let d = '';
+	for (let i = 0; i < n; ) {
+		if (!bands[i]) {
+			i++;
+			continue;
+		}
+		let j = i;
+		while (j + 1 < n && bands[j + 1]) j++;
+		const top: string[] = [];
+		const bottom: string[] = [];
+		for (let k = i; k <= j; k++) {
+			const [lo, hi] = bands[k]!;
+			const yHi = yAt(hi, domain, box).toFixed(1);
+			const yLo = yAt(lo, domain, box).toFixed(1);
+			top.push(`${x(k, -1)} ${yHi}`, `${x(k, 1)} ${yHi}`);
+			bottom.unshift(`${x(k, 1)} ${yLo}`, `${x(k, -1)} ${yLo}`);
+		}
+		d += `M${top.join(' L')} L${bottom.join(' L')} Z `;
+		i = j + 1;
+	}
+	return d.trim();
+}
+
+/**
+ * Ziellinie als Treppenpfad aus dem Verlauf (welches Ziel wann galt). Lücken = keine Linie.
+ * Der letzte Slot darf das aktuelle Ziel bekommen (live), damit die Linie bis „jetzt“ reicht.
+ */
+export function stepPath(values: (number | null)[], domain: { min: number; max: number }, box: ChartBox): string {
+	const n = values.length;
+	if (n === 0) return '';
+	const half = n > 1 ? (box.width - 2 * box.padX) / (n - 1) / 2 : 0;
+	const clampX = (x: number) => Math.min(box.width - box.padX, Math.max(box.padX, x));
+	let d = '';
+	let prev: number | null = null;
+	for (let i = 0; i < n; i++) {
+		const v = values[i];
+		if (v === null || !Number.isFinite(v)) {
+			prev = null;
+			continue;
+		}
+		const y = yAt(v, domain, box).toFixed(1);
+		const x0 = clampX(xAt(i, n, box) - half).toFixed(1);
+		const x1 = clampX(xAt(i, n, box) + half).toFixed(1);
+		d += prev === null ? `${d ? ' ' : ''}M${x0} ${y} L${x1} ${y}` : ` L${x0} ${y} L${x1} ${y}`;
+		prev = v;
+	}
+	return d;
 }
 
 /** Nächster vorhandener Wert zu einer Position 0..1 auf der x-Achse (für den Tipp-Tooltip). */

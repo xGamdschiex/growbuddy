@@ -631,6 +631,7 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fn, "bridge_sync")
         row = params["p_readings"][0]
         self.assertEqual((row["lamp_pct"], row["lamp_on"], row["fan_pct"], row["temp_c"], row["rh"], row["fan_rpm"]), (36, True, 40, 22.0, 58.9, 1620))
+        self.assertIn("vpd_target", row)  # Ziel wird mitgeschickt (None = VPD-Steuerung aus)
         self.assertEqual({s["kind"] for s in params["p_states"]}, {"lamp", "fan"})
         self.assertEqual(self.bridge.buffer.count(), 0)
         blob = json.dumps([p for _fn, p in self.cloud.calls])
