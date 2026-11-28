@@ -536,7 +536,10 @@ class App:
             if vt is None:
                 vt = tg.vpd_curve(kind, tg.days_in_phase(card, now))
             band = tg.climate_band(kind, self.metric, vt)
-            self.big_chart(d, box, series[self.metric], lights, now, span, color, f"{label}{avg}", digits, cur, band=band)
+            # Aktuelles VPD-Ziel (danach regelt die Abluft rF-Max) als gestrichelte Linie + im Titel
+            target = fan.get("vpd_min") if self.metric == "vpd" else None
+            title = f"{label}{avg}" + (f" · Ziel {target:.2f}" if target is not None else "")
+            self.big_chart(d, box, series[self.metric], lights, now, span, color, title, digits, cur, band=band, target=target)
             # Zeitraum oben rechts im Verlauf
             for i, hrs in enumerate((24, 12, 6)):
                 bx1 = box[2] - 6 - i * 42
@@ -546,7 +549,7 @@ class App:
                             fill=C["card2"] if sel else C["btn"], f="xs" if not sel else "sb", color=C["ok"] if sel else C["fg"])
 
     def big_chart(self, d, box, pts, lights, now, span, color, title, digits, cursor, *, dots=False, gap_s=GAP_S,
-                  empty="Verlauf wird gesammelt …", date_axis=False, band=None) -> None:
+                  empty="Verlauf wird gesammelt …", date_axis=False, band=None, target=None) -> None:
         x0, y0, x1, y1 = box
         d.rounded_rectangle(box, radius=9, fill=C["card"])
         d.text((x0 + 8, y0 + 8), title, font=F["sb"], fill=color)
@@ -571,6 +574,8 @@ class App:
         lo, hi = min(vals), max(vals)
         if band:  # Optimalband sichtbar halten
             lo, hi = min(lo, band[0]), max(hi, band[1])
+        if target is not None:
+            lo, hi = min(lo, target), max(hi, target)
         pad = max((hi - lo) * 0.1, 0.5 * 10 ** -digits * 5, abs(hi) * 0.02)
         lo, hi = lo - pad, hi + pad
 
@@ -582,6 +587,12 @@ class App:
                 if on == 1 and t2 - t < GAP_S:
                     d.rectangle((gx(t), gy(band[1]), gx(t2), gy(band[0])), fill=C["band"])
 
+        if target is not None:  # Ziellinie gestrichelt
+            ty = gy(target)
+            x = gx0
+            while x < gx1:
+                d.line((x, ty, min(x + 6, gx1), ty), fill=C["fg"], width=1)
+                x += 10
         seg, prev = [], None
         for t, v in pts:
             if gap_s is not None and prev is not None and t - prev > gap_s:

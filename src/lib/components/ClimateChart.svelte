@@ -98,10 +98,12 @@
 		const bands = slots.map((p, i) =>
 			p?.lamp_on === true && bounds.length ? bandAt(metric, bounds, (h.fromS + i * h.bucketS) * 1000, ramp, floor) : null,
 		);
-		const domain = yDomain([...values, ...bands.flatMap((b) => (b ? [b[0], b[1]] : []))]);
+		// Aktuelles VPD-Ziel der Abluft (Pi regelt rF-Max danach) als Linie – nur im VPD-Graphen
+		const target = metric === 'vpd' ? (dev.devices.find((x) => x.kind === 'fan')?.vpdMin ?? null) : null;
+		const domain = yDomain([...values, ...bands.flatMap((b) => (b ? [b[0], b[1]] : [])), target]);
 		// Hell/Dunkel nur bei Raster ≤ 2 h sinnvoll (gröber verschmiert die Dunkelphasen)
 		const dark = hist.bucketS <= 7200 ? darkBands(lamp, BOX) : [];
-		return { values, lamp, slots, domain, path: domain ? linePath(values, domain, BOX) : '', dark, band: domain ? bandPath(bands, domain) : '' };
+		return { values, lamp, slots, domain, path: domain ? linePath(values, domain, BOX) : '', dark, band: domain ? bandPath(bands, domain) : '', target };
 	});
 
 	/** Fläche des Optimalbands: je zusammenhängender Strecke oben hin, unten zurück. */
@@ -186,6 +188,9 @@
 		{@const hv = hover !== null ? chart.values[hover] : null}
 		<div class="flex items-baseline justify-between text-xs text-gb-text-muted">
 			<span>{chart.domain.max.toFixed(m.digits)}{m.unit}</span>
+			{#if chart.target !== null && (hover === null || hv === null)}
+				<span>{tr('devices.vpd_target_now', { target: chart.target.toFixed(2) })}</span>
+			{/if}
 			{#if hover !== null && hv !== null}
 				<span><span class="font-semibold" style="color: {m.color}">{hv.toFixed(m.digits)}{m.unit}</span> · {shortRange ? '' : day(slotTime(hover)) + ' '}{clock(slotTime(hover))}{#if chart.slots[hover]?.lamp_on === false} · 🌙{:else if chart.slots[hover]?.lamp_on} · 💡 {chart.slots[hover]?.lamp_pct ?? ''}{chart.slots[hover]?.lamp_pct != null ? ' %' : ''}{/if}</span>
 			{/if}
@@ -199,6 +204,10 @@
 			{/each}
 			{#if chart.band}
 				<path d={chart.band} fill={CHART_COLORS.vpd} opacity="0.14" />
+			{/if}
+			{#if chart.target !== null}
+				{@const ty = yAt(chart.target, chart.domain, BOX)}
+				<line x1={BOX.padX} x2={BOX.width - BOX.padX} y1={ty} y2={ty} stroke={CHART_COLORS.textOnDark} stroke-width="1" stroke-dasharray="4 3" opacity="0.6" />
 			{/if}
 			<line x1={BOX.padX} x2={BOX.width - BOX.padX} y1={BOX.height - BOX.padBottom} y2={BOX.height - BOX.padBottom}
 				stroke="currentColor" class="text-gb-border" stroke-width="1" />

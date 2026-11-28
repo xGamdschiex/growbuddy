@@ -572,6 +572,7 @@ export const de: Record<string, string> = {
 	'devices.history_empty': 'Noch keine Daten in diesem Zeitraum',
 	'devices.dark_phase': 'Dunkelphase (Lampe aus)',
 	'devices.optimal_band': 'Optimal',
+	'devices.vpd_target_now': '- - Ziel jetzt {target} kPa',
 	'devices.dark_short': 'Lampe aus',
 	'devices.assign': 'Zielwerte von Grow',
 	'devices.assign_none': 'Kein Grow',
