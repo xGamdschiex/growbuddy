@@ -435,12 +435,18 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.bridge.grow_card = None
         await self.bridge.vpd_auto_step(now + 86400)
         self.assertAlmostEqual(fan.vpd_min, 0.85)
-        # Hand-Eingabe hat Vorrang → Automatik aus
+        # Hand-Eingabe = Untergrenze, Automatik bleibt an und hebt nur an, wenn die Kurve höher liegt
         ok, _ = await fan.command("vpd", 0, {"vpd_min": 0.9})
         self.assertTrue(ok)
-        self.assertFalse(fan.vpd_auto["on"])
-        await self.bridge.vpd_auto_step(now + 2 * 86400)
+        self.assertTrue(fan.vpd_auto["on"])
         self.assertAlmostEqual(fan.vpd_min, 0.9)
+        self.bridge.grow_card = {"phase": "Veg", "phase_start": now - 14 * 86400}
+        await self.bridge.vpd_auto_step(now + 2 * 86400)
+        self.assertAlmostEqual(fan.vpd_min, 0.9)  # Kurve (begrenzt 0,85 → 0,90) noch nicht drüber
+        await self.bridge.vpd_auto_step(now + 4 * 86400)
+        self.assertAlmostEqual(fan.vpd_min, 1.0)  # jetzt hebt die Automatik an
+        ok, _ = await fan.command("vpd", 0, {"vpd_min": 0.8})  # niedriger als die Kurve → Kurve gilt
+        self.assertAlmostEqual(fan.vpd_min, 1.0)
 
     async def test_vpd_auto_local_switch(self):
         await self.connect_all()
@@ -449,6 +455,10 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         res = await self.bridge.local_command({"action": "vpd_auto", "device_key": FAN_ID, "params": {"on": True, "ramp": {"veg": 14}}})
         self.assertEqual(res, {"ok": True, "error": None})
         self.assertTrue(fan.vpd_auto["on"])
+        self.assertAlmostEqual(fan.vpd_auto["floor"], 0.8)  # bisheriges Ziel = Untergrenze
+        res = await self.bridge.local_command({"action": "vpd_auto", "device_key": FAN_ID, "params": {"on": True, "floor": None}})
+        self.assertTrue(res["ok"])
+        self.assertIsNone(fan.vpd_auto["floor"])  # nur noch die Kurve
         self.assertEqual(fan.vpd_auto["ramp"]["veg"], 14)
         res = await self.bridge.local_command({"action": "vpd_auto", "device_key": LAMP_ID, "params": {"on": True}})
         self.assertFalse(res["ok"])

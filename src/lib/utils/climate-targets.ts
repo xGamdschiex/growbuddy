@@ -49,12 +49,20 @@ export function phaseAt(bounds: PhaseBoundary[], tMs: number): { kind: PhaseKind
 }
 
 /** Optimalband [min, max] einer Messgröße zu einem Zeitpunkt, oder null. */
-export function bandAt(metric: BandMetric, bounds: PhaseBoundary[], tMs: number, ramp: Partial<Ramp> | null = null): [number, number] | null {
+export function bandAt(
+	metric: BandMetric,
+	bounds: PhaseBoundary[],
+	tMs: number,
+	ramp: Partial<Ramp> | null = null,
+	vpdFloor: number | null = null,
+): [number, number] | null {
 	const p = phaseAt(bounds, tMs);
 	if (!p?.kind) return null;
 	if (metric === 'vpd') {
-		const v = vpdCurve(p.kind, p.days, ramp);
-		return v === null ? null : [v - VPD_BAND, v + VPD_BAND];
+		const c = vpdCurve(p.kind, p.days, ramp);
+		if (c === null) return null;
+		const v = vpdFloor !== null ? Math.max(c, vpdFloor) : c; // Hand-Wert am Pi = Untergrenze der Automatik
+		return [v - VPD_BAND, v + VPD_BAND];
 	}
 	return CLIMATE[p.kind][metric];
 }

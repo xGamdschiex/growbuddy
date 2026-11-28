@@ -501,7 +501,7 @@ export const de: Record<string, string> = {
 	'dli.lamp_use': 'Werte in den Rechner übernehmen',
 	'dry.tent_live': 'Werte live vom Zelt-Sensor',
 	'devices.vpd_follow': 'Ziel folgt der Phase',
-	'devices.vpd_pi_auto': 'Pi führt das Ziel nach Phase: {target} kPa (von Hand ändern schaltet das ab).',
+	'devices.vpd_pi_auto': 'Pi führt das Ziel nach Phase: {target} kPa. Dein Wert von Hand gilt als Untergrenze.',
 	'devices.vpd_pi_auto_end': ' Steigt bis {date} auf {end}.',
 	'devices.vpd_follow_now': '{stage} → mindestens {target} kPa',
 	'devices.vpd_follow_none': 'Kein Zelt-Grow mit VPD-Ziel (z. B. Keimung/Trocknung) – Ziel von Hand.',

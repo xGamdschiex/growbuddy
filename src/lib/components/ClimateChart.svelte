@@ -91,10 +91,12 @@
 		const lamp = slots.map((p) => p?.lamp_on ?? null);
 		// Optimalband je Zeitpunkt aus der Phase des Zelt-Grows – nur bei Licht (die Zielwerte gelten für die Lichtphase)
 		const bounds = tentGrow ? phaseBoundaries(tentGrow, grows.checkins) : [];
-		const ramp = dev.devices.find((x) => x.kind === 'fan')?.vpdAuto?.ramp ?? null;
+		const va = dev.devices.find((x) => x.kind === 'fan')?.vpdAuto ?? null;
+		const ramp = va?.ramp ?? null;
+		const floor = va?.on ? va.floor : null;
 		const h = hist;
 		const bands = slots.map((p, i) =>
-			p?.lamp_on === true && bounds.length ? bandAt(metric, bounds, (h.fromS + i * h.bucketS) * 1000, ramp) : null,
+			p?.lamp_on === true && bounds.length ? bandAt(metric, bounds, (h.fromS + i * h.bucketS) * 1000, ramp, floor) : null,
 		);
 		const domain = yDomain([...values, ...bands.flatMap((b) => (b ? [b[0], b[1]] : []))]);
 		// Hell/Dunkel nur bei Raster ≤ 2 h sinnvoll (gröber verschmiert die Dunkelphasen)

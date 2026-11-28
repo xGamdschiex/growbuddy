@@ -501,7 +501,7 @@ export const en: Record<string, string> = {
 	'dli.lamp_use': 'Use values in calculator',
 	'dry.tent_live': 'Values live from the tent sensor',
 	'devices.vpd_follow': 'Target follows the phase',
-	'devices.vpd_pi_auto': 'The Pi sets the target by phase: {target} kPa (changing it by hand turns this off).',
+	'devices.vpd_pi_auto': 'The Pi sets the target by phase: {target} kPa. Your manual value is the minimum.',
 	'devices.vpd_pi_auto_end': ' Rises to {end} by {date}.',
 	'devices.vpd_follow_now': '{stage} → at least {target} kPa',
 	'devices.vpd_follow_none': 'No tent grow with a VPD target (e.g. germination/drying) – set manually.',

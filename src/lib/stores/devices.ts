@@ -92,7 +92,7 @@ export interface DeviceInfo {
 	/** VPD-Ziel seit ≥ 20 min nicht gehalten: zu feucht / sehr trocken (meldet die Bridge) */
 	vpdIssue: { kind: 'humid' | 'dry'; since: number } | null;
 	/** VPD-Ziel führt der Pi automatisch nach Phase (Kurve, max. 0,05 kPa/Tag); end/endT = wohin die Rampe läuft */
-	vpdAuto: { on: boolean; target: number | null; end: number | null; endT: number | null; ramp: Partial<Record<'seedling' | 'veg' | 'bloom', number>> | null } | null;
+	vpdAuto: { on: boolean; target: number | null; end: number | null; endT: number | null; floor: number | null; ramp: Partial<Record<'seedling' | 'veg' | 'bloom', number>> | null } | null;
 	/** Lampen-Zeitschaltung in Ortszeit (die Lampe meldet sie nicht selbst zurück) */
 	timerCfg: TimerCfg | null;
 	/** Zuletzt gesetzte Automatik-Grenzen (Gerät meldet sie nicht selbst zurück) */
@@ -293,7 +293,7 @@ function mapDevice(raw: any, bridgeUp: boolean): DeviceInfo {
 		autoCfg: parseAuto(st.auto_cfg),
 		vpdMin: num(st.vpd_min),
 		vpdAuto: st.vpd_auto && typeof st.vpd_auto === 'object'
-			? { on: st.vpd_auto.on === true, target: num(st.vpd_auto.target), end: num(st.vpd_auto.end), endT: num(st.vpd_auto.end_t),
+			? { on: st.vpd_auto.on === true, target: num(st.vpd_auto.target), end: num(st.vpd_auto.end), endT: num(st.vpd_auto.end_t), floor: num(st.vpd_auto.floor),
 				ramp: st.vpd_auto.ramp && typeof st.vpd_auto.ramp === 'object'
 					? Object.fromEntries((['seedling', 'veg', 'bloom'] as const).filter((k) => typeof st.vpd_auto.ramp[k] === 'number').map((k) => [k, st.vpd_auto.ramp[k] as number]))
 					: null }

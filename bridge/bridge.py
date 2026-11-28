@@ -315,7 +315,7 @@ class DeviceLink:
         self.vpd_min: float | None = None  # VPD-Steuerung aktiv, wenn gesetzt
         self.vpd_sent_at = -1e9
         # VPD-Ziel automatisch nach Phase (Kurve aus targets.py, max. 0,05 kPa/Tag); Hand-Eingabe schaltet es ab
-        self.vpd_auto: dict | None = ({"on": False, "value": None, "t": None, "ramp": dict(tg.RAMP_DEFAULT)}
+        self.vpd_auto: dict | None = ({"on": False, "value": None, "t": None, "floor": None, "ramp": dict(tg.RAMP_DEFAULT)}
                                       if caps.get("auto") else None)
         self.vpd_auto_info: dict | None = None  # für Display/App: Ziel, Phase, wohin die Rampe läuft
         # VPD nicht haltbar: {"kind": "humid"|"dry", "since": Unix-Zeit}, erst nach VPD_ISSUE_S gemeldet
@@ -507,8 +507,11 @@ class DeviceLink:
                 return False, "invalid"
             self.vpd_min, self.vpd_sent_at = vpd, -1e9
             if vpd is not None and self.vpd_auto and self.vpd_auto["on"]:
-                self.vpd_auto.update(on=False, value=None, t=None)  # Hand hat Vorrang
-                log.info("VPD-Ziel von Hand gesetzt → Automatik nach Phase aus")
+                # Von Hand gesetzt = Untergrenze; die Automatik hebt nur an, wenn ihre Kurve höher liegt
+                self.vpd_auto["floor"] = vpd
+                if self.vpd_auto["value"] is not None:
+                    self.vpd_min = round(max(vpd, self.vpd_auto["value"]), 2)
+                log.info("VPD-Ziel von Hand %.2f → Untergrenze der Automatik (Ziel jetzt %.2f)", vpd, self.vpd_min)
             if self.on_auto:
                 self.on_auto()
             return True, None
@@ -939,8 +942,10 @@ class Bridge:
             if link.vpd_auto is not None and isinstance(va, dict):
                 num = lambda v: float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None  # noqa: E731
                 value = num(va.get("value"))
+                floor = num(va.get("floor"))
                 link.vpd_auto = {"on": va.get("on") is True, "value": None if value is None else tg._clamp(value),
-                                 "t": num(va.get("t")), "ramp": tg.clamp_ramp(va.get("ramp"))}
+                                 "t": num(va.get("t")), "floor": None if floor is None else tg._clamp(floor),
+                                 "ramp": tg.clamp_ramp(va.get("ramp"))}
         if link.timer_cfg is not None:
             saved = mh.check_timer(s.get("timer"))
             if saved:
@@ -1021,7 +1026,8 @@ class Bridge:
             va = link.vpd_auto
             if va is None:
                 continue
-            info: dict[str, Any] = {"on": va["on"], "phase": kind, "ramp": va["ramp"], "target": None, "end": None, "end_t": None}
+            info: dict[str, Any] = {"on": va["on"], "phase": kind, "ramp": va["ramp"], "target": None, "end": None, "end_t": None,
+                                    "floor": va.get("floor"), "curve": None}
             if va["on"] and link.vpd_min is not None:
                 cur = va["value"] if va["value"] is not None else link.vpd_min
                 t0 = va["t"] if va["t"] is not None else now
@@ -1029,13 +1035,15 @@ class Bridge:
                 if goal is not None:
                     cur = tg.limit_step(cur, t0, goal, now)
                 va["value"], va["t"] = cur, now
-                new = round(cur, 2)
+                floor = va.get("floor")
+                eff = max(cur, floor) if floor is not None else cur  # Hand-Wert ist Untergrenze
+                new = round(eff, 2)
                 if abs(new - link.vpd_min) >= 0.005:
                     log.info("VPD-Automatik (%s, Tag %.1f): Ziel %.2f → %.2f kPa (Kurve %s)", kind, days or 0, link.vpd_min, new,
                              "–" if goal is None else f"{goal:.2f}")
                     link.vpd_min, link.vpd_sent_at = new, -1e9
                     changed = True
-                info["target"] = cur
+                info["target"], info["curve"] = eff, cur
                 out = tg.vpd_outlook(kind, days, va["ramp"], now)
                 if out:
                     info["end"], info["end_t"] = out
@@ -1233,9 +1241,13 @@ class Bridge:
             if link.vpd_auto is None or not isinstance(p.get("on"), bool):
                 return {"ok": False, "error": "invalid"}
             if p["on"] != link.vpd_auto["on"]:
-                link.vpd_auto.update(on=p["on"], value=None, t=None)  # Start immer beim aktuellen Ziel
+                # Start beim aktuellen Ziel; das aktuelle Ziel gilt als Untergrenze (Automatik hebt nur an)
+                link.vpd_auto.update(on=p["on"], value=None, t=None, floor=link.vpd_min if p["on"] else None)
             if "ramp" in p:
                 link.vpd_auto["ramp"] = tg.clamp_ramp({**link.vpd_auto["ramp"], **(p["ramp"] if isinstance(p["ramp"], dict) else {})})
+            if "floor" in p:  # Untergrenze setzen oder mit null löschen (dann gilt nur die Kurve)
+                f = p["floor"]
+                link.vpd_auto["floor"] = None if f is None else mh.check_vpd(f)
             self._save_settings()
             log.info("Display: VPD-Automatik %s, Rampen %s", "an" if p["on"] else "aus", link.vpd_auto["ramp"])
             await self.vpd_auto_step()

@@ -704,6 +704,8 @@ class App:
                         f"auf {va['end']:.2f}")
             else:
                 hint = f"Auto {va['target']:.2f} kPa · Ziel der Phase erreicht"
+            if va.get("floor") is not None and va.get("target") is not None:
+                hint += f" · mind. {va['floor']:.2f}"
         self.bottom_row(d, x0, "fan", dr != base, send, hint)
 
     def auto_row(self, d, x0, y, base, dr, kind) -> None:

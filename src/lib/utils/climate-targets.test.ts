@@ -26,5 +26,8 @@ describe('climate-targets (gleich wie bridge/targets.py)', () => {
 		expect(v[0]).toBeCloseTo(0.85);
 		expect(v[1]).toBeCloseTo(1.15);
 		expect(bandAt('vpd', [{ phase: 'Dry', start_ms: 0 }], DAY)).toBeNull();
+		const f = bandAt('vpd', bounds, 7 * DAY, null, 1.0)!; // Kurve 0,9 < Untergrenze 1,0
+		expect(f[0]).toBeCloseTo(0.85);
+		expect(f[1]).toBeCloseTo(1.15);
 	});
 });
