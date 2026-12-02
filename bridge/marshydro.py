@@ -63,7 +63,10 @@ _HHMM_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 
 _NAME_RE = re.compile(r"^MZ_([A-Za-z0-9]+)_(\d+)_([0-9A-Fa-f]{12})$")
 _ID_RE = re.compile(r"^[0-9A-F]{12}$")
-_MODES = ("auto", "cmd")
+# "adc": meldet die Lampe nach einem Stromausfall (2026-12-02 beobachtet, Bedeutung unbekannt) –
+# wird nur gelesen; die Bridge schickt in diesem Modus keine Befehle (siehe ramp_step).
+_MODES = ("auto", "cmd", "adc")
+CONTROL_MODES = ("auto", "cmd")  # nur in diesen Modi greift die Bridge ein
 
 
 @dataclass(frozen=True)

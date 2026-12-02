@@ -716,10 +716,31 @@ class Bridge:
         """Statuszeile dem Gerät zuordnen, dessen ID darin steht – egal, über welche Verbindung sie kam."""
         status = mh.parse_status(line)
         if status is None:
+            self._log_unreadable(line)
             return
         link = self.links.get(status.dev_id)
         if link is not None:
             link.apply(status)
+
+    def _log_unreadable(self, line: str) -> None:
+        """Nicht erkannte Statuszeile fürs Protokoll – nur die STRUKTUR (die Zeilen enthalten WLAN-Name/-Passwort!).
+        Feld 0–5 (Kennung, ID, Modell, Firmware, Produkt) im Klartext, alle anderen nur als Typ+Länge. Max. 1×/min."""
+        fields = line.strip().split("|")
+        if len(fields) < 2:
+            return
+        now = self._mono()
+        if now - getattr(self, "_unreadable_at", -1e9) < 60:
+            return
+        self._unreadable_at = now
+
+        def shape(v: str) -> str:
+            if v == "":
+                return "-"
+            return ("D" if v.isdigit() else "A") + str(len(v))
+
+        # Feld 8/9 = WLAN-Name/-Passwort → nie im Klartext; sonst nur kurze Felder (Modus, Zahlen) zeigen
+        log.info("Unlesbare Statuszeile (%d Felder): %s", len(fields),
+                 "|".join(shape(v) if i in (8, 9) or len(v) > 12 else v for i, v in enumerate(fields)))
 
     def clock_skew(self, link: DeviceLink) -> int | None:
         st = link.status
@@ -1068,6 +1089,16 @@ class Bridge:
             st = link.status
             if not link.connected or not link.fresh or st is None or self.paused:
                 continue
+            if st.mode not in mh.CONTROL_MODES:
+                # Unbekannter Modus (z. B. "adc" nach Stromausfall): nur anzeigen, nichts verstellen
+                if getattr(link, "_odd_mode", None) != st.mode:
+                    log.warning("Lampe im unbekannten Modus %r (%s %%) – Bridge greift nicht ein", st.mode, st.level)
+                    await self.push("Lampe in unbekanntem Modus",
+                                    f"Lampe meldet Modus „{st.mode}“ ({st.level} %). Bitte prüfen – der Pi verstellt sie so nicht.",
+                                    "high", "bulb")
+                link._odd_mode = st.mode
+                continue
+            link._odd_mode = None
             local = (now or datetime.now(timezone.utc)).astimezone(ZoneInfo(TZ_NAME))
             h, m = (int(x) for x in link.timer_cfg["start"].split(":"))
             minute = ((local.hour * 60 + local.minute + local.second / 60) - (h * 60 + m)) % 1440

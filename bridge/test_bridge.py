@@ -524,6 +524,13 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(w and w[0].startswith(f"60|0|32527|{LAMP_ID}|1|".encode()))
         self.assertEqual(self.bridge.sent_alerts, [])
 
+    async def test_unknown_lamp_mode_is_read_but_never_touched(self):
+        lamp = await self.lamp_ready({"rise": 30, "set": 30, "level": 50}, level=24, mode="adc")
+        self.assertEqual(lamp.status.mode, "adc")  # wird gelesen (Lampe gilt als erreichbar)
+        await self.bridge.ramp_step(self.at(15, 0))  # Plateau: Ziel 50 %, Lampe 24 % – trotzdem nichts senden
+        self.assertEqual(self.backend.conns[LAMP].written, [])
+        self.assertEqual([a[0] for a in self.bridge.sent_alerts], ["Lampe in unbekanntem Modus"])
+
     async def test_plateau_without_ramp_does_nothing_when_all_fine(self):
         await self.lamp_ready({"rise": 0, "set": 0, "level": 36})
         await self.bridge.ramp_step(self.at(20, 0))
