@@ -5,7 +5,8 @@
 #   sudo gb-deploy install          Dateien aus ~pi/gb-staging nach /opt/growbuddy-bridge (feste Liste)
 #   sudo gb-deploy restart-bridge   Bridge stoppen, Bluetooth-Verbindungen der Geräte lösen, starten
 #   sudo gb-deploy restart-display  Display-Dienst neu starten
-#   sudo gb-deploy check            nur prüfen, ob der Aufruf erlaubt ist
+#   sudo gb-deploy net-renew        WLAN neu verbinden (IPv4 weg), Adresskonflikt-Prüfung aus
+#   sudo gb-deploy check           nur prüfen, ob der Aufruf erlaubt ist
 set -eu
 STAGING=/home/pi/gb-staging
 DEST=/opt/growbuddy-bridge
@@ -39,11 +40,20 @@ case "${1:-}" in
     systemctl restart gb-display
     echo "Display neu gestartet"
     ;;
+  net-renew)
+    # WLAN-Verbindung neu aufbauen (z. B. wenn die IPv4-Adresse verloren ging). Verbindungsname nie ausgeben (enthält WLAN-Namen).
+    con="$(nmcli -g GENERAL.CONNECTION device show wlan0)"
+    [ -n "$con" ] || { echo "wlan0 ohne Verbindung" >&2; exit 1; }
+    # Adresskonflikt-Prüfung aus: meldete am 25.11. einen Schein-Konflikt mit 00:00:00:00:00:00, am 06.12. war IPv4 weg
+    nmcli connection modify "$con" ipv4.dad-timeout 0
+    nmcli connection up "$con" >/dev/null
+    echo "WLAN neu verbunden"
+    ;;
   check)
     echo ok
     ;;
   *)
-    echo "Aufruf: gb-deploy install|restart-bridge|restart-display|check" >&2
+    echo "Aufruf: gb-deploy install|restart-bridge|restart-display|net-renew|check" >&2
     exit 2
     ;;
 esac
