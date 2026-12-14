@@ -1850,3 +1850,54 @@ begin
   return v_out;
 end;
 $$;
+
+
+-- ═══ v1.7.9: Alte Cloud-Daten (Sync/Community aus v1.4) für Fremde sperren ═══════════════════
+-- Seit der Umstellung auf lokal-only nutzt die App grows/checkins/profiles/Likes/Follows nicht mehr.
+-- Die alten "öffentlich lesbar"-Regeln (Community-Feed) erlauben aber noch jedem mit dem App-Schlüssel,
+-- alle als öffentlich markierten Grows/Check-ins samt (signierter) Foto-Links zu lesen.
+-- Dieser Block LÖSCHT NICHTS – er nimmt nur die öffentlichen Leserechte weg.
+-- Eingeloggte Nutzer sähen weiter nur ihre eigenen Daten (alte Regeln „own“ bleiben).
+
+drop policy if exists "Public grows readable" on grows;
+drop policy if exists "Public checkins readable" on checkins;
+drop policy if exists "Profiles public read" on profiles;
+create policy "Profiles read own" on profiles for select to authenticated using (auth.uid() = id);
+drop policy if exists "Likes public read" on checkin_likes;
+drop policy if exists "Follows public read" on follows;
+
+-- Ohne Login (anon) gar kein Zugriff mehr auf die Alt-Tabellen
+revoke all on table grows, checkins, profiles, checkin_likes, follows, reports from anon;
+
+-- Prüfen (sollte jeweils 0 Zeilen für anon liefern bzw. "permission denied"):
+--   select count(*) from grows; select count(*) from checkins;  (im SQL Editor als postgres sichtbar = Datenbestand)
+
+
+-- ═══ v1.7.10: Alte Cloud-Daten (Sync/Community aus v1.4) ENDGÜLTIG löschen ═══════════════════
+-- Auf Wunsch des Nutzers (2026-11-28): alle Grows, Check-ins, Profile, Likes, Follows, Meldungen
+-- von beiden Nutzern. Die Geräte-Funktion (device_*) bleibt unberührt.
+-- NICHT umkehrbar.
+
+begin;
+
+-- 1. Bridge vom alten Konto lösen: device_bridges.user_id hängt per "on delete cascade" am Konto.
+--    Ohne diesen Schritt würde das spätere Löschen der Konten die Bridge samt Verlauf mitlöschen!
+--    Die Kopplung läuft heute über Geräte-Tokens (device_clients) und bleibt bestehen.
+update public.device_bridges set user_id = null where user_id is not null;
+
+-- 2. Alt-Daten löschen
+delete from public.checkin_likes;
+delete from public.follows;
+delete from public.reports;
+delete from public.checkins;
+delete from public.grows;
+delete from public.profiles;
+
+commit;
+
+-- Kontrolle (alles 0, Bridge noch da):
+select (select count(*) from public.grows) as grows,
+       (select count(*) from public.checkins) as checkins,
+       (select count(*) from public.profiles) as profiles,
+       (select count(*) from public.device_bridges) as bridges,
+       (select count(*) from public.device_clients) as geraete_tokens;
