@@ -18,7 +18,7 @@
 
 	type Tr = (key: string, params?: Record<string, string | number>) => string;
 	type Metric = 'temp' | 'rh' | 'vpd';
-	let { grow, checkins }: { grow: Grow; checkins: CheckIn[] } = $props();
+	let { grow, checkins, showTable = true }: { grow: Grow; checkins: CheckIn[]; showTable?: boolean } = $props();
 
 	let tr = $state<Tr>((k) => k);
 	let dev = $state<DevicesState>(INITIAL_DEVICES_STATE);
@@ -143,6 +143,7 @@
 					</span>
 				</div>
 			{/if}
+			{#if showTable}
 			<div class="overflow-x-auto">
 				<table class="w-full text-xs tabular-nums">
 					<thead class="text-gb-text-muted">
@@ -163,6 +164,7 @@
 				</table>
 			</div>
 			<p class="text-[11px] text-gb-text-muted">{tr('growclimate.note')}</p>
+			{/if}
 		</div>
 	</div>
 {/if}

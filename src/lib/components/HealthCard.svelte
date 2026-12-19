@@ -29,14 +29,13 @@
 		vpd: {
 			title: 'VPD optimal',
 			emoji: '🌬️',
-			body: 'Anteil der Check-in-Tage, an denen der gemessene VPD im phasen-spezifischen Zielbereich war.\n\n'
-				+ 'Veg: 0.8–1.2 kPa\n'
-				+ 'Bloom: 1.2–1.5 kPa\n'
-				+ 'Flush: 1.0–1.4 kPa\n\n'
+			body: 'Anteil der Tage, an denen das Tages-VPD im Sollbereich lag.\n\n'
+				+ 'Tageswert: Ø der Lichtphase vom Zelt-Sensor – ohne Sensor der Check-in-Wert.\n'
+				+ 'Sollbereich: dieselbe Kurve wie die VPD-Automatik am Pi (± 0,15 kPa):\n'
+				+ 'Sämling 0,5 → 0,8 · Veg 0,8 → 1,2 · Blüte 1,2 → 1,5 · Flush 1,4\n\n'
 				+ '> 70% = optimales Klima\n'
 				+ '40–69% = grenzwertig\n'
-				+ '< 40% = Dauerstress (Klima-Setup prüfen)\n\n'
-				+ 'Voraussetzung: du loggst Temp + RH im Daily-Check-in (VPD wird automatisch berechnet).',
+				+ '< 40% = Dauerstress (Klima-Setup prüfen)',
 		},
 		lastCheckin: {
 			title: 'Letzter Check-in',

@@ -25,7 +25,8 @@
 	import { toMsPerCm, fromMsPerCm, ecStep, ecPlaceholder, type ECEinheit } from '$lib/calc/units';
 	import { displayPrefs } from '$lib/stores/display-prefs';
 	import { getFeedLine } from '$lib/calc/feedlines/registry';
-	import { currentPhasePosition } from '$lib/utils/phase';
+	import { currentPhasePosition, dayKey } from '$lib/utils/phase';
+	import { sensorDays } from '$lib/utils/climate-days';
 	import { hapticSuccess } from '$lib/utils/haptic';
 	import type { Grow, CheckIn } from '$lib/stores/grow';
 	import Banner from '$lib/components/ui/Banner.svelte';
@@ -131,22 +132,36 @@
 	let ciMore = $state(init.more);
 	let ciPrefilled = $state(init.prefilled);
 
-	// v1.6.4: Neuer Check-in im Zelt-Grow → Temp/RH live vom Sensor der Pi-Bridge (solange nicht von Hand geändert)
-	let sensorFilled = $state(false);
+	// Neuer Check-in im Zelt-Grow → Temp/RH vom Sensor der Pi-Bridge (solange nicht von Hand geändert).
+	// v1.7.9: Ø der heutigen Lichtphase statt Momentwert; live nur, solange es heute noch keine Lichtwerte gibt.
+	let sensorFilled = $state<'' | 'avg' | 'live'>('');
 	let climateTouched = false;
+	let dayAvgAsked = false;
 	onMount(() => {
 		if (editingCi) return;
 		const unsubs = [
 			devicesStore.subscribe((s) => {
-				if (climateTouched) return;
+				if (climateTouched || sensorFilled === 'avg') return;
 				let active: Grow[] = [];
 				activeGrows.subscribe((g) => (active = g))();
 				if (linkedGrowId(s, active.map((g) => g.id)) !== grow.id) return;
 				const live = liveClimate(s);
-				if (!live) return;
-				ciTemp = Math.round(live.temp * 10) / 10;
-				ciRh = Math.round(live.rh * 10) / 10;
-				sensorFilled = true;
+				if (live) {
+					ciTemp = Math.round(live.temp * 10) / 10;
+					ciRh = Math.round(live.rh * 10) / 10;
+					sensorFilled = 'live';
+				}
+				if (!dayAvgAsked && s.gate === 'ok') {
+					dayAvgAsked = true;
+					const from = Math.floor(dayKey(Date.now()) / 1000);
+					devicesStore.hourly(from, Math.floor(Date.now() / 1000)).then((pts) => {
+						const today = pts ? sensorDays(pts, 3600).find((d) => d.day === from * 1000) : null;
+						if (climateTouched || !today || today.temp === null || today.rh === null) return;
+						ciTemp = Math.round(today.temp * 10) / 10;
+						ciRh = Math.round(today.rh * 10) / 10;
+						sensorFilled = 'avg';
+					});
+				}
 			}),
 			devicesStore.start(),
 		];
@@ -432,16 +447,16 @@
 	<div class="ci-card">
 		<div class="ci-sec-head">
 			<span class="ci-sec-title">Klima</span>
-			<span class="ci-sec-hint">{sensorFilled ? '📡 live vom Zelt-Sensor' : ciPrefilled ? '↺ aus letztem Check-in' : 'Temp · RH → VPD'}</span>
+			<span class="ci-sec-hint">{sensorFilled === 'avg' ? '📡 Ø heute, Lichtphase' : sensorFilled === 'live' ? '📡 live vom Zelt-Sensor' : ciPrefilled ? '↺ aus letztem Check-in' : 'Temp · RH → VPD'}</span>
 		</div>
 		<div class="ci-grid2 ci-mb10">
 			<label class="ci-field">
 				<span class="ci-field-label">{tr('checkin.temp')}</span>
-				<input class="ci-input" type="number" step="0.5" min="0" max="50" placeholder="25" bind:value={ciTemp} oninput={() => { climateTouched = true; sensorFilled = false; }} />
+				<input class="ci-input" type="number" step="0.5" min="0" max="50" placeholder="25" bind:value={ciTemp} oninput={() => { climateTouched = true; sensorFilled = ''; }} />
 			</label>
 			<label class="ci-field">
 				<span class="ci-field-label">{tr('checkin.rh')}</span>
-				<input class="ci-input" type="number" step="0.1" min="0" max="100" placeholder="60" bind:value={ciRh} oninput={() => { climateTouched = true; sensorFilled = false; }} />
+				<input class="ci-input" type="number" step="0.1" min="0" max="100" placeholder="60" bind:value={ciRh} oninput={() => { climateTouched = true; sensorFilled = ''; }} />
 			</label>
 		</div>
 		<div class="ci-card2 ci-vpd">

@@ -9,9 +9,11 @@
  *  - phaseTargetSegments(...) → Segmente pro Phase für MiniChart phaseTargets-Prop
  */
 
+import { phaseKind, vpdCurve, VPD_BAND } from '$lib/utils/climate-targets';
+
 export const PHASE_TARGETS = {
-	// Clone + Seedling = junge Pflanzen → wie Veg bewertet (konsistent mit dem VPD-Meter im Check-in).
-	vpd: { Seedling: { min: 0.8, max: 1.2 }, Clone: { min: 0.8, max: 1.2 }, Veg: { min: 0.8, max: 1.2 }, Bloom: { min: 1.2, max: 1.5 }, Flush: { min: 1.0, max: 1.4 } },
+	// VPD: Spanne der Pi-Sollkurve je Phase ± 0,15 (Sämling 0,5→0,8 · Veg 0,8→1,2 · Blüte 1,2→1,5 · Flush 1,4)
+	vpd: { Seedling: { min: 0.35, max: 0.95 }, Clone: { min: 0.35, max: 0.95 }, Veg: { min: 0.65, max: 1.35 }, Bloom: { min: 1.05, max: 1.65 }, Flush: { min: 1.25, max: 1.55 } },
 	temp: { Seedling: { min: 22, max: 28 }, Clone: { min: 22, max: 28 }, Veg: { min: 22, max: 28 }, Bloom: { min: 20, max: 26 }, Flush: { min: 18, max: 24 } },
 	rh: { Seedling: { min: 55, max: 70 }, Clone: { min: 55, max: 70 }, Veg: { min: 55, max: 70 }, Bloom: { min: 40, max: 55 }, Flush: { min: 35, max: 50 } },
 	ec: { Seedling: { min: 1.0, max: 1.6 }, Clone: { min: 1.0, max: 1.6 }, Veg: { min: 1.0, max: 1.6 }, Bloom: { min: 1.6, max: 2.2 }, Flush: { min: 0.0, max: 0.4 } },
@@ -36,26 +38,18 @@ export interface VpdBand {
 	stage: string;
 }
 export function vpdBandForWeek(phase: string | null | undefined, week: number | null | undefined): VpdBand | null {
+	// v1.7.9: aus der VPD-Sollkurve des Pi (climate-targets, Standard-Rampen) – Wochenmitte ± 0,15 kPa,
+	// Toleranz ± 0,35 kPa. Vorher eigene Stufen, die nicht zur Automatik/zu den Graphen passten.
+	const kind = phase === 'Keimung' ? null : phaseKind(phase); // Keimung: kein VPD-Ziel (Kuppel/Medium zählt)
+	if (!kind) return null;
 	const w = Math.max(1, Math.round(week ?? 1));
-	switch (phase) {
-		case 'Seedling':
-		case 'Clone':
-			return { opt: [0.4, 0.8], warn: [0.3, 1.0], stage: 'Sämling/Klon' };
-		case 'Veg':
-			return w <= 2
-				? { opt: [0.8, 1.0], warn: [0.5, 1.3], stage: 'Früh-Veg' }
-				: { opt: [1.0, 1.2], warn: [0.7, 1.4], stage: 'Spät-Veg' };
-		case 'Bloom':
-			if (w <= 2) return { opt: [1.0, 1.25], warn: [0.8, 1.5], stage: 'Blüte Stretch' };
-			if (w <= 4) return { opt: [1.15, 1.4], warn: [0.9, 1.6], stage: 'Blüte früh' };
-			if (w <= 6) return { opt: [1.25, 1.5], warn: [1.0, 1.7], stage: 'Blüte Peak' };
-			return { opt: [1.3, 1.55], warn: [1.0, 1.75], stage: 'Blüte spät' };
-		case 'Flush':
-			return { opt: [1.3, 1.5], warn: [1.0, 1.7], stage: 'Flush' };
-		default:
-			return null; // Dry, Cure, Keimung, unbekannt → kein VPD-Ziel
-	}
+	const c = vpdCurve(kind, (w - 1) * 7 + 3.5);
+	if (c === null) return null;
+	const r = (x: number) => Math.round(x * 100) / 100;
+	return { opt: [r(c - VPD_BAND), r(c + VPD_BAND)], warn: [r(c - 0.35), r(c + 0.35)], stage: STAGE[kind] };
 }
+
+const STAGE = { seedling: 'Sämling/Klon', veg: 'Veg', bloom: 'Blüte', flush: 'Flush' } as const;
 
 /** Liefert das Target-Band für eine Metric+Phase oder null. */
 export function targetFor(metric: MetricKey, phase: string | null | undefined): { min: number; max: number } | null {

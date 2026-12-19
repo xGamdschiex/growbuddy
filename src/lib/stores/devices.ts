@@ -317,6 +317,9 @@ function mapDevice(raw: any, bridgeUp: boolean): DeviceInfo {
 	};
 }
 
+/** Stundenverlauf-Cache (Zeitraum → Punkte), siehe hourly() */
+const hourlyCache = new Map<string, { at: number; points: HistoryPoint[] }>();
+
 function createDevicesStore() {
 	const store = writable<DevicesState>(INITIAL_DEVICES_STATE);
 	const { subscribe, update } = store;
@@ -625,6 +628,34 @@ function createDevicesStore() {
 			});
 			if (error || !Array.isArray(data)) return null;
 			return { points: data as HistoryPoint[], fromS: from, toS: to, bucketS };
+		},
+
+		/**
+		 * Stundenraster über beliebig lange Zeiträume (für Tageswerte), in Stücken à 20 Tage.
+		 * Ergebnis wird je Zeitraum ~10 min zwischengespeichert. null bei Fehler/ohne Kopplung.
+		 */
+		async hourly(fromS: number, toS: number): Promise<HistoryPoint[] | null> {
+			if (get(store).gate !== 'ok' || !token || toS <= fromS) return null;
+			const H = 3600, CHUNK = 480 * H;
+			const from = Math.floor(fromS / H) * H;
+			const to = Math.ceil(toS / H) * H;
+			const key = `${from}-${to}`;
+			const hit = hourlyCache.get(key);
+			if (hit && Date.now() - hit.at < 600_000) return hit.points;
+			const points: HistoryPoint[] = [];
+			for (let a = from; a < to; a += CHUNK) {
+				const b = Math.min(to, a + CHUNK);
+				const { data, error } = await rpc('client_history', {
+					p_client: token,
+					p_from: new Date(a * 1000).toISOString(),
+					p_to: new Date(b * 1000).toISOString(),
+					p_bucket_s: H,
+				});
+				if (error || !Array.isArray(data)) return null;
+				points.push(...(data as HistoryPoint[]));
+			}
+			hourlyCache.set(key, { at: Date.now(), points });
+			return points;
 		},
 
 		/** Verlauf, serverseitig auf das Raster des Zeitraums verdichtet. */

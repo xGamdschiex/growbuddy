@@ -199,8 +199,9 @@ export function calcNutrientUsage(grow: Grow, allCheckins: CheckIn[]): NutrientU
 
 		// EC-basierter Faktor: wenn gemessen < Ziel → User dosiert schwächer
 		let faktor = 1.0;
-		if (ci.ec_measured != null && schema.ec_ziel > 0) {
-			faktor = ci.ec_measured / schema.ec_ziel;
+		const ecIst = ci.ec_measured ?? ci.ec_target ?? null; // Messung vor Rechner-Soll
+		if (ecIst != null && schema.ec_ziel > 0) {
+			faktor = ecIst / schema.ec_ziel;
 			// Clamp damit Ausreißer (Schema 0.4 → ec_measured 2.0 = 500%) nicht alles verzerren
 			if (faktor < 0.3) faktor = 0.3;
 			if (faktor > 1.2) faktor = 1.2;

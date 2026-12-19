@@ -8,19 +8,19 @@
 	import { page } from '$app/stores';
 	import { growStore } from '$lib/stores/grow';
 	import type { CheckIn } from '$lib/stores/grow';
-	import { phaseDaysSummary, phaseBoundaries, totalGrowDays } from '$lib/utils/phase';
+	import { phaseDaysSummary, phaseBoundaries, totalGrowDays, dayKey } from '$lib/utils/phase';
 	import {
 		metricStats,
 		metricPerPhase,
-		stressDays,
 		checkinConsistency,
 		type MetricStats,
 	} from '$lib/utils/grow-stats';
-	import { PHASE_TARGETS } from '$lib/utils/phase-targets';
 	import MiniChart from '$lib/components/MiniChart.svelte';
 	import CountUp from '$lib/components/CountUp.svelte';
 	import MultiSeriesChart, { type ChartSeries } from '$lib/components/MultiSeriesChart.svelte';
-	import HealthCard from '$lib/components/HealthCard.svelte';
+	import { climateDays, climatePerPhase, bandStats, dayBand, type SensorDay, type ClimateDay } from '$lib/utils/climate-days';
+	import { loadSensorDays, sensorRelevant } from '$lib/utils/grow-sensor';
+	import { devicesStore, INITIAL_DEVICES_STATE, type DevicesState } from '$lib/stores/devices';
 	import GrowClimateCard from '$lib/components/GrowClimateCard.svelte';
 	import Lightbox from '$lib/components/Lightbox.svelte';
 	import Chip from '$lib/components/ui/Chip.svelte';
@@ -40,10 +40,13 @@
 	let ecEinheit = $state<ECEinheit>('mS/cm');
 	let ecUnitLabel = $derived(ecEinheit === 'mS/cm' ? ' mS' : ` ${ecEinheit}`);
 
+	let dev = $state<DevicesState>(INITIAL_DEVICES_STATE);
 	onMount(() => {
 		const subs = [
 			growStore.subscribe(v => growState = v),
 			displayPrefs.subscribe(v => ecEinheit = v.ec_einheit),
+			devicesStore.subscribe(v => dev = v),
+			devicesStore.start(),
 		];
 		return () => subs.forEach(u => u());
 	});
@@ -55,21 +58,26 @@
 			.sort((a: CheckIn, b: CheckIn) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()),
 	);
 
-	// Phase-Targets fuer VPD-Stress-Berechnung — zentral aus phase-targets (inkl. Clone/Seedling)
-	const VPD_TARGETS = PHASE_TARGETS.vpd;
+	// v1.7.9: Klima je Tag – Sensor (Ø Lichtphase) wo vorhanden, sonst Check-in-Werte. Eine Quelle für alles.
+	let bounds = $derived(grow ? phaseBoundaries(grow, chronCheckins) : []);
+	let sensor = $state<SensorDay[]>([]);
+	let activeIds = $derived((growState?.grows ?? []).filter((g: any) => g.status === 'active').map((g: any) => g.id));
+	let wantSensor = $derived(sensorRelevant(dev, activeIds, grow));
+	let sensorReq = 0;
+	$effect(() => {
+		if (!wantSensor || !grow) return;
+		const my = ++sensorReq;
+		loadSensorDays(grow).then((d) => { if (my === sensorReq) sensor = d; });
+	});
+	let ramp = $derived(dev.devices.find((d) => d.kind === 'fan')?.vpdAuto?.ramp ?? null);
+	let cDays = $derived(climateDays(chronCheckins, bounds, wantSensor ? sensor : []));
+	let sensorDayCount = $derived(cDays.filter((d) => d.source === 'sensor').length);
+	let climateRows = $derived(climatePerPhase(cDays, bounds, ramp));
 
-	let tempStats: MetricStats = $derived(metricStats(chronCheckins.map((c: CheckIn) => c.temp)));
-	let rhStats: MetricStats = $derived(metricStats(chronCheckins.map((c: CheckIn) => c.rh)));
-	let vpdStats: MetricStats = $derived(metricStats(chronCheckins.map((c: CheckIn) => c.vpd)));
-	let ecStats: MetricStats = $derived(metricStats(chronCheckins.map((c: CheckIn) => c.ec_measured)));
-	let phStats: MetricStats = $derived(metricStats(chronCheckins.map((c: CheckIn) => c.ph_measured)));
-	let tempPerPhase = $derived(metricPerPhase(chronCheckins, 'temp'));
-	let rhPerPhase = $derived(metricPerPhase(chronCheckins, 'rh'));
-	let vpdPerPhase = $derived(metricPerPhase(chronCheckins, 'vpd'));
 	let ecPerPhase = $derived(metricPerPhase(chronCheckins, 'ec_measured'));
 	let phPerPhase = $derived(metricPerPhase(chronCheckins, 'ph_measured'));
 
-	let vpdStress = $derived(stressDays(chronCheckins, 'vpd', VPD_TARGETS));
+	let vpdStress = $derived(bandStats(cDays, 'vpd', bounds, ramp));
 	let consistency = $derived(grow ? checkinConsistency(chronCheckins, grow.started_at) : null);
 
 	let totalWaterMl = $derived(
@@ -97,9 +105,17 @@
 			days: filtered.map(dayOf),
 		};
 	}
-	let tempSeries = $derived(seriesFrom('temp'));
-	let rhSeries = $derived(seriesFrom('rh'));
-	let vpdSeries = $derived(seriesFrom('vpd'));
+	function dayIdx(d: ClimateDay): number {
+		if (!grow) return 1;
+		return Math.max(1, Math.round((d.day - dayKey(new Date(grow.started_at).getTime())) / 86400000) + 1);
+	}
+	function climateSeries(key: 'temp' | 'rh' | 'vpd') {
+		const ds = cDays.filter((d) => d[key] !== null);
+		return { values: ds.map((d) => d[key] as number), days: ds.map(dayIdx) };
+	}
+	let tempSeries = $derived(climateSeries('temp'));
+	let rhSeries = $derived(climateSeries('rh'));
+	let vpdSeries = $derived(climateSeries('vpd'));
 	let ecSeries = $derived(seriesFrom('ec_measured'));
 	let phSeries = $derived(seriesFrom('ph_measured'));
 	let waterSeries = $derived.by(() => {
@@ -116,30 +132,10 @@
 		return { values: filtered.map((c: CheckIn) => c.nutrient_ml as number), days: filtered.map(dayOf) };
 	});
 
-	// Phase-Marker für Charts (gleicher Algorithmus wie auf Übersicht)
-	function markersFor(serieDays: number[]): { atIndex: number; label: string }[] {
-		if (!serieDays.length) return [];
-		const out: { atIndex: number; label: string }[] = [];
-		let lastPhase: string | null = null;
-		serieDays.forEach((d: number, i: number) => {
-			const ci = chronCheckins.find((c: CheckIn) => dayOf(c) === d);
-			const ph = (ci?.phase as string) || '';
-			if (ph && ph !== lastPhase) {
-				if (lastPhase !== null) out.push({ atIndex: i, label: ph });
-				lastPhase = ph;
-			}
-		});
-		return out;
-	}
-	let tempMarkers = $derived(markersFor(tempSeries.days));
-	let rhMarkers = $derived(markersFor(rhSeries.days));
-	let waterMarkers = $derived(markersFor(waterSeries.days));
-	let nutrientMarkers = $derived(markersFor(nutrientSeries.days));
-
 	// Phase-Targets via zentralisiertem util (siehe lib/utils/phase-targets.ts)
-	let tempPhaseTargets = $derived(phaseTargetSegments('temp', chronCheckins, tempSeries.days, dayOf));
-	let rhPhaseTargets = $derived(phaseTargetSegments('rh', chronCheckins, rhSeries.days, dayOf));
-	let vpdPhaseTargets = $derived(phaseTargetSegments('vpd', chronCheckins, vpdSeries.days, dayOf));
+	let tempPhaseTargets = $derived(phaseTargetSegments('temp', cDays, tempSeries.days, dayIdx));
+	let rhPhaseTargets = $derived(phaseTargetSegments('rh', cDays, rhSeries.days, dayIdx));
+	let vpdPhaseTargets = $derived(phaseTargetSegments('vpd', cDays, vpdSeries.days, dayIdx));
 	let ecPhaseTargets = $derived(
 		phaseTargetSegments('ec', chronCheckins, ecSeries.days, dayOf).map((s) => ({
 			...s,
@@ -171,10 +167,7 @@
 	// Series die mind. 2 Datenpunkte haben (sonst nicht sinnvoll plotbar)
 	let plottableSeries = $derived(allSeries.filter(s => s.values.length >= 2));
 
-	let allPhases = $derived(Array.from(new Set([
-		...Object.keys(tempPerPhase), ...Object.keys(rhPerPhase),
-		...Object.keys(vpdPerPhase), ...Object.keys(ecPerPhase), ...Object.keys(phPerPhase),
-	])));
+	let waterPhases = $derived(Array.from(new Set([...Object.keys(ecPerPhase), ...Object.keys(phPerPhase)])));
 
 	// v1.4.1: Düngerverbrauch — hochgerechnet aus Wassergaben + Feedline-Schema
 	let nutrientUsage = $derived(grow ? calcNutrientUsage(grow, growState?.checkins ?? []) : null);
@@ -444,19 +437,27 @@
 	// v1.4.4: Anomalien-Detection — Werte deutlich außerhalb Targets
 	let anomalies = $derived.by(() => {
 		const out: { day: number; phase: string; metric: string; value: string; severity: 'warn' | 'crit' }[] = [];
+		// Klima: Tageswerte gegen den Sollbereich des Tages (wie Pi/Graphen), deutlich daneben = > 15 % der Bandbreite
+		for (const d of cDays) {
+			for (const [key, unit, dp] of [['temp', '°C', 1], ['rh', '%', 0], ['vpd', ' kPa', 2]] as const) {
+				const v = d[key];
+				const band = v === null ? null : dayBand(key, bounds, d.day, ramp);
+				if (v === null || !band) continue;
+				const tol = (band[1] - band[0]) * 0.15;
+				if (v < band[0] - tol || v > band[1] + tol) {
+					out.push({ day: dayIdx(d), phase: d.phase, metric: key.toUpperCase(), value: `${v.toFixed(dp)}${unit}`, severity: 'crit' });
+				}
+			}
+		}
 		for (const c of chronCheckins) {
 			const d = dayOf(c);
-			const checks: Array<{ key: 'temp' | 'rh' | 'vpd' | 'ec' | 'ph'; val: number | null; unit: string }> = [
-				{ key: 'temp', val: c.temp, unit: '°C' },
-				{ key: 'rh', val: c.rh, unit: '%' },
-				{ key: 'vpd', val: c.vpd, unit: ' kPa' },
-				{ key: 'ec', val: c.ec_measured, unit: '' },
+			const checks: Array<{ key: 'ec' | 'ph'; val: number | null; unit: string }> = [
 				{ key: 'ph', val: c.ph_measured, unit: '' },
 			];
 			for (const ch of checks) {
 				const st = targetStatus(c.phase, ch.key, ch.val);
 				if (st === 'crit') {
-					out.push({ day: d, phase: c.phase, metric: ch.key.toUpperCase(), value: `${ch.val!.toFixed(ch.key === 'temp' || ch.key === 'rh' ? 0 : 2)}${ch.unit}`, severity: 'crit' });
+					out.push({ day: d, phase: c.phase, metric: ch.key.toUpperCase(), value: `${ch.val!.toFixed(2)}${ch.unit}`, severity: 'crit' });
 				}
 			}
 		}
@@ -514,44 +515,13 @@
 	// v1.4.5: Notes-Highlights — chronologisch absteigend, Top 5 mit nicht-leeren Notizen
 	let notesHighlights = $derived(
 		chronCheckins
-			.filter((c: CheckIn) => c.notes && c.notes.trim().length >= 3)
+			.filter((c: CheckIn) => c.notes && c.notes.trim().length >= 3 && !c.notes.includes('EC-Soll:')) // Rechner-Notizen sind keine Notizen
 			.slice()
 			.reverse()
 			.slice(0, 5)
 			.map((c: CheckIn) => ({ day: dayOf(c), phase: c.phase, week: c.week, day_in_phase: c.day, notes: c.notes.trim(), date: c.created_at }))
 	);
 
-	// v1.4.5: Pro-Phase Tap-Info — welche Cell gerade getappt für Target-Tooltip
-	let phaseInfoCell = $state<{ phase: string; key: 'temp' | 'rh' | 'vpd' | 'ec' | 'ph'; value: number } | null>(null);
-	function showCellInfo(phase: string, key: 'temp' | 'rh' | 'vpd' | 'ec' | 'ph', value: number | null) {
-		if (value === null) { phaseInfoCell = null; return; }
-		// Toggle off wenn gleiche Zelle nochmal getappt
-		if (phaseInfoCell && phaseInfoCell.phase === phase && phaseInfoCell.key === key) {
-			phaseInfoCell = null;
-		} else {
-			phaseInfoCell = { phase, key, value };
-		}
-	}
-	let phaseInfoTarget = $derived(phaseInfoCell ? targetFor(phaseInfoCell.key, phaseInfoCell.phase) : null);
-
-	// v1.4.4: Best-Day — Check-in mit meisten Werten im optimal-Bereich
-	let bestDay = $derived.by(() => {
-		let best: { day: number; ok: number; total: number; phase: string } | null = null;
-		for (const c of chronCheckins) {
-			let ok = 0, total = 0;
-			for (const ch of [{ k: 'temp' as const, v: c.temp }, { k: 'rh' as const, v: c.rh }, { k: 'vpd' as const, v: c.vpd }, { k: 'ec' as const, v: c.ec_measured }, { k: 'ph' as const, v: c.ph_measured }]) {
-				if (ch.v === null) continue;
-				const st = targetStatus(c.phase, ch.k, ch.v);
-				if (st === null) continue;
-				total++;
-				if (st === 'optimal') ok++;
-			}
-			if (total >= 3 && (best === null || ok > best.ok)) {
-				best = { day: dayOf(c), ok, total, phase: c.phase };
-			}
-		}
-		return best;
-	});
 </script>
 
 <svelte:head><title>Analyse · {grow?.name ?? 'Grow'}</title></svelte:head>
@@ -633,49 +603,52 @@
 			</div>
 
 			<!-- v1.6.5: Zelt-Klima vom Pi-Sensor über die ganze Grow-Dauer (auch Ernte-Bericht) -->
-			<GrowClimateCard {grow} checkins={chronCheckins} />
+			<GrowClimateCard {grow} checkins={chronCheckins} showTable={false} />
 
-			<!-- Klima + Wasser-Werte als Grid -->
-			<div class="space-y-2">
-				<h2 class="t-section">Klima &amp; Werte</h2>
-				<div class="grid grid-cols-2 gap-2">
-					{#if tempStats.avg !== null}
-						<div class="bg-gb-surface rounded-xl p-3">
-							<p class="text-xs text-gb-text-muted">Temp</p>
-							<p class="text-lg font-bold">Ø {tempStats.avg.toFixed(1)}°C</p>
-							<p class="text-[10px] text-gb-text-muted">{tempStats.min!.toFixed(1)} – {tempStats.max!.toFixed(1)}°C</p>
-						</div>
-					{/if}
-					{#if rhStats.avg !== null}
-						<div class="bg-gb-surface rounded-xl p-3">
-							<p class="text-xs text-gb-text-muted">RH</p>
-							<p class="text-lg font-bold">Ø {rhStats.avg.toFixed(0)}%</p>
-							<p class="text-[10px] text-gb-text-muted">{rhStats.min!.toFixed(0)} – {rhStats.max!.toFixed(0)}%</p>
-						</div>
-					{/if}
-					{#if vpdStats.avg !== null}
-						<div class="bg-gb-surface rounded-xl p-3">
-							<p class="text-xs text-gb-text-muted">VPD</p>
-							<p class="text-lg font-bold text-gb-green">Ø {vpdStats.avg.toFixed(2)} kPa</p>
-							<p class="text-[10px] text-gb-text-muted">{vpdStats.min!.toFixed(2)} – {vpdStats.max!.toFixed(2)}</p>
-						</div>
-					{/if}
-					{#if ecStats.avg !== null}
-						<div class="bg-gb-surface rounded-xl p-3">
-							<p class="text-xs text-gb-text-muted">EC</p>
-							<p class="text-lg font-bold">Ø {ecStats.avg.toFixed(2)}</p>
-							<p class="text-[10px] text-gb-text-muted">{ecStats.min!.toFixed(2)} – {ecStats.max!.toFixed(2)}</p>
-						</div>
-					{/if}
-					{#if phStats.avg !== null}
-						<div class="bg-gb-surface rounded-xl p-3">
-							<p class="text-xs text-gb-text-muted">pH</p>
-							<p class="text-lg font-bold">Ø {phStats.avg.toFixed(1)}</p>
-							<p class="text-[10px] text-gb-text-muted">{phStats.min!.toFixed(1)} – {phStats.max!.toFixed(1)}</p>
-						</div>
-					{/if}
+			<!-- v1.7.9: Klima je Phase aus Tageswerten (Sensor Ø Lichtphase, sonst Check-ins) – ersetzt Klima-Grid + alte Phasen-Tabelle -->
+			{#if climateRows.length > 0}
+				<div class="space-y-2">
+					<h2 class="t-section">🌡️ Klima je Phase</h2>
+					<div class="bg-gb-surface rounded-xl p-3 overflow-x-auto space-y-2">
+						<table class="w-full text-xs tabular-nums">
+							<thead>
+								<tr class="text-gb-text-muted text-[10px] uppercase tracking-wide">
+									<th class="text-left font-medium pb-2">Phase</th>
+									<th class="text-right font-medium pb-2">Tage</th>
+									<th class="text-right font-medium pb-2">°C</th>
+									<th class="text-right font-medium pb-2">% rF</th>
+									<th class="text-right font-medium pb-2">VPD</th>
+									<th class="text-right font-medium pb-2">im Soll</th>
+									{#if sensorDayCount > 0}<th class="text-right font-medium pb-2">Nacht</th><th class="text-right font-medium pb-2">Licht</th>{/if}
+								</tr>
+							</thead>
+							<tbody>
+								{#each climateRows as r}
+									<tr class="border-t border-gb-border/50">
+										<td class="py-1.5 font-medium">{r.phase}</td>
+										<td class="text-right text-gb-text-muted">{r.days}</td>
+										<td class="text-right font-medium {statusBg(targetStatus(r.phase, 'temp', r.temp))}">{r.temp !== null ? r.temp.toFixed(1) : '–'}</td>
+										<td class="text-right font-medium {statusBg(targetStatus(r.phase, 'rh', r.rh))}">{r.rh !== null ? r.rh.toFixed(1) : '–'}</td>
+										<td class="text-right font-medium">{r.vpd !== null ? r.vpd.toFixed(2) : '–'}</td>
+										<td class="text-right font-medium {r.vpdOk === null ? 'text-gb-text-muted' : r.vpdOk >= 70 ? 'text-gb-green' : r.vpdOk >= 40 ? 'text-gb-warning' : 'text-gb-danger'}">{r.vpdOk !== null ? `${r.vpdOk} %` : '–'}</td>
+										{#if sensorDayCount > 0}
+											<td class="text-right text-gb-text-muted">{r.tempNight !== null ? `${r.tempNight.toFixed(1)}°` : '–'}</td>
+											<td class="text-right text-gb-text-muted">{r.lightH !== null ? `${r.lightH.toFixed(1)} h` : '–'}</td>
+										{/if}
+									</tr>
+								{/each}
+							</tbody>
+						</table>
+						<p class="text-[10px] text-gb-text-muted leading-relaxed">
+							{#if sensorDayCount > 0}
+								Ø der Lichtphase je Tag vom Zelt-Sensor ({sensorDayCount} Tage){cDays.length > sensorDayCount ? `, ${cDays.length - sensorDayCount} Tage aus Check-ins` : ''}. „im Soll" = Tage mit Ø-VPD im Sollbereich des Tages (wie Pi-Automatik). Nacht = Ø Temperatur Dunkelphase.
+							{:else}
+								Aus den Check-in-Werten (ein Wert je Tag). „im Soll" = Tage mit VPD im Sollbereich des Tages (wie Pi-Automatik).
+							{/if}
+						</p>
+					</div>
 				</div>
-			</div>
+			{/if}
 
 			<!-- v1.4.3: Wasser & Dünger — Tab-Switch zwischen Gesamt / Veg / Bloom / ... -->
 			<div class="space-y-2">
@@ -859,64 +832,33 @@
 				{/if}
 			</div>
 
-			<!-- v1.4.4: Pro Phase — Tabelle mit Target-Coloring -->
-			{#if allPhases.length >= 1 && (allPhases.length >= 2 || phaseDays.length > 0)}
+			<!-- v1.7.9: EC/pH (gemessen) je Phase – Klima steht oben im Klima-Block -->
+			{#if waterPhases.length > 0}
 				<div class="space-y-2">
-					<h2 class="t-section">Pro Phase</h2>
+					<h2 class="t-section">EC &amp; pH je Phase</h2>
 					<div class="bg-gb-surface rounded-xl p-3 overflow-x-auto">
-						<table class="w-full text-xs">
+						<table class="w-full text-xs tabular-nums">
 							<thead>
 								<tr class="text-gb-text-muted text-[10px] uppercase tracking-wide">
 									<th class="text-left font-medium pb-2">Phase</th>
-									<th class="text-right font-medium pb-2">Tage</th>
-									<th class="text-right font-medium pb-2">Temp</th>
-									<th class="text-right font-medium pb-2">RH</th>
-									<th class="text-right font-medium pb-2">VPD</th>
-									<th class="text-right font-medium pb-2">EC</th>
-									<th class="text-right font-medium pb-2">pH</th>
+									<th class="text-right font-medium pb-2">Messungen</th>
+									<th class="text-right font-medium pb-2">Ø EC{ecUnitLabel}</th>
+									<th class="text-right font-medium pb-2">Ø pH</th>
 								</tr>
 							</thead>
 							<tbody>
-								{#each allPhases as phase}
-									{@const days = phaseDays.find(p => p.phase === phase)?.days}
-									{@const tempAvg = tempPerPhase[phase]?.avg ?? null}
-									{@const rhAvg = rhPerPhase[phase]?.avg ?? null}
-									{@const vpdAvg = vpdPerPhase[phase]?.avg ?? null}
-									{@const ecAvg = ecPerPhase[phase]?.avg ?? null}
-									{@const phAvg = phPerPhase[phase]?.avg ?? null}
+								{#each waterPhases as phase}
+									{@const ec = ecPerPhase[phase]}
+									{@const ph = phPerPhase[phase]}
 									<tr class="border-t border-gb-border/50">
 										<td class="py-1.5 font-medium">{phase}</td>
-										<td class="text-right text-gb-text-muted tabular-nums">{days !== undefined ? `${days}d` : '—'}</td>
-										<td class="text-right tabular-nums font-medium cursor-pointer {statusBg(targetStatus(phase, 'temp', tempAvg))}" onclick={() => showCellInfo(phase, 'temp', tempAvg)}>{tempAvg !== null ? `${tempAvg.toFixed(1)}°` : '—'}</td>
-										<td class="text-right tabular-nums font-medium cursor-pointer {statusBg(targetStatus(phase, 'rh', rhAvg))}" onclick={() => showCellInfo(phase, 'rh', rhAvg)}>{rhAvg !== null ? `${rhAvg.toFixed(0)}%` : '—'}</td>
-										<td class="text-right tabular-nums font-medium cursor-pointer {statusBg(targetStatus(phase, 'vpd', vpdAvg))}" onclick={() => showCellInfo(phase, 'vpd', vpdAvg)}>{vpdAvg !== null ? vpdAvg.toFixed(2) : '—'}</td>
-										<td class="text-right tabular-nums font-medium cursor-pointer {statusBg(targetStatus(phase, 'ec', ecAvg))}" onclick={() => showCellInfo(phase, 'ec', ecAvg)}>{ecAvg !== null ? ecAvg.toFixed(2) : '—'}</td>
-										<td class="text-right tabular-nums font-medium cursor-pointer {statusBg(targetStatus(phase, 'ph', phAvg))}" onclick={() => showCellInfo(phase, 'ph', phAvg)}>{phAvg !== null ? phAvg.toFixed(1) : '—'}</td>
+										<td class="text-right text-gb-text-muted">{Math.max(ec?.n ?? 0, ph?.n ?? 0)}</td>
+										<td class="text-right font-medium">{ec?.avg != null ? fromMsPerCm(ec.avg, ecEinheit).toFixed(ecEinheit === 'mS/cm' ? 2 : 0) : '–'}</td>
+										<td class="text-right font-medium {statusBg(targetStatus(phase, 'ph', ph?.avg ?? null))}">{ph?.avg != null ? ph.avg.toFixed(1) : '–'}</td>
 									</tr>
 								{/each}
 							</tbody>
 						</table>
-
-						<!-- v1.4.5: Tap-Info-Strip mit Target-Range für gewählte Zelle -->
-						{#if phaseInfoCell && phaseInfoTarget}
-							{@const unit = phaseInfoCell.key === 'temp' ? '°C' : phaseInfoCell.key === 'rh' ? '%' : phaseInfoCell.key === 'vpd' ? ' kPa' : ''}
-							{@const dp = phaseInfoCell.key === 'temp' ? 1 : phaseInfoCell.key === 'rh' ? 0 : 2}
-							{@const status = targetStatus(phaseInfoCell.phase, phaseInfoCell.key, phaseInfoCell.value)}
-							<div class="mt-2 bg-gb-bg/60 rounded-lg px-3 py-2 flex items-baseline justify-between gap-2 text-xs">
-								<span class="text-gb-text-muted">{phaseInfoCell.phase} · {phaseInfoCell.key.toUpperCase()}</span>
-								<span class="font-medium {statusBg(status)} tabular-nums">
-									{phaseInfoCell.value.toFixed(dp)}{unit}
-									<span class="text-gb-text-muted ml-1 font-normal">/ Soll {phaseInfoTarget.min.toFixed(dp)}–{phaseInfoTarget.max.toFixed(dp)}{unit}</span>
-								</span>
-							</div>
-						{:else}
-							<div class="flex items-center gap-3 mt-2 pt-2 border-t border-gb-border/50 text-[10px] text-gb-text-muted flex-wrap">
-								<span class="flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full bg-gb-green"></span>optimal</span>
-								<span class="flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full bg-gb-warning"></span>grenzwertig</span>
-								<span class="flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full bg-gb-danger"></span>kritisch</span>
-								<span class="ml-auto opacity-70">Zelle tippen für Soll-Range</span>
-							</div>
-						{/if}
 					</div>
 				</div>
 			{/if}
@@ -1025,21 +967,11 @@
 			{/if}
 
 			<!-- v1.4.4: Highlights — Best-Day + Anomalien + Notes (v1.4.5) -->
-			{#if bestDay || anomalies.length > 0 || notesHighlights.length > 0}
+			{#if anomalies.length > 0 || notesHighlights.length > 0}
 				<div class="space-y-2">
 					<h2 class="t-section">Highlights</h2>
 
-					{#if bestDay}
-						<div class="bg-gradient-to-br from-gb-green/10 to-gb-green/5 border border-gb-green/20 rounded-2xl p-3">
-							<div class="flex items-baseline justify-between gap-2">
-								<p class="text-sm font-semibold text-gb-green">🏆 Bester Tag</p>
-								<span class="text-[10px] text-gb-text-muted tabular-nums">Tag {bestDay.day} · {bestDay.phase}</span>
-							</div>
-							<p class="text-[11px] text-gb-text-muted mt-1">
-								{bestDay.ok} von {bestDay.total} Messwerten im optimalen Bereich der Phase-Targets.
-							</p>
-						</div>
-					{/if}
+
 
 					{#if anomalies.length > 0}
 						<div class="bg-gb-surface rounded-xl p-3 space-y-2">

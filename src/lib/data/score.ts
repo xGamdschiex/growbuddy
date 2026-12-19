@@ -10,7 +10,6 @@
  */
 
 import type { Grow, CheckIn } from '$lib/stores/grow';
-import { VPD_TARGETS } from '$lib/data/science';
 
 export interface ScoreBreakdown {
 	total: number;
@@ -21,7 +20,11 @@ export interface ScoreBreakdown {
 	training: number;     // 0-100
 }
 
-export function calculateGrowScore(grow: Grow, checkins: CheckIn[]): ScoreBreakdown {
+/**
+ * @param vpdOkPercent v1.7.9: Anteil Klima-Tage mit VPD im Tages-Soll (climate-days, Sensor/Check-ins).
+ *   Wenn gesetzt, ersetzt er die alte Bewertung über Check-in-Momentwerte.
+ */
+export function calculateGrowScore(grow: Grow, checkins: CheckIn[], vpdOkPercent: number | null = null): ScoreBreakdown {
 	const days = Math.max(1, Math.floor(
 		((grow.harvested_at ? new Date(grow.harvested_at).getTime() : Date.now()) - new Date(grow.started_at).getTime()) / 86400000
 	));
@@ -36,7 +39,9 @@ export function calculateGrowScore(grow: Grow, checkins: CheckIn[]): ScoreBreakd
 	// VPD im optimalen Bereich (0.8-1.2 für Veg, 1.0-1.5 für Bloom)
 	const checksWithVpd = checkins.filter(c => c.vpd !== null);
 	let envScore = 0;
-	if (checksWithVpd.length > 0) {
+	if (vpdOkPercent !== null) {
+		envScore = vpdOkPercent;
+	} else if (checksWithVpd.length > 0) {
 		const optimalCount = checksWithVpd.filter(c => {
 			const vpd = c.vpd!;
 			const phase = c.phase.toLowerCase();

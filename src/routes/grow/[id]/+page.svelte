@@ -9,7 +9,6 @@
 	import { calculateGrowScore } from '$lib/data/score';
 	import { hapticSuccess, hapticMedium } from '$lib/utils/haptic';
 	import type { ScoreBreakdown } from '$lib/data/score';
-	import MiniChart from '$lib/components/MiniChart.svelte';
 	import Lightbox from '$lib/components/Lightbox.svelte';
 	import CheckInForm from '$lib/components/CheckInForm.svelte';
 	import HealthCard from '$lib/components/HealthCard.svelte';
@@ -19,22 +18,18 @@
 	import StatTile from '$lib/components/ui/StatTile.svelte';
 	import Chip from '$lib/components/ui/Chip.svelte';
 	import { getFeedLine } from '$lib/calc/feedlines/registry';
-	import { phaseDaysSummary, totalGrowDays, currentPhasePosition, dayKey, dayKeyMinusDays, daysBetween } from '$lib/utils/phase';
+	import { phaseDaysSummary, totalGrowDays, currentPhasePosition, dayKey, dayKeyMinusDays, daysBetween, phaseBoundaries } from '$lib/utils/phase';
 	import { phaseStyle } from '$lib/utils/phase-colors';
 	import CountUp from '$lib/components/CountUp.svelte';
-	import { phaseTargetSegments, PHASE_TARGETS as PHASE_TARGETS_ALL } from '$lib/utils/phase-targets';
 	import { predictHarvest, predictHarvestPerStrain, formatDaysUntil } from '$lib/utils/harvest-predict';
 	import { summarizeStrains, totalPlantCount, getStrainEntries } from '$lib/utils/grow-strains';
 	import { CHART_COLORS } from '$lib/utils/chart-colors';
 	import { displayPrefs } from '$lib/stores/display-prefs';
-	import { fromMsPerCm, type ECEinheit } from '$lib/calc/units';
-	const PHASE_TARGETS_VPD = PHASE_TARGETS_ALL.vpd;
-	import {
-		metricStats,
-		stressDays,
-		checkinConsistency,
-		type MetricStats,
-	} from '$lib/utils/grow-stats';
+	import { fromMsPerCm, formatEC, type ECEinheit } from '$lib/calc/units';
+	import { checkinConsistency } from '$lib/utils/grow-stats';
+	import { climateDays, bandStats, type SensorDay } from '$lib/utils/climate-days';
+	import { loadSensorDays, sensorRelevant } from '$lib/utils/grow-sensor';
+	import { devicesStore, INITIAL_DEVICES_STATE, type DevicesState } from '$lib/stores/devices';
 
 	import { onMount } from 'svelte';
 
@@ -48,6 +43,7 @@
 			t.subscribe(v => tr = v),
 			growStore.subscribe(v => growState = v),
 			displayPrefs.subscribe(v => ecEinheit = v.ec_einheit),
+			devicesStore.subscribe(v => dev = v),
 		];
 		return () => subs.forEach(u => u());
 	});
@@ -63,7 +59,7 @@
 
 
 
-	// Chart-Daten (chronologisch sortiert)
+	// Chronologisch sortiert
 	let chronCheckins = $derived(
 		(growState?.checkins ?? [])
 			.filter((c: CheckIn) => c.grow_id === growId)
@@ -75,115 +71,45 @@
 		const t = new Date(c.created_at).getTime();
 		return Math.max(1, Math.floor((t - start) / 86400000) + 1);
 	}
-	function seriesFrom<K extends keyof CheckIn>(key: K) {
-		const filtered = chronCheckins.filter((c: CheckIn) => (c as any)[key] !== null && (c as any)[key] !== undefined);
-		return {
-			values: filtered.map((c: CheckIn) => (c as any)[key] as number),
-			days: filtered.map(dayOf),
-		};
-	}
-	let vpdSeries = $derived(seriesFrom('vpd'));
-	let tempSeries = $derived(seriesFrom('temp'));
-	let rhSeries = $derived(seriesFrom('rh'));
-	let ecSeries = $derived(seriesFrom('ec_measured'));
-	let phSeries = $derived(seriesFrom('ph_measured'));
 	let ecEinheit = $state<ECEinheit>('mS/cm');
-	let ecUnitLabel = $derived(ecEinheit === 'mS/cm' ? ' mS' : ` ${ecEinheit}`);
-	let vpdData = $derived(vpdSeries.values);
-	let tempData = $derived(tempSeries.values);
-	let rhData = $derived(rhSeries.values);
-	let ecData = $derived(ecSeries.values.map((v: number) => fromMsPerCm(v, ecEinheit)));
-	let phData = $derived(phSeries.values);
 
-	// Wasser kumulativ in Liter (X = Tage, Y = gesamt L die in den Grow gingen)
-	let waterSeries = $derived.by(() => {
-		const filtered = chronCheckins.filter((c: CheckIn) => c.water_ml != null && c.water_ml > 0);
-		let cum = 0;
-		const points = filtered.map((c: CheckIn) => {
-			cum += (c.water_ml as number) / 1000; // mL → L
-			return { day: dayOf(c), value: Math.round(cum * 10) / 10 };
-		});
-		return { values: points.map((p: { day: number; value: number }) => p.value), days: points.map((p: { day: number; value: number }) => p.day) };
+	// v1.7.9: Klima je Tag (Sensor Ø Lichtphase, sonst Check-ins) – gleiche Quelle wie die Statistik
+	let dev = $state<DevicesState>(INITIAL_DEVICES_STATE);
+	let bounds = $derived(grow ? phaseBoundaries(grow, chronCheckins) : []);
+	let sensor = $state<SensorDay[]>([]);
+	let activeIds = $derived((growState?.grows ?? []).filter((g: any) => g.status === 'active').map((g: any) => g.id));
+	let wantSensor = $derived(sensorRelevant(dev, activeIds, grow));
+	let sensorReq = 0;
+	$effect(() => {
+		if (!wantSensor || !grow) return;
+		const my = ++sensorReq;
+		loadSensorDays(grow).then((d) => { if (my === sensorReq) sensor = d; });
 	});
-	let nutrientSeries = $derived.by(() => {
-		const filtered = chronCheckins.filter((c: CheckIn) => c.nutrient_ml != null && c.nutrient_ml > 0);
-		return { values: filtered.map((c: CheckIn) => c.nutrient_ml as number), days: filtered.map(dayOf) };
+	let ramp = $derived(dev.devices.find((d) => d.kind === 'fan')?.vpdAuto?.ramp ?? null);
+	let cDays = $derived(climateDays(chronCheckins, bounds, wantSensor ? sensor : []));
+	let vpdStress = $derived.by(() => {
+		const b = bandStats(cDays, 'vpd', bounds, ramp);
+		return { total: b.total, ok: b.ok, stress: b.total - b.ok, okPercent: b.okPercent };
 	});
-
-	// Phasen-Marker: erster Index je neuem Phase-Wert
-	function markersFor(serieDays: number[]): { atIndex: number; label: string }[] {
-		if (!serieDays.length) return [];
-		// für jeden Datenpunkt die Phase aus dem ursprünglichen Check-in nehmen
-		const all = chronCheckins;
-		const out: { atIndex: number; label: string }[] = [];
-		let lastPhase: string | null = null;
-		// Map serie-Index → all-Index via days-Match
-		serieDays.forEach((d, i) => {
-			const ci = all.find((c: CheckIn) => dayOf(c) === d);
-			const ph = (ci?.phase as string) || '';
-			if (ph && ph !== lastPhase) {
-				if (lastPhase !== null) out.push({ atIndex: i, label: ph });
-				lastPhase = ph;
-			}
-		});
-		return out;
-	}
-	let vpdMarkers = $derived(markersFor(vpdSeries.days));
-	let tempMarkers = $derived(markersFor(tempSeries.days));
-	let rhMarkers = $derived(markersFor(rhSeries.days));
-	let ecMarkers = $derived(markersFor(ecSeries.days));
-	let phMarkers = $derived(markersFor(phSeries.days));
-	let waterMarkers = $derived(markersFor(waterSeries.days));
-	let nutrientMarkers = $derived(markersFor(nutrientSeries.days));
-
-	// Phase-Targets via zentralisiertem util (siehe lib/utils/phase-targets.ts)
-	let vpdPhaseTargets = $derived(phaseTargetSegments('vpd', chronCheckins, vpdSeries.days, dayOf));
-	let tempPhaseTargets = $derived(phaseTargetSegments('temp', chronCheckins, tempSeries.days, dayOf));
-	let rhPhaseTargets = $derived(phaseTargetSegments('rh', chronCheckins, rhSeries.days, dayOf));
-	let ecPhaseTargets = $derived(
-		phaseTargetSegments('ec', chronCheckins, ecSeries.days, dayOf).map((s) => ({
-			...s,
-			min: fromMsPerCm(s.min, ecEinheit),
-			max: fromMsPerCm(s.max, ecEinheit),
-		}))
-	);
-	let phPhaseTargets = $derived(phaseTargetSegments('ph', chronCheckins, phSeries.days, dayOf));
-
-	// Aggregat-Statistiken
-	function avg(nums: number[]): number | null {
-		if (!nums.length) return null;
-		return nums.reduce((a, b) => a + b, 0) / nums.length;
-	}
-	function sum(nums: number[]): number {
-		return nums.reduce((a, b) => a + b, 0);
-	}
-	let totalWaterMl = $derived(sum(chronCheckins.filter((c: CheckIn) => c.water_ml != null).map((c: CheckIn) => c.water_ml as number)));
-	let totalNutrientMl = $derived(sum(chronCheckins.filter((c: CheckIn) => c.nutrient_ml != null).map((c: CheckIn) => c.nutrient_ml as number)));
-
-	// v1.3.54: Min/Avg/Max statt nur Avg (Reihenfolge: temp, rh, vpd, ec, ph)
-	let tempStats: MetricStats = $derived(metricStats(chronCheckins.map((c: CheckIn) => c.temp)));
-	let rhStats: MetricStats = $derived(metricStats(chronCheckins.map((c: CheckIn) => c.rh)));
-	let vpdStats: MetricStats = $derived(metricStats(chronCheckins.map((c: CheckIn) => c.vpd)));
-	let ecStats: MetricStats = $derived(metricStats(chronCheckins.map((c: CheckIn) => c.ec_measured)));
-	let phStats: MetricStats = $derived(metricStats(chronCheckins.map((c: CheckIn) => c.ph_measured)));
-	// Stress-Counter (VPD = wichtigste Health-Metrik) — Targets aus zentralem util
-	let vpdStress = $derived(stressDays(chronCheckins, 'vpd', PHASE_TARGETS_VPD));
+	// Kurzüberblick: Ø der letzten 7 Klima-Tage, letzte gemessene EC/pH, Wasser gesamt
+	let recent = $derived.by(() => {
+		const last = cDays.slice(-7);
+		const avg = (xs: (number | null)[]) => { const v = xs.filter((x): x is number => x !== null); return v.length ? v.reduce((p, q) => p + q, 0) / v.length : null; };
+		return { n: last.length, sensor: last.some((d) => d.source === 'sensor'), temp: avg(last.map((d) => d.temp)), rh: avg(last.map((d) => d.rh)), vpd: avg(last.map((d) => d.vpd)) };
+	});
+	let lastEc = $derived([...chronCheckins].reverse().find((c: CheckIn) => c.ec_measured != null) ?? null);
+	let lastPh = $derived([...chronCheckins].reverse().find((c: CheckIn) => c.ph_measured != null) ?? null);
+	let totalWaterMl = $derived(chronCheckins.reduce((s: number, c: CheckIn) => s + (c.water_ml ?? 0), 0));
 	// Konsistenz: wie zuverlässig wurde geloggt
 	let consistency = $derived(grow ? checkinConsistency(chronCheckins, grow.started_at) : null);
 	// Heute schon geloggt? → Button-State im Grow-Detail
 	let checkedInToday = $derived(consistency?.daysSinceLastCheckin === 0);
 
-	// Aliases für hasAggregates-Check
-	let avgTemp = $derived(tempStats.avg);
-	let avgVpd = $derived(vpdStats.avg);
-	let avgEc = $derived(ecStats.avg);
 	// Phase-Tage neu (v1.3.34): Lauri-Logik via Helper.
 	// Σ phaseDays = totalGrowDays = Header-Zahl (garantiert konsistent).
 	let phaseDays = $derived(grow ? phaseDaysSummary(grow, chronCheckins) : []);
 	let totalDays = $derived(grow ? totalGrowDays(grow, chronCheckins) : 0);
-	let hasAggregates = $derived(
-		totalWaterMl > 0 || avgTemp !== null || avgEc !== null || avgVpd !== null || phaseDays.length > 0
-	);
+	let hasAggregates = $derived(totalWaterMl > 0 || recent.n > 0 || lastEc !== null || lastPh !== null);
 
 	// Bloom-Start aus Check-ins ableiten: erster CI mit phase='Bloom' → Tag im Grow
 	let bloomStartDay = $derived.by<number | null>(() => {
@@ -192,12 +118,8 @@
 		return dayOf(firstBloom);
 	});
 
-	let harvestPredictCheckins = $derived(chronCheckins.map((c: CheckIn) => ({
-		phase: c.phase,
-		temp: c.temp,
-		rh: c.rh,
-		vpd: c.vpd,
-	})));
+	// Prognose bewertet das Klima je Tag (Sensor bzw. Check-ins)
+	let harvestPredictCheckins = $derived(cDays.map((d) => ({ phase: d.phase, temp: d.temp, rh: d.rh, vpd: d.vpd })));
 
 	// Harvest-Predict (Multi-Strain aware: nutzt bloomStartDay wenn in Bloom, sonst Veg-Default)
 	let harvestPredict = $derived.by(() => {
@@ -278,7 +200,7 @@
 		const sortedCheckins = (growState?.checkins ?? [])
 			.filter((c: CheckIn) => c.grow_id === growId)
 			.sort((a: CheckIn, b: CheckIn) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
-		return calculateGrowScore(grow, sortedCheckins);
+		return calculateGrowScore(grow, sortedCheckins, vpdStress.okPercent);
 	});
 
 	function confirmHarvest() {
@@ -677,72 +599,55 @@
 			<HealthCard {consistency} {vpdStress} />
 		{/if}
 
-		<!-- Quick-Stats (v1.3.55: slim — nur EC, VPD, Wasser. Volle Details auf /grow/[id]/stats) -->
+		<!-- v1.7.9: Kurzüberblick statt Quick-Stats + 5 Mini-Charts (Details + Verlauf nur noch in der Statistik) -->
 		{#if hasAggregates}
-			<div class="space-y-2">
-				<h2 class="t-section">Quick-Stats</h2>
-				<div class="grid grid-cols-3 gap-2">
-					{#if ecStats.avg !== null}
-						<div class="bg-gb-surface rounded-xl p-3 text-center">
-							<p class="text-[10px] text-gb-text-muted uppercase tracking-wide">Ø EC</p>
-							<p class="text-lg font-bold mt-0.5">{ecStats.avg.toFixed(2)}</p>
+			<a href="/grow/{grow.id}/stats" class="block bg-gb-surface rounded-xl p-3 space-y-2 hover:bg-gb-surface-2 transition-colors">
+				<div class="flex items-baseline justify-between gap-2">
+					<h2 class="t-section">Überblick</h2>
+					<span class="text-[11px] text-gb-text-muted">Statistik →</span>
+				</div>
+				<div class="grid grid-cols-3 gap-2 text-center">
+					{#if recent.vpd !== null}
+						<div>
+							<p class="text-[10px] text-gb-text-muted uppercase tracking-wide">Ø VPD</p>
+							<p class="text-base font-bold tabular-nums">{recent.vpd.toFixed(2)}</p>
 						</div>
 					{/if}
-					{#if vpdStats.avg !== null}
-						<div class="bg-gb-surface rounded-xl p-3 text-center">
-							<p class="text-[10px] text-gb-text-muted uppercase tracking-wide">Ø VPD</p>
-							<p class="text-lg font-bold text-gb-green mt-0.5">{vpdStats.avg.toFixed(2)}</p>
+					{#if recent.temp !== null}
+						<div>
+							<p class="text-[10px] text-gb-text-muted uppercase tracking-wide">Ø Temp</p>
+							<p class="text-base font-bold tabular-nums">{recent.temp.toFixed(1)}°</p>
+						</div>
+					{/if}
+					{#if recent.rh !== null}
+						<div>
+							<p class="text-[10px] text-gb-text-muted uppercase tracking-wide">Ø rF</p>
+							<p class="text-base font-bold tabular-nums">{recent.rh.toFixed(1)} %</p>
+						</div>
+					{/if}
+					{#if lastEc?.ec_measured != null}
+						<div>
+							<p class="text-[10px] text-gb-text-muted uppercase tracking-wide">EC zuletzt</p>
+							<p class="text-base font-bold tabular-nums">{formatEC(fromMsPerCm(lastEc.ec_measured, ecEinheit), ecEinheit)}</p>
+						</div>
+					{/if}
+					{#if lastPh?.ph_measured != null}
+						<div>
+							<p class="text-[10px] text-gb-text-muted uppercase tracking-wide">pH zuletzt</p>
+							<p class="text-base font-bold tabular-nums">{lastPh.ph_measured.toFixed(1)}</p>
 						</div>
 					{/if}
 					{#if totalWaterMl > 0}
-						<div class="bg-gb-surface rounded-xl p-3 text-center">
+						<div>
 							<p class="text-[10px] text-gb-text-muted uppercase tracking-wide">💧 Wasser</p>
-							<p class="text-lg font-bold text-gb-info mt-0.5">{(totalWaterMl / 1000).toFixed(1)} L</p>
+							<p class="text-base font-bold text-gb-info tabular-nums">{(totalWaterMl / 1000).toFixed(0)} L</p>
 						</div>
 					{/if}
 				</div>
-				<!-- v1.3.78: Großer Stats-Link-Card → schlanker Text-Link (paritätisch zum „Mehr Charts"-Link im Charts-Block). -->
-				<a href="/grow/{grow.id}/stats"
-					class="block text-center text-xs text-gb-text-muted hover:text-gb-text py-2">
-					📊 Vollständige Statistik →
-				</a>
-			</div>
-		{/if}
-
-		<!-- Charts auf Übersicht (v1.5.9: Temp/RH/VPD/EC/pH direkt im Grow; Pro-Gate entfernt — friends-only) -->
-		{#if tempData.length >= 2 || rhData.length >= 2 || vpdData.length >= 2 || ecData.length >= 2 || phData.length >= 2}
-			<div class="space-y-2">
-				<h2 class="t-section">{tr('charts.title')}</h2>
-				{#if tempData.length >= 2}
-					<MiniChart data={tempData} days={tempSeries.days} phaseMarkers={tempMarkers}
-						phaseTargets={tempPhaseTargets} showMinMax
-						color={CHART_COLORS.temp} label="Temp" unit=" °C" />
+				{#if recent.n > 0}
+					<p class="text-[10px] text-gb-text-muted">Klima: Ø der letzten {recent.n} Tage{recent.sensor ? ' (Zelt-Sensor, Lichtphase)' : ' (Check-ins)'}</p>
 				{/if}
-				{#if rhData.length >= 2}
-					<MiniChart data={rhData} days={rhSeries.days} phaseMarkers={rhMarkers}
-						phaseTargets={rhPhaseTargets} showMinMax
-						color={CHART_COLORS.rh} label="RH" unit=" %" />
-				{/if}
-				{#if vpdData.length >= 2}
-					<MiniChart data={vpdData} days={vpdSeries.days} phaseMarkers={vpdMarkers}
-						phaseTargets={vpdPhaseTargets} showMinMax
-						color={CHART_COLORS.vpd} label="VPD" unit=" kPa" />
-				{/if}
-				{#if ecData.length >= 2}
-					<MiniChart data={ecData} days={ecSeries.days} phaseMarkers={ecMarkers}
-						phaseTargets={ecPhaseTargets} showMinMax
-						color={CHART_COLORS.ec} label="EC" unit={ecUnitLabel} />
-				{/if}
-				{#if phData.length >= 2}
-					<MiniChart data={phData} days={phSeries.days} phaseMarkers={phMarkers}
-						phaseTargets={phPhaseTargets} showMinMax
-						color={CHART_COLORS.ph} label="pH" unit="" />
-				{/if}
-				<a href="/grow/{grow.id}/stats"
-					class="block text-center text-xs text-gb-text-muted hover:text-gb-text py-2">
-					Mehr Charts (Wasser, Dünger) → Statistik
-				</a>
-			</div>
+			</a>
 		{/if}
 
 		<!-- Timeline -->

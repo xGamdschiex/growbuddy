@@ -209,7 +209,9 @@
 			temp: null,
 			rh: null,
 			vpd: null,
-			ec_measured: result.ec_soll ? toMsPerCm(result.ec_soll, calcState.ec_einheit) : null,
+			// v1.7.9: Sollwert ≠ Messwert – gemessene EC trägt der Nutzer selbst ein
+			ec_measured: null,
+			ec_target: result.ec_soll ? toMsPerCm(result.ec_soll, calcState.ec_einheit) : null,
 			ph_measured: null,
 			watered: true,
 			nutrients_given: true,

@@ -4,6 +4,7 @@
  * Wird später optional mit Supabase synchronisiert.
  */
 
+import { migrateCalcEc } from '$lib/utils/ec-target';
 import { writable, derived } from 'svelte/store';
 import type { Medium, GrowPhase } from '$lib/data/science';
 import { safeSetItem } from '$lib/utils/storage-safe';
@@ -90,6 +91,8 @@ export interface CheckIn {
 	rh: number | null;
 	vpd: number | null;
 	ec_measured: number | null;
+	/** v1.7.9: EC-Sollwert (mS/cm) aus dem Düngerrechner – NICHT gemessen. Siehe utils/ec-target. */
+	ec_target?: number | null;
 	ph_measured: number | null;
 	watered: boolean;
 	nutrients_given: boolean;
@@ -134,7 +137,7 @@ function loadState(): GrowState {
 		const parsed = JSON.parse(raw);
 		// Migrate old check-ins without photos_data / water_ml / nutrient_ml / updated_at
 		if (parsed.checkins) {
-			parsed.checkins = (parsed.checkins as Partial<CheckIn>[]).map((c) => ({
+			parsed.checkins = (parsed.checkins as Partial<CheckIn>[]).map((c) => migrateCalcEc({
 				photos_data: [],
 				water_ml: null,
 				nutrient_ml: null,
