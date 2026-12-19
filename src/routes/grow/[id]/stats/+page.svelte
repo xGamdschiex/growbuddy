@@ -21,6 +21,8 @@
 	import { climateDays, climatePerPhase, bandStats, dayBand, type SensorDay, type ClimateDay } from '$lib/utils/climate-days';
 	import { loadSensorDays, sensorRelevant } from '$lib/utils/grow-sensor';
 	import { devicesStore, INITIAL_DEVICES_STATE, type DevicesState } from '$lib/stores/devices';
+	import WaterUsageCard from '$lib/components/WaterUsageCard.svelte';
+	import { totalPlantCount } from '$lib/utils/grow-strains';
 	import GrowClimateCard from '$lib/components/GrowClimateCard.svelte';
 	import Lightbox from '$lib/components/Lightbox.svelte';
 	import Chip from '$lib/components/ui/Chip.svelte';
@@ -652,10 +654,16 @@
 				</div>
 			{/if}
 
+			<!-- v1.7.9: Wasser-Verlauf – jede Gabe + Verbrauch L/Tag -->
+			<div class="space-y-2">
+				<h2 class="t-section">💧 Wasser</h2>
+				<WaterUsageCard checkins={chronCheckins} plants={totalPlantCount(grow)} />
+			</div>
+
 			<!-- v1.4.3: Wasser & Dünger — Tab-Switch zwischen Gesamt / Veg / Bloom / ... -->
 			<div class="space-y-2">
 				<h2 class="t-section flex items-center justify-between gap-2">
-					<span>Wasser &amp; Dünger</span>
+					<span>Dünger</span>
 					{#if nutrientUsage?.feedline}
 						<span class="text-[10px] font-normal normal-case tracking-normal text-gb-text-muted truncate ml-2 max-w-[60%]" title={nutrientUsage.feedline.name}>{nutrientUsage.feedline.name}</span>
 					{/if}
@@ -679,7 +687,7 @@
 					<!-- Reaktive Tiles (Wasser + Düng-Check-ins pro Tab) -->
 					<div class="grid grid-cols-2 gap-2">
 						<div class="bg-gb-surface rounded-xl p-3">
-							<p class="text-[10px] text-gb-text-muted uppercase tracking-wide">💧 Wasser</p>
+							<p class="text-[10px] text-gb-text-muted uppercase tracking-wide">💧 Wasser mit Dünger</p>
 							<p class="text-xl font-bold text-gb-info mt-0.5 tabular-nums">{viewData.water_l.toFixed(1)}<span class="text-xs font-normal text-gb-text-muted ml-1">L</span></p>
 							{#if viewData.n_checkins > 0}
 								<p class="text-[10px] text-gb-text-muted mt-0.5">Ø {(viewData.water_l / viewData.n_checkins).toFixed(1)} L/Gießung</p>

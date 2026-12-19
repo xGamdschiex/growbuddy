@@ -13,6 +13,7 @@
 	import CheckInForm from '$lib/components/CheckInForm.svelte';
 	import HealthCard from '$lib/components/HealthCard.svelte';
 	import TentGrowCard from '$lib/components/TentGrowCard.svelte';
+	import BloomSwitch from '$lib/components/BloomSwitch.svelte';
 	import HarvestPredictModal from '$lib/components/HarvestPredictModal.svelte';
 	import Card from '$lib/components/ui/Card.svelte';
 	import StatTile from '$lib/components/ui/StatTile.svelte';
@@ -428,6 +429,15 @@
 					onDone={closeCheckin}
 					onCancel={closeCheckin}
 				/>
+			{/if}
+
+			<!-- v1.7.9: Statistik + Anmischen direkt erreichbar -->
+			{#if !showCheckin && !showHarvest}
+				<div class="grid grid-cols-2 gap-3">
+					<a href="/grow/{grow.id}/stats" class="bg-gb-surface border border-gb-border rounded-lg py-3 text-center text-sm font-semibold hover:bg-gb-surface-2">📊 Statistik</a>
+					<a href="/calc" class="bg-gb-surface border border-gb-border rounded-lg py-3 text-center text-sm font-semibold hover:bg-gb-surface-2">🧪 Anmischen</a>
+				</div>
+				<BloomSwitch {grow} phase={currentPhasePosition(grow, chronCheckins).phase} />
 			{/if}
 
 			<!-- Harvest + Abandon Buttons -->
