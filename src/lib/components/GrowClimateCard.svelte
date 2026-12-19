@@ -40,22 +40,70 @@
 	let isTentGrow = $derived(linkedGrowId(dev, active.map((g) => g.id)) === grow.id);
 	// Laufender Grow: nur wenn er im Zelt steht. Abgeschlossener Grow: zeigen, falls es Messwerte im Zeitraum gibt.
 	let relevant = $derived(dev.gate === 'ok' && !!dev.bridge && (isTentGrow || grow.status !== 'active'));
-	let fromS = $derived(Math.floor(new Date(grow.started_at).getTime() / 1000));
-	let toS = $derived(Math.floor((grow.harvested_at ? new Date(grow.harvested_at).getTime() : Date.now()) / 1000));
+	let growFromS = $derived(Math.floor(new Date(grow.started_at).getTime() / 1000));
+	let growToS = $derived(Math.floor((grow.harvested_at ? new Date(grow.harvested_at).getTime() : Date.now()) / 1000));
+	let bounds = $derived(phaseBoundaries(grow, checkins));
+
+	// v1.7.9: Zeitraum wählbar. Kurze Zeiträume zählen ab Grow-Ende (laufend = jetzt), Phasen aus den Phasengrenzen.
+	type Range = '6h' | '12h' | '24h' | '48h' | '7d' | '14d' | '30d' | 'veg' | 'bloom' | 'all';
+	const RANGES: { k: Range; l: string; s?: number }[] = [
+		{ k: '6h', l: '6 h', s: 6 * 3600 }, { k: '12h', l: '12 h', s: 12 * 3600 }, { k: '24h', l: '24 h', s: 86400 },
+		{ k: '48h', l: '48 h', s: 2 * 86400 }, { k: '7d', l: '7 T', s: 7 * 86400 }, { k: '14d', l: '14 T', s: 14 * 86400 },
+		{ k: '30d', l: '30 T', s: 30 * 86400 }, { k: 'veg', l: 'Veg' }, { k: 'bloom', l: 'Blüte' }, { k: 'all', l: 'Gesamt' },
+	];
+	let range = $state<Range>('7d');
+	function windowFor(r: Range): { from: number; to: number } | null {
+		const def = RANGES.find((x) => x.k === r);
+		if (def?.s) return { from: Math.max(growFromS, growToS - def.s), to: growToS };
+		if (r === 'all') return { from: growFromS, to: growToS };
+		const sorted = [...bounds].sort((a, b) => a.start_ms - b.start_ms);
+		const want = r === 'veg' ? ['Veg'] : ['Bloom', 'Flush'];
+		const i = sorted.findIndex((b) => want.includes(b.phase));
+		if (i < 0) return null;
+		const from = Math.max(growFromS, Math.floor(sorted[i].start_ms / 1000));
+		const next = r === 'veg' ? sorted.slice(i + 1).find((b) => b.phase !== 'Veg') : undefined;
+		const to = Math.min(growToS, next ? Math.floor(next.start_ms / 1000) : growToS);
+		return to > from ? { from, to } : null;
+	}
 	let req = 0;
 
 	$effect(() => {
 		if (!relevant) return;
-		const f = fromS, to = toS;
+		const w = windowFor(range);
 		const my = ++req;
-		devicesStore.historyBetween(f, to).then((h) => {
+		if (!w) { hist = null; loaded = true; return; }
+		devicesStore.historyBetween(w.from, w.to).then((h) => {
 			if (my !== req) return;
 			hist = h;
 			loaded = true;
 		});
 	});
 
-	let bounds = $derived(phaseBoundaries(grow, checkins));
+	// Ø im Zeitraum: Lichtphase (Temp/rF/VPD), Nacht-Temp, Anteil VPD im Sollband (Licht an)
+	let summary = $derived.by(() => {
+		if (!hist?.points.length) return null;
+		const va = dev.devices.find((x) => x.kind === 'fan')?.vpdAuto ?? null;
+		let t = 0, tn = 0, rh = 0, rhn = 0, v = 0, vn = 0, nt = 0, ntn = 0, ok = 0, rated = 0;
+		for (const p of hist.points) {
+			if (p.lamp_on === false) { if (p.temp_c !== null) { nt += p.temp_c; ntn++; } continue; }
+			if (p.temp_c !== null) { t += p.temp_c; tn++; }
+			if (p.rh !== null) { rh += p.rh; rhn++; }
+			if (p.temp_c !== null && p.rh !== null) {
+				const x = calcVPD(p.temp_c, p.rh);
+				v += x; vn++;
+				const b = bandAt('vpd', bounds, (p.t + hist.bucketS / 2) * 1000, va?.ramp ?? null);
+				if (b) { rated++; if (x >= b[0] && x <= b[1]) ok++; }
+			}
+		}
+		return { temp: tn ? t / tn : null, rh: rhn ? rh / rhn : null, vpd: vn ? v / vn : null, night: ntn ? nt / ntn : null, ok: rated ? Math.round((ok / rated) * 100) : null };
+	});
+	const short = (r: Range) => r === '6h' || r === '12h' || r === '24h' || r === '48h';
+	function axisLabel(sec: number): string {
+		const d = new Date(sec * 1000);
+		return short(range)
+			? d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })
+			: d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' });
+	}
 	let stats = $derived(hist ? growClimateStats(hist.points, bounds) : []);
 	const BOX = { width: 320, height: 130, padX: 10, padTop: 10, padBottom: 18 };
 	const METRICS: Record<Metric, { color: string; label: string; digits: number; unit: string }> = {
@@ -99,10 +147,27 @@
 	}
 </script>
 
-{#if relevant && loaded && hist && hist.points.length > 0}
+{#if relevant && loaded}
 	<div class="space-y-2">
 		<h2 class="t-section">📡 {tr('growclimate.title')}</h2>
 		<div class="bg-gb-surface rounded-xl p-4 space-y-3">
+			<div class="flex flex-wrap gap-1.5">
+				{#each RANGES as r}
+					{@const off = !windowFor(r.k)}
+					<button type="button" onclick={() => (range = r.k)} disabled={off}
+						class="px-2.5 rounded-lg text-xs {range === r.k ? 'bg-gb-green text-gb-bg font-semibold' : 'bg-gb-surface-2 text-gb-text-muted'} {off ? 'opacity-40' : ''}"
+						style="min-height:32px">{r.l}</button>
+				{/each}
+			</div>
+			{#if summary}
+				<div class="grid grid-cols-4 gap-2 text-center">
+					<div><p class="text-[10px] text-gb-text-muted">Ø °C</p><p class="text-sm font-bold tabular-nums">{fmt(summary.temp, 1)}</p></div>
+					<div><p class="text-[10px] text-gb-text-muted">Ø % rF</p><p class="text-sm font-bold tabular-nums">{fmt(summary.rh, 1)}</p></div>
+					<div><p class="text-[10px] text-gb-text-muted">Ø VPD</p><p class="text-sm font-bold tabular-nums">{fmt(summary.vpd, 2)}</p></div>
+					<div><p class="text-[10px] text-gb-text-muted">im Soll</p><p class="text-sm font-bold tabular-nums {summary.ok === null ? '' : summary.ok >= 70 ? 'text-gb-green' : summary.ok >= 40 ? 'text-gb-warning' : 'text-gb-danger'}">{summary.ok !== null ? `${summary.ok} %` : '–'}</p></div>
+				</div>
+				<p class="text-[10px] text-gb-text-muted -mt-1">Ø bei Licht an{summary.night !== null ? ` · Nacht Ø ${summary.night.toFixed(1)} °C` : ''}</p>
+			{/if}
 			<div class="grid grid-cols-3 gap-2">
 				{#each Object.entries(METRICS) as [key, m]}
 					<button onclick={() => (metric = key as Metric)}
@@ -124,13 +189,14 @@
 						<path d={chart.target} fill="none" stroke={CHART_COLORS.textOnDark} stroke-width="1" stroke-dasharray="4 3" opacity="0.6" />
 					{/if}
 					{#each bounds as b}
-						{#if b.start_ms / 1000 > hist.fromS && b.start_ms / 1000 < hist.toS}
+						{#if hist && b.start_ms / 1000 > hist.fromS && b.start_ms / 1000 < hist.toS}
 							<line x1={xOf(b.start_ms)} x2={xOf(b.start_ms)} y1={BOX.padTop} y2={BOX.height - BOX.padBottom} stroke="currentColor" class="text-gb-border" stroke-dasharray="3 3" />
 							<text x={xOf(b.start_ms) + 3} y={BOX.padTop + 8} font-size="8" class="fill-gb-text-muted">{b.phase}</text>
 						{/if}
 					{/each}
 					<path d={chart.path} fill="none" stroke={m.color} stroke-width="1.6" stroke-linejoin="round" />
 				</svg>
+				{#if hist}<div class="flex justify-between text-[10px] text-gb-text-muted -mt-1"><span>{axisLabel(hist.fromS)}</span><span>{axisLabel(hist.toS)}</span></div>{/if}
 				<div class="flex items-center justify-between text-xs text-gb-text-muted">
 					<span>{chart.domain.min.toFixed(m.digits)}{m.unit}</span>
 					<span class="flex items-center gap-3">
@@ -142,6 +208,8 @@
 						{/if}
 					</span>
 				</div>
+			{:else}
+				<p class="text-sm text-gb-text-muted text-center py-6">Keine Messwerte in diesem Zeitraum.</p>
 			{/if}
 			{#if showTable}
 			<div class="overflow-x-auto">
