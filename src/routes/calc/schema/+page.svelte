@@ -7,14 +7,20 @@
 	import type { FeedLine, FeedSchemaRow } from '$lib/calc/feedlines/types';
 	import { applyRowOverride, feedlineOverrides, getEffectiveFeedLine } from '$lib/stores/feedline-overrides';
 	import type { OverridesState } from '$lib/stores/feedline-overrides';
+	import { calcStore, type CalcState } from '$lib/stores/calc';
+	import { calculate, formatECValue, type CalcResult } from '$lib/calc/nutrients';
 
 	let tr = $state<(k: string) => string>((k) => k);
 	let overridesState = $state<OverridesState>({ cells: {}, structure: {} });
+	let calc = $state<CalcState | null>(null);
+	// v1.7.9: „Für meinen Tank" = echte Rechner-Werte (Faktor, System, Wasser, Tankgröße) für Tag 1 → Tag 7
+	let mode = $state<'tank' | 'schema'>('tank');
 
 	onMount(() => {
 		const subs = [
 			t.subscribe(v => tr = v),
 			feedlineOverrides.subscribe(s => overridesState = s),
+			calcStore.subscribe(s => calc = s),
 		];
 		return () => subs.forEach(u => u());
 	});
@@ -41,7 +47,8 @@
 	$effect(() => {
 		const bloomPhase = line?.phasen.find(p => p.name === 'Bloom');
 		if (bloomPhase && bloomWeeks === 0) {
-			bloomWeeks = bloomPhase.schema_wochen;
+			// geplante Blütedauer aus dem Rechner übernehmen, sonst Schema
+			bloomWeeks = calc?.bloom_weeks && calc.bloom_weeks > 0 ? Math.min(bloomPhase.max_wochen, Math.max(bloomPhase.schema_wochen, calc.bloom_weeks)) : bloomPhase.schema_wochen;
 		}
 	});
 
@@ -95,6 +102,41 @@
 		});
 	}
 
+	/** Rechner-Ergebnis für Phase/Woche/Tag mit den aktuellen Rechner-Einstellungen. */
+	function calcFor(phase: string, woche: number, tag: number): CalcResult | null {
+		if (!calc || !line) return null;
+		void overridesState;
+		try {
+			return calculate({
+				feedline_id: line.id, wasserprofil: calc.wasserprofil, phase, woche, tag, strain: '',
+				reservoir_L: calc.reservoir, faktor_modus: calc.faktor_modus, faktor_manuell: calc.faktor_manuell,
+				calmag_typ: calc.calmag_typ, ec_einheit: calc.ec_einheit, medium: calc.medium, system: calc.system,
+				hat_ro: calc.hat_ro, total_weeks: phase === 'Bloom' ? bloomWeeks : undefined,
+				korrektur_pct: line.typ === 'organisch' ? 0 : (calc.korrektur_pct ?? 0),
+				custom_wasser: calc.wasserprofil === 'Benutzerdefiniert'
+					? { ca: calc.custom_ca, mg: calc.custom_mg, ec: calc.custom_ec, ph: calc.custom_ph } : undefined,
+			});
+		} catch {
+			return null;
+		}
+	}
+	function dose(r: CalcResult | null, key: string): number | null {
+		return r?.dosierungen.find((d) => d.product.key === key)?.menge_tank ?? null;
+	}
+	function span(a: number | null, b: number | null, dp: number): string {
+		if (a === null && b === null) return '–';
+		const fa = (a ?? 0).toFixed(dp), fb = (b ?? 0).toFixed(dp);
+		return fa === fb ? fa : `${fa}→${fb}`;
+	}
+	function ecSpan(a: CalcResult | null, b: CalcResult | null): string {
+		if (!a || !b || !calc) return '–';
+		const x = formatECValue(a.ec_soll, calc.ec_einheit), y = formatECValue(b.ec_soll, calc.ec_einheit);
+		return x === y ? x : `${x}→${y}`;
+	}
+	function isCurrent(phase: string, w: number): boolean {
+		return !!calc && calc.feedline_id === line?.id && calc.phase === phase && calc.woche === w;
+	}
+
 	function fmtNum(n: number | undefined): string {
 		if (n === undefined || n === null) return '—';
 		return Number.isInteger(n) ? String(n) : n.toFixed(1);
@@ -129,6 +171,15 @@
 	</div>
 
 	{#if line}
+		<div class="bg-gb-surface rounded-xl p-1 grid grid-cols-2 gap-1">
+			<button type="button" onclick={() => (mode = 'tank')} class="rounded-lg text-sm font-medium {mode === 'tank' ? 'bg-gb-green text-gb-bg' : 'text-gb-text-muted'}" style="min-height:40px">Für meinen Tank</button>
+			<button type="button" onclick={() => (mode = 'schema')} class="rounded-lg text-sm font-medium {mode === 'schema' ? 'bg-gb-green text-gb-bg' : 'text-gb-text-muted'}" style="min-height:40px">Hersteller-Schema</button>
+		</div>
+		{#if mode === 'tank' && calc}
+			<p class="text-[11px] text-gb-text-muted -mt-2 leading-relaxed">
+				{calc.reservoir} L Tank · {calc.system === 'autopot' ? 'AutoPot' : calc.system} · {calc.wasserprofil}{calc.korrektur_pct ? ` · Korrektur ${calc.korrektur_pct > 0 ? '+' : ''}${calc.korrektur_pct} %` : ''} – Werte wie im Rechner, Tag 1 → Tag 7 der Woche. Aktuelle Woche markiert.
+			</p>
+		{/if}
 		<!-- Line-Meta -->
 		<div class="bg-gb-surface rounded-2xl p-3 space-y-1 text-xs">
 			<div class="flex flex-wrap gap-x-4 gap-y-1 text-gb-text-muted">
@@ -172,6 +223,49 @@
 							({phaseConf.schema_wochen}W Schema, max {phaseConf.max_wochen}W)
 						</span>
 					</h2>
+					{#if mode === 'tank' && calc}
+						<div class="bg-gb-surface rounded-2xl overflow-x-auto">
+							<table class="w-full text-xs tabular-nums">
+								<thead class="text-gb-text-muted border-b border-gb-border">
+									<tr>
+										<th class="px-2 py-2 text-left font-medium">W</th>
+										<th class="px-2 py-2 text-right font-medium whitespace-nowrap">EC Soll<br/><span class="text-[10px]">{calc.ec_einheit}</span></th>
+										<th class="px-2 py-2 text-right font-medium">pH</th>
+										{#each products as p}
+											<th class="px-2 py-2 text-right font-medium whitespace-nowrap">{p.name}<br/><span class="text-[10px]">{p.einheit}/Tank</span></th>
+										{/each}
+										{#if line.features.calmag_ziele}
+											<th class="px-2 py-2 text-right font-medium whitespace-nowrap">CalMag<br/><span class="text-[10px]">mL/Tank</span></th>
+										{/if}
+										{#if line.features.cleanse_rampe}
+											<th class="px-2 py-2 text-right font-medium whitespace-nowrap">Cleanse<br/><span class="text-[10px]">mL/Tank</span></th>
+										{/if}
+									</tr>
+								</thead>
+								<tbody>
+									{#each rows as row}
+										{@const a = calcFor(phaseConf.name, row.woche, 1)}
+										{@const b = calcFor(phaseConf.name, row.woche, 7)}
+										{@const cur = isCurrent(phaseConf.name, row.woche)}
+										<tr class="border-b border-gb-border/40 last:border-b-0 {cur ? 'bg-gb-green/15' : row.isScaled ? 'bg-gb-accent/5' : ''}">
+											<td class="px-2 py-2 font-semibold whitespace-nowrap">{row.woche}{#if cur}<span class="block text-[10px] text-gb-green">jetzt T{calc.tag}</span>{:else if row.schema.kind === 'fade'}<span class="block text-[10px] text-gb-text-muted">Fade</span>{:else if row.isScaled}<span class="block text-[10px] text-gb-accent">↻ Peak</span>{/if}</td>
+											<td class="px-2 py-2 text-right whitespace-nowrap font-medium">{ecSpan(a, b)}</td>
+											<td class="px-2 py-2 text-right whitespace-nowrap">{a?.ph_ziel ?? '–'}</td>
+											{#each products as p}
+												<td class="px-2 py-2 text-right whitespace-nowrap">{span(dose(a, p.key), dose(b, p.key), 1)}</td>
+											{/each}
+											{#if line.features.calmag_ziele}
+												<td class="px-2 py-2 text-right whitespace-nowrap">{a ? ((a.calmag.calmag_mL_total ?? 0) + (a.calmag.mono_mg_mL_total ?? 0)).toFixed(1) : '–'}</td>
+											{/if}
+											{#if line.features.cleanse_rampe}
+												<td class="px-2 py-2 text-right whitespace-nowrap">{span(a?.cleanse_mL_tank ?? null, b?.cleanse_mL_tank ?? null, 0)}</td>
+											{/if}
+										</tr>
+									{/each}
+								</tbody>
+							</table>
+						</div>
+					{:else}
 					<div class="bg-gb-surface rounded-2xl overflow-x-auto">
 						<table class="w-full text-xs">
 							<thead class="text-gb-text-muted border-b border-gb-border">
@@ -238,6 +332,7 @@
 							</tbody>
 						</table>
 					</div>
+					{/if}
 				</div>
 			{/if}
 		{/each}
@@ -261,7 +356,7 @@
 				<span class="inline-flex items-center gap-1 ml-2"><span class="inline-block w-3 h-3 rounded bg-gb-accent/20 border border-gb-accent/40"></span> Skalierte Woche</span>
 				<span class="inline-flex items-center gap-1 ml-2"><span class="inline-block w-3 h-3 rounded ring-1 ring-gb-accent/40"></span> ✏️ Eigene Anpassung</span>
 			</div>
-			<div>EC in mS/cm, Dosierungen pro angegebener Bezugsgröße (z.B. g/10L oder mL/L).</div>
+			<div>{mode === 'tank' ? 'EC Soll = erwartete Tank-EC inkl. Leitungswasser und CalMag (wie im Rechner). CalMag = CalMag + Mono-Mg zusammen.' : 'Hersteller-Werte: EC in mS/cm bei 100 %, Dosierungen pro angegebener Bezugsgröße (z.B. g/10L oder mL/L) vor Faktor.'}</div>
 		</div>
 	{/if}
 </div>
