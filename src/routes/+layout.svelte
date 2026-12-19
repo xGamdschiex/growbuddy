@@ -161,6 +161,8 @@
 	const navItems = [
 		{ href: '/', icon: 'home', key: 'nav.home' },
 		{ href: '/grow', icon: 'sprout', key: 'nav.grow' },
+		// v1.7.9: Düngerrechner als eigener Reiter (wichtigstes Werkzeug, vorher nur unter Tools)
+		{ href: '/calc', icon: 'flask', key: 'nav.calc' },
 		{ href: '/tools', icon: 'wrench', key: 'nav.tools' },
 		{ href: '/profile', icon: 'user', key: 'nav.profile' },
 	] as const;
@@ -236,7 +238,7 @@
 			<a
 				href={item.href}
 				onclick={() => hapticLight()}
-				class="flex flex-col items-center gap-0.5 px-3 py-2 text-xs nav-link
+				class="flex flex-col items-center gap-0.5 px-1 py-2 text-xs nav-link min-w-0 flex-1
 					{active ? 'text-gb-green' : 'text-gb-text-muted hover:text-gb-text'}"
 			>
 				<!-- v1.4.8: Icon-Container mit smooth scale bei active -->
@@ -246,6 +248,8 @@
 							<path d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-4 0a1 1 0 01-1-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 01-1 1" />
 						{:else if item.icon === 'sprout'}
 							<path d="M12 22V16m0 0c-2-4-6-6-10-6 4 0 8-2 10-6 2 4 6 6 10 6-4 0-8 2-10 6z" />
+						{:else if item.icon === 'flask'}
+							<path d="M9 3h6M10 3v6.5L4.6 18.4A1.75 1.75 0 006.1 21h11.8a1.75 1.75 0 001.5-2.6L14 9.5V3M7.5 15h9" />
 						{:else if item.icon === 'wrench'}
 							<path d="M14.7 6.3a1 1 0 000 1.4l1.6 1.6a1 1 0 001.4 0l3.77-3.77a6 6 0 01-7.94 7.94l-6.91 6.91a2.12 2.12 0 01-3-3l6.91-6.91a6 6 0 017.94-7.94l-3.76 3.76z" />
 						{:else if item.icon === 'user'}

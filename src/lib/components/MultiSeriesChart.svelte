@@ -241,7 +241,8 @@
 			{#each activeSeries as s}
 				{@const ext = extremesFor(s)}
 				{#if ext}
-					<!-- Min-Label (unter dem Punkt) -->
+					<!-- Min-Label (unter dem Punkt) – v1.7.9: Min/Max nur bei einer Linie, sonst überlappen die Beschriftungen -->
+					{#if activeSeries.length === 1}
 					<text x={ext.min.x} y={ext.min.y + 12} font-size="9" font-weight="600"
 						text-anchor="middle" fill={s.color} stroke={CHART_COLORS.bgStroke} stroke-width="3" paint-order="stroke">
 						{fmt(ext.min.value, s.unit)}
@@ -253,8 +254,9 @@
 							{fmt(ext.max.value, s.unit)}
 						</text>
 					{/if}
+					{/if}
 					<!-- Last-Value rechts (nur wenn nicht == max/min) -->
-					{#if ext.last.x !== ext.min.x && ext.last.x !== ext.max.x}
+					{#if activeSeries.length > 1 || (ext.last.x !== ext.min.x && ext.last.x !== ext.max.x)}
 						<text x={Math.min(ext.last.x + 4, width - 2)} y={ext.last.y + 3} font-size="9" font-weight="600"
 							text-anchor={ext.last.x > width - 30 ? 'end' : 'start'}
 							fill={s.color} stroke={CHART_COLORS.bgStroke} stroke-width="3" paint-order="stroke">

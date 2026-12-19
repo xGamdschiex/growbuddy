@@ -78,7 +78,7 @@
 		}
 	}
 
-	let result: CalcResult | null = $state(null);
+	let result = $state<CalcResult | null>(null);
 	let error: string | null = $state(null);
 	let xpAwarded = false;
 
@@ -166,6 +166,12 @@
 
 	let showApply = $state(false);
 	let applyGrowId = $state<string>('');
+	// v1.7.9: nach dem Anmischen gemessen (optional) – in der gewählten EC-Einheit
+	let applyEc = $state<number | null>(null);
+	let applyPh = $state<number | null>(null);
+	let applyEcDev = $derived(
+		applyEc !== null && applyEc > 0 && result?.ec_soll ? Math.round(((applyEc - result.ec_soll) / result.ec_soll) * 100) : null
+	);
 
 	function openApply() {
 		if (activeGrows.length === 0) {
@@ -173,6 +179,8 @@
 			return;
 		}
 		applyGrowId = (sourceGrow ?? activeGrows[0]).id;
+		applyEc = null;
+		applyPh = null;
 		showApply = true;
 	}
 
@@ -209,13 +217,15 @@
 			temp: null,
 			rh: null,
 			vpd: null,
-			// v1.7.9: Sollwert ≠ Messwert – gemessene EC trägt der Nutzer selbst ein
-			ec_measured: null,
+			// v1.7.9: Sollwert ≠ Messwert – gemessen nur, was im Dialog eingetragen wurde
+			ec_measured: applyEc !== null && applyEc > 0 ? toMsPerCm(applyEc, calcState.ec_einheit) : null,
 			ec_target: result.ec_soll ? toMsPerCm(result.ec_soll, calcState.ec_einheit) : null,
-			ph_measured: null,
+			ph_measured: applyPh !== null && applyPh > 0 ? applyPh : null,
 			watered: true,
 			nutrients_given: true,
 			water_ml: Math.round(calcState.reservoir * 1000),
+			// Reservoir-Systeme: Tank angesetzt (nicht von Hand gegossen)
+			water_mode: ['autopot', 'dwc', 'rdwc'].includes(grow.system ?? '') ? 'reservoir' : 'hand',
 			nutrient_ml: Math.round(nutrient_ml * 10) / 10,
 			training: null,
 			notes,
@@ -400,7 +410,7 @@
 			</select>
 		</div>
 	{:else if sourceGrow && autoFillFromGrow}
-		<p class="text-[11px] text-gb-text-muted -mb-2">🌱 {tr('calc.source_grow_one', { name: sourceGrow.name })}</p>
+		<p class="text-[11px] text-gb-text-muted">🌱 {tr('calc.source_grow_one', { name: sourceGrow.name })}</p>
 	{/if}
 
 	<!-- Feedline -->
@@ -887,7 +897,7 @@
 					class="w-full bg-gb-bg border border-gb-border rounded-lg px-3 py-3 text-sm"
 				>
 					{#each activeGrows as g}
-						<option value={g.id}>{g.name || g.strain} — {g.phase}</option>
+						<option value={g.id}>{g.name || g.strain}</option>
 					{/each}
 				</select>
 			</div>
@@ -898,6 +908,31 @@
 				<div class="flex justify-between"><span class="text-gb-text-muted">pH-Ziel:</span><span class="font-medium">{result?.ph_ziel}</span></div>
 				<div class="flex justify-between"><span class="text-gb-text-muted">Phase/Woche/Tag:</span><span class="font-medium">{calcState.phase} W{calcState.woche}T{calcState.tag}</span></div>
 			</div>
+
+			<!-- v1.7.9: Messung nach dem Anmischen (optional) -->
+			<div class="grid grid-cols-2 gap-2">
+				<label class="block">
+					<span class="block text-xs text-gb-text-muted mb-1">EC gemessen ({calcState.ec_einheit})</span>
+					<input type="number" inputmode="decimal" step={ecStep(calcState.ec_einheit)} bind:value={applyEc}
+						placeholder={result ? formatECValue(result.ec_soll, calcState.ec_einheit) : ''}
+						class="w-full bg-gb-bg border border-gb-border rounded-lg px-3 py-3 text-sm" />
+				</label>
+				<label class="block">
+					<span class="block text-xs text-gb-text-muted mb-1">pH gemessen</span>
+					<input type="number" inputmode="decimal" step="0.1" min="3" max="9" bind:value={applyPh}
+						placeholder={result ? String(result.ph_min) : ''}
+						class="w-full bg-gb-bg border border-gb-border rounded-lg px-3 py-3 text-sm" />
+				</label>
+			</div>
+			{#if applyEcDev !== null}
+				<p class="text-xs {Math.abs(applyEcDev) <= 10 ? 'text-gb-green' : Math.abs(applyEcDev) <= 20 ? 'text-gb-warning' : 'text-gb-danger'}">
+					{applyEcDev > 0 ? '+' : ''}{applyEcDev} % zum Soll{Math.abs(applyEcDev) <= 10 ? ' – passt' : applyEcDev > 0 ? ' – mit Wasser verdünnen oder Dosierung prüfen' : ' – Dosierung/Einwaage prüfen'}
+				</p>
+			{:else if applyPh !== null && result && (applyPh < result.ph_min || applyPh > result.ph_max)}
+				<p class="text-xs text-gb-warning">pH außerhalb {result.ph_ziel} – nachregeln</p>
+			{:else}
+				<p class="text-[11px] text-gb-text-muted">Leer lassen, wenn nicht gemessen – dann zählt nur der Sollwert, nicht als Messung.</p>
+			{/if}
 
 			<!-- v1.3.80: Modal-Buttons auf 44px (Konsistenz zu CheckInForm v1.3.79) -->
 			<div class="flex gap-2">

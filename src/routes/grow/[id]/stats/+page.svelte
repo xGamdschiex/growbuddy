@@ -75,6 +75,7 @@
 	let climateRows = $derived(climatePerPhase(cDays, bounds, ramp));
 
 	let ecPerPhase = $derived(metricPerPhase(chronCheckins, 'ec_measured'));
+	let ecSollPerPhase = $derived(metricPerPhase(chronCheckins, 'ec_target'));
 	let phPerPhase = $derived(metricPerPhase(chronCheckins, 'ph_measured'));
 
 	let vpdStress = $derived(bandStats(cDays, 'vpd', bounds, ramp));
@@ -167,7 +168,8 @@
 	// Series die mind. 2 Datenpunkte haben (sonst nicht sinnvoll plotbar)
 	let plottableSeries = $derived(allSeries.filter(s => s.values.length >= 2));
 
-	let waterPhases = $derived(Array.from(new Set([...Object.keys(ecPerPhase), ...Object.keys(phPerPhase)])));
+	let waterPhases = $derived(Array.from(new Set([...Object.keys(ecPerPhase), ...Object.keys(ecSollPerPhase), ...Object.keys(phPerPhase)])));
+	const fmtEc = (ms: number) => fromMsPerCm(ms, ecEinheit).toFixed(ecEinheit === 'mS/cm' ? 2 : 0);
 
 	// v1.4.1: Düngerverbrauch — hochgerechnet aus Wassergaben + Feedline-Schema
 	let nutrientUsage = $derived(grow ? calcNutrientUsage(grow, growState?.checkins ?? []) : null);
@@ -842,6 +844,7 @@
 								<tr class="text-gb-text-muted text-[10px] uppercase tracking-wide">
 									<th class="text-left font-medium pb-2">Phase</th>
 									<th class="text-right font-medium pb-2">Messungen</th>
+									<th class="text-right font-medium pb-2">Ø Soll</th>
 									<th class="text-right font-medium pb-2">Ø EC{ecUnitLabel}</th>
 									<th class="text-right font-medium pb-2">Ø pH</th>
 								</tr>
@@ -850,15 +853,18 @@
 								{#each waterPhases as phase}
 									{@const ec = ecPerPhase[phase]}
 									{@const ph = phPerPhase[phase]}
+									{@const soll = ecSollPerPhase[phase]}
 									<tr class="border-t border-gb-border/50">
 										<td class="py-1.5 font-medium">{phase}</td>
 										<td class="text-right text-gb-text-muted">{Math.max(ec?.n ?? 0, ph?.n ?? 0)}</td>
-										<td class="text-right font-medium">{ec?.avg != null ? fromMsPerCm(ec.avg, ecEinheit).toFixed(ecEinheit === 'mS/cm' ? 2 : 0) : '–'}</td>
+										<td class="text-right text-gb-text-muted">{soll?.avg != null ? fmtEc(soll.avg) : '–'}</td>
+										<td class="text-right font-medium {ec?.avg != null && soll?.avg != null ? (Math.abs(ec.avg - soll.avg) / soll.avg <= 0.1 ? 'text-gb-green' : Math.abs(ec.avg - soll.avg) / soll.avg <= 0.2 ? 'text-gb-warning' : 'text-gb-danger') : ''}">{ec?.avg != null ? fmtEc(ec.avg) : '–'}</td>
 										<td class="text-right font-medium {statusBg(targetStatus(phase, 'ph', ph?.avg ?? null))}">{ph?.avg != null ? ph.avg.toFixed(1) : '–'}</td>
 									</tr>
 								{/each}
 							</tbody>
 						</table>
+						<p class="text-[10px] text-gb-text-muted leading-relaxed mt-2">Soll = Rechner-EC beim Anmischen („Nährlösung angemischt"). Gemessen = eingetragene Messungen; grün ≤ 10 %, gelb ≤ 20 % Abweichung.</p>
 					</div>
 				</div>
 			{/if}

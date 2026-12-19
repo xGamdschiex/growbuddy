@@ -33,7 +33,7 @@ export function metricStats(values: Array<number | null | undefined>): MetricSta
 
 // ─── PHASE-SPLIT STATS ──────────────────────────────────────────────────
 
-export type CheckinNumKey = 'temp' | 'rh' | 'vpd' | 'ec_measured' | 'ph_measured';
+export type CheckinNumKey = 'temp' | 'rh' | 'vpd' | 'ec_measured' | 'ec_target' | 'ph_measured';
 
 /**
  * Aggregat pro Phase: { Veg: stats, Bloom: stats, Flush: stats, ... }.
