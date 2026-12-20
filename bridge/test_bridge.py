@@ -515,9 +515,12 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(conn.written), n)
         conn.on_data(status(FAN_ID, level=40, temp="27.5", rh="63"))
         await self.bridge.fanreg_step()
-        self.assertEqual(conn.written[-1], f"2|0|32527|{FAN_ID}|45".encode())
+        # Schätzung aus innen/außen: Wärme überwiegt → weniger Abluft ist besser → Suche startet abwärts
+        self.assertEqual(conn.written[-1], f"2|0|32527|{FAN_ID}|35".encode())
         state = fan.snapshot()["state"]["fanreg"]
-        self.assertEqual((state["phase"], state["reason"]), ("search", "zu feucht/warm – mehr Abluft probieren"))
+        self.assertEqual(state["phase"], "search")
+        self.assertIn("Schätzung", state["reason"])
+        self.assertLess(state["best"]["level"], 40)
         # Aus → alte Grenzen und Stufe zurück
         res = await self.bridge.local_command({"action": "fanreg", "device_key": FAN_ID, "params": {"on": False}})
         self.assertTrue(res["ok"])
@@ -889,13 +892,26 @@ class FanTunerTest(unittest.TestCase):
     def test_limits_clamp(self):
         self.assertEqual(br.FanTuner().decide(0.0, 80, 25, 60, 1.2, 26.0, None), (60, "Grenzen"))
 
-    def test_vpd_reachable(self):
-        # außen 21,3 °C / 66 % ≈ 12,4 g/m³ → bei 27 °C im Zelt höchstens ~48 % rF
-        v = br.vpd_reachable(27.0, {"temp": 21.3, "rh": 66.0})
-        rh = br.abs_humidity(21.3, 66.0) / br.abs_humidity(27.0, 100.0) * 100
-        self.assertAlmostEqual(rh, 48, delta=1.5)
-        self.assertAlmostEqual(v, br.mh.vpd(27.0, rh), places=2)
-        self.assertIsNone(br.vpd_reachable(27.0, None))
+    def test_vpd_at_level_and_best(self):
+        out = {"temp": 21.6, "rh": 60.0}
+        now = br.mh.vpd(25.7, 59.4)
+        self.assertAlmostEqual(br.vpd_at_level(25.7, 59.4, out, 60, 60), round(now, 2), places=2)  # gleiche Stufe = jetzt
+        # 20.12. abends: Wärme überwiegt → mehr Luft senkt den VPD, weniger Luft hebt ihn (bis es zu warm wird)
+        self.assertLess(br.vpd_at_level(25.7, 59.4, out, 55, 60), now)
+        best = br.best_level(25.7, 59.4, out, 55, 25, 60, 1.2)
+        self.assertLess(best["level"], 55)
+        self.assertGreater(best["vpd"], now)
+        self.assertLessEqual(best["temp"], 30.5)
+        self.assertIsNone(br.vpd_at_level(25.0, 60.0, None, 40, 60))
+        self.assertIsNone(br.best_level(25.0, 60.0, out, 0, 25, 60, 1.2))
+
+    def test_hint_sets_first_direction(self):
+        tuner = br.FanTuner()
+        for i in range(11):
+            tuner.add(i * 60.0, 0.9, 25.0, (True, 60))
+            level, why = tuner.decide(i * 60.0, 55, 25, 60, 1.2, 25.0, None, hint=40)
+        self.assertEqual(level, 50)
+        self.assertIn("Schätzung", why)
 
     def test_check_fanreg(self):
         self.assertEqual(br.check_fanreg({"on": True, "min": 25, "max": 60}), {"on": True, "min": 25, "max": 60})

@@ -564,13 +564,37 @@ def abs_humidity(temp_c: float, rh: float) -> float:
     return 6.112 * math.exp(17.67 * temp_c / (temp_c + 243.5)) * rh * 2.1674 / (273.15 + temp_c)
 
 
-def vpd_reachable(temp_c: float, out: dict | None) -> float | None:
-    """Höchster VPD, den Abluft erreichen kann: Zeltluft mit der absoluten Feuchte der Außenluft (unendlich viel Luft,
-    keine Transpiration). Real bleibt es darunter, weil die Pflanzen Wasser nachliefern."""
-    if not out or out.get("temp") is None or out.get("rh") is None:
+def climate_at_level(temp_c: float, rh: float, out: dict | None, level: int | None, target_level: int) -> tuple[float, float] | None:
+    """Erwarteter VPD bei einer anderen Lüfterstufe. Abstand innen–außen (Temperatur und absolute Feuchte) schrumpft
+    etwa mit 1/Luftmenge (Lampe und Pflanzen liefern gleich viel Wärme/Wasser nach); Luftmenge ∝ Stufe.
+    Schätzung – real kommt noch Trägheit dazu. None ohne Außenwerte oder bei stehendem Lüfter."""
+    if not out or out.get("temp") is None or out.get("rh") is None or not level or level <= 0 or target_level <= 0:
         return None
-    rh = min(100.0, abs_humidity(out["temp"], out["rh"]) / abs_humidity(temp_c, 100.0) * 100)
-    return round(mh.vpd(temp_c, rh), 2)
+    f = level / target_level
+    t = out["temp"] + (temp_c - out["temp"]) * f
+    ah_out = abs_humidity(out["temp"], out["rh"])
+    ah = ah_out + (abs_humidity(temp_c, rh) - ah_out) * f
+    return t, mh.vpd(t, min(100.0, ah / abs_humidity(t, 100.0) * 100))
+
+
+def vpd_at_level(temp_c: float, rh: float, out: dict | None, level: int | None, target_level: int) -> float | None:
+    c = climate_at_level(temp_c, rh, out, level, target_level)
+    return None if c is None else round(c[1], 2)
+
+
+def best_level(temp_c: float, rh: float, out: dict | None, level: int | None, lo: int, hi: int,
+               target: float | None) -> dict | None:
+    """Voraussichtlich beste Stufe (kleinste fanreg_cost; bei Gleichstand die niedrigere) aus dem heutigen
+    Innen/Außen-Abstand. Grobe Schätzung als Startpunkt – die Suche misst danach nach."""
+    best = None
+    for lv in range(lo, hi + 1, FANREG_STEP_PCT):
+        c = climate_at_level(temp_c, rh, out, level, lv)
+        if c is None:
+            return None
+        cost = fanreg_cost(c[1], c[0], target)
+        if best is None or cost < best[0] - 1e-9:
+            best = (cost, lv, c)
+    return None if best is None else {"level": best[1], "vpd": round(best[2][1], 2), "temp": round(best[2][0], 1)}
 
 
 def check_fanreg(p: object, cur: dict | None = None) -> dict | None:
@@ -625,7 +649,7 @@ class FanTuner:
         self.samples.append((t, vpd, temp_c, key))
 
     def _window(self, t: float) -> tuple[float, float, tuple] | None:
-        start = max(t - FANREG_WINDOW_S, (self.changed_at or t) + FANREG_CYCLE_S - FANREG_WINDOW_S)
+        start = max(t - FANREG_WINDOW_S, (t if self.changed_at is None else self.changed_at) + FANREG_CYCLE_S - FANREG_WINDOW_S)
         xs = [x for x in self.samples if x[0] >= start - 1]
         if len(xs) < 4 or len({x[3] for x in xs}) > 1:
             return None
@@ -635,7 +659,7 @@ class FanTuner:
         self.changed_at = t
 
     def decide(self, t: float, level: int, lo: int, hi: int, target: float | None,
-               temp_now: float, out: dict | None) -> tuple[int, str]:
+               temp_now: float, out: dict | None, hint: int | None = None) -> tuple[int, str]:
         cur = max(lo, min(hi, level))
         if cur != level:
             self.prev, self.phase = None, "search"
@@ -675,7 +699,10 @@ class FanTuner:
         moved = 0 if prev is None else (level > prev["level"]) - (level < prev["level"])
         if prev is None or moved == 0:
             humid = target is not None and vpd < target - VPD_TOLERANCE
-            step, why = (1, "zu feucht/warm – mehr Abluft probieren") if humid or temp > FANREG_HOT_C else (-1, "weniger Lüfter probieren")
+            if hint is not None and abs(hint - level) >= FANREG_STEP_PCT:
+                step, why = (1 if hint > level else -1), f"Schätzung: {hint} % am besten – Richtung prüfen"
+            else:
+                step, why = (1, "zu feucht/warm – mehr Abluft probieren") if humid or temp > FANREG_HOT_C else (-1, "weniger Lüfter probieren")
         else:
             d = cost - prev["cost"]
             if d < -FANREG_EPS:
@@ -1553,10 +1580,12 @@ class Bridge:
             key = (lamp.on, lamp.level) if lamp else (None, None)
             tuner = link.fanreg_tuner
             tuner.add(now, vpd_now, st.temp_c, key)
-            want, why = tuner.decide(now, st.level, fr["min"], fr["max"], link.vpd_min, st.temp_c, out)
-            nxt = max(tuner.hold_until, (tuner.changed_at or now) + FANREG_CYCLE_S) - now
+            guess = best_level(st.temp_c, st.rh, out, st.level, fr["min"], fr["max"], link.vpd_min)
+            want, why = tuner.decide(now, st.level, fr["min"], fr["max"], link.vpd_min, st.temp_c, out,
+                                     None if guess is None else guess["level"])
+            nxt = max(tuner.hold_until, (now if tuner.changed_at is None else tuner.changed_at) + FANREG_CYCLE_S) - now
             link.fanreg_info = {"reason": why, "phase": tuner.phase, "vpd": round(vpd_now, 2), "score": tuner.cost,
-                                "vpd_max": vpd_reachable(st.temp_c, out),
+                                "best": guess,
                                 "checked_t": None if tuner.checked_at is None else int(time.time() - (now - tuner.checked_at)),
                                 "last": link.fanreg_last,
                                 "next_s": int(max(0, nxt)) if want == st.level else 0}

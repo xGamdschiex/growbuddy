@@ -94,7 +94,9 @@ export interface DeviceInfo {
 	/** VPD-Ziel führt der Pi automatisch nach Phase (Kurve, max. 0,05 kPa/Tag); end/endT = wohin die Rampe läuft */
 	vpdAuto: { on: boolean; target: number | null; end: number | null; endT: number | null; floor: number | null; ramp: Partial<Record<'seedling' | 'veg' | 'bloom', number>> | null } | null;
 	/** Lüfterregelung der Bridge (Sweet-Spot-Suche zwischen min und max); null = Gerät kann es nicht */
-	fanReg: { on: boolean; min: number; max: number; reason: string | null; phase: string | null; vpd: number | null; score: number | null; nextS: number | null; vpdMax: number | null;
+	fanReg: { on: boolean; min: number; max: number; reason: string | null; phase: string | null; vpd: number | null; score: number | null; nextS: number | null;
+		/** Schätzung der besten Stufe aus dem Innen/Außen-Abstand */
+		best: { level: number; vpd: number; temp: number } | null;
 		/** letzte Bewertung (Unix-s) und letzte Stufen-Änderung */
 		checkedT: number | null; last: { t: number; from: number; to: number; why: string } | null } | null;
 	/** Lampen-Zeitschaltung in Ortszeit (die Lampe meldet sie nicht selbst zurück) */
@@ -318,7 +320,9 @@ function mapDevice(raw: any, bridgeUp: boolean): DeviceInfo {
 			? { on: st.fanreg.on === true, min: st.fanreg.min, max: st.fanreg.max,
 				reason: typeof st.fanreg.reason === 'string' ? st.fanreg.reason.slice(0, 80) : null,
 				phase: typeof st.fanreg.phase === 'string' ? st.fanreg.phase : null,
-				vpd: num(st.fanreg.vpd), score: num(st.fanreg.score), nextS: num(st.fanreg.next_s), vpdMax: num(st.fanreg.vpd_max), checkedT: num(st.fanreg.checked_t),
+				vpd: num(st.fanreg.vpd), score: num(st.fanreg.score), nextS: num(st.fanreg.next_s),
+				best: st.fanreg.best && typeof st.fanreg.best.level === 'number' && typeof st.fanreg.best.vpd === 'number' && typeof st.fanreg.best.temp === 'number'
+					? { level: st.fanreg.best.level, vpd: st.fanreg.best.vpd, temp: st.fanreg.best.temp } : null, checkedT: num(st.fanreg.checked_t),
 				last: st.fanreg.last && typeof st.fanreg.last.t === 'number' && typeof st.fanreg.last.from === 'number' && typeof st.fanreg.last.to === 'number'
 					? { t: st.fanreg.last.t, from: st.fanreg.last.from, to: st.fanreg.last.to, why: typeof st.fanreg.last.why === 'string' ? st.fanreg.last.why.slice(0, 80) : '' }
 					: null }

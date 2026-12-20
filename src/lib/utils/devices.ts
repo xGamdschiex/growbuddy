@@ -149,10 +149,40 @@ export function absHumidity(tempC: number, rh: number): number {
 	return (6.112 * Math.exp((17.67 * tempC) / (tempC + 243.5)) * rh * 2.1674) / (273.15 + tempC);
 }
 
-/** Höchster VPD, den Abluft erreichen kann: Zelttemperatur mit der absoluten Feuchte der Außenluft (wie Bridge vpd_reachable). */
-export function vpdReachable(tempIn: number, outTemp: number, outRh: number, vpdOf: (t: number, rh: number) => number): number {
-	const rh = Math.min(100, (absHumidity(outTemp, outRh) / absHumidity(tempIn, 100)) * 100);
-	return vpdOf(tempIn, rh);
+/** Klima bei anderer Lüfterstufe (wie Bridge climate_at_level): Abstand innen–außen ∝ 1/Luftmenge, Luftmenge ∝ Stufe. */
+export function climateAtLevel(
+	tempIn: number, rhIn: number, outTemp: number, outRh: number, level: number, targetLevel: number,
+	vpdOf: (t: number, rh: number) => number,
+): { temp: number; vpd: number } | null {
+	if (!(level > 0) || !(targetLevel > 0)) return null;
+	const f = level / targetLevel;
+	const t = outTemp + (tempIn - outTemp) * f;
+	const ahOut = absHumidity(outTemp, outRh);
+	const ah = ahOut + (absHumidity(tempIn, rhIn) - ahOut) * f;
+	return { temp: t, vpd: vpdOf(t, Math.min(100, (ah / absHumidity(t, 100)) * 100)) };
+}
+
+/** Bewertung wie Bridge fanreg_cost (0 = ideal): Abstand zum VPD-Band + Wärme/Kälte. */
+export function fanregCost(vpd: number, temp: number, target: number | null): number {
+	let c = 0;
+	if (target !== null) c += Math.max(0, target - 0.05 - vpd) + Math.max(0, vpd - target - 0.15);
+	c += 0.1 * Math.max(0, temp - 28) + 0.2 * Math.max(0, temp - 30) + 0.1 * Math.max(0, 18 - temp);
+	return c;
+}
+
+/** Voraussichtlich beste Lüfterstufe zwischen lo und hi (wie Bridge best_level). Grobe Schätzung. */
+export function bestLevel(
+	tempIn: number, rhIn: number, outTemp: number, outRh: number, level: number, lo: number, hi: number, target: number | null,
+	vpdOf: (t: number, rh: number) => number,
+): { level: number; vpd: number; temp: number } | null {
+	let best: { cost: number; level: number; vpd: number; temp: number } | null = null;
+	for (let lv = lo; lv <= hi; lv += 5) {
+		const c = climateAtLevel(tempIn, rhIn, outTemp, outRh, level, lv, vpdOf);
+		if (!c) return null;
+		const cost = fanregCost(c.vpd, c.temp, target);
+		if (!best || cost < best.cost - 1e-9) best = { cost, level: lv, vpd: c.vpd, temp: c.temp };
+	}
+	return best && { level: best.level, vpd: best.vpd, temp: best.temp };
 }
 
 export function climateAverages(points: HistoryPoint[], vpdOf: (t: number, rh: number) => number): { temp: number | null; rh: number | null; vpd: number | null } {

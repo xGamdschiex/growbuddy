@@ -13,7 +13,7 @@
 	import { growClimateStats } from '$lib/utils/grow-climate';
 	import { calcVPD } from '$lib/data/science';
 	import { CHART_COLORS } from '$lib/utils/chart-colors';
-	import { vpdReachable, bandArea, darkBands, fillGaps, linePath, stepPath, yDomain } from '$lib/utils/devices';
+	import { bestLevel, bandArea, darkBands, fillGaps, linePath, stepPath, yDomain } from '$lib/utils/devices';
 	import { bandAt } from '$lib/utils/climate-targets';
 
 	type Tr = (key: string, params?: Record<string, string | number>) => string;
@@ -129,11 +129,15 @@
 		);
 		const targets = metric === 'vpd' ? slots.map((p) => (typeof p?.vpd_target === 'number' ? p.vpd_target : null)) : [];
 		// Außenluft (nur °C / %rF) als zweite Linie
+		const fanDev = dev.devices.find((x) => x.kind === 'fan');
+		const minLevel = fanDev?.fanReg?.min ?? 25;
+		const maxLevel = fanDev?.fanReg?.max ?? 60;
+		const vpdGoal = fanDev?.vpdMin ?? null;
 		const outKey = metric === 'temp' ? 'out_temp_c' : metric === 'rh' ? 'out_rh' : null;
-		// VPD: höchstens per Abluft erreichbar (Zelttemperatur mit absoluter Feuchte außen)
+		// VPD: bei der voraussichtlich besten Lüfterstufe erwartet (Abstand innen–außen ∝ 1/Luftmenge)
 		const outside = slots.map((p) => {
 			if (!p) return null;
-			if (metric === 'vpd') return p.temp_c !== null && typeof p.out_temp_c === 'number' && typeof p.out_rh === 'number' ? vpdReachable(p.temp_c, p.out_temp_c, p.out_rh, calcVPD) : null;
+			if (metric === 'vpd') return p.temp_c !== null && p.rh !== null && typeof p.out_temp_c === 'number' && typeof p.out_rh === 'number' && p.fan_pct ? (bestLevel(p.temp_c, p.rh, p.out_temp_c, p.out_rh, p.fan_pct, minLevel, maxLevel, p.vpd_target ?? vpdGoal, calcVPD)?.vpd ?? null) : null;
 			return outKey && typeof p[outKey] === 'number' ? (p[outKey] as number) : null;
 		});
 		const hasOutside = outside.some((v) => v !== null);

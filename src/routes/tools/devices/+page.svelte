@@ -332,8 +332,8 @@
 						{#if fr.last}
 							<p class="text-xs text-gb-text-muted">{tr('devices.fanreg_last', { time: new Date(fr.last.t * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }), from: fr.last.from, to: fr.last.to, why: fr.last.why })}</p>
 						{/if}
-						{#if fr.vpdMax !== null}
-							<p class="text-xs {d.vpdMin !== null && fr.vpdMax < d.vpdMin ? 'text-gb-warning' : 'text-gb-text-muted'}">{tr('devices.fanreg_vpd_max', { v: fr.vpdMax.toFixed(2) })}{#if d.vpdMin !== null && fr.vpdMax < d.vpdMin} – {tr('devices.fanreg_unreachable')}{/if}</p>
+						{#if fr.best}
+							<p class="text-xs {d.vpdMin !== null && fr.best.vpd < d.vpdMin - 0.05 ? 'text-gb-warning' : 'text-gb-text-muted'}">{tr('devices.fanreg_best', { level: fr.best.level, v: fr.best.vpd.toFixed(2), t: fr.best.temp.toFixed(1) })}{#if d.vpdMin !== null && fr.best.vpd < d.vpdMin - 0.05} – {tr('devices.fanreg_unreachable')}{/if}</p>
 						{/if}
 						<p class="text-[11px] text-gb-text-muted">{tr('devices.fanreg_hint')}</p>
 					{:else}
