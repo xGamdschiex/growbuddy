@@ -42,7 +42,8 @@ FONT_B = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 
 C = {"bg": (14, 21, 18), "card": (23, 34, 29), "card2": (32, 46, 39), "grid": (38, 54, 46), "fg": (232, 241, 236),
      "mut": (142, 166, 154), "ok": (61, 220, 132), "warn": (255, 176, 32), "bad": (255, 93, 93), "light": (52, 48, 22),
-     "temp": (255, 157, 92), "rh": (92, 200, 255), "vpd": (190, 140, 255), "ec": (255, 120, 200), "btn": (44, 62, 53), "dis": (60, 70, 65), "band": (34, 72, 50)}
+     "temp": (255, 157, 92), "rh": (92, 200, 255), "vpd": (190, 140, 255), "ec": (255, 120, 200), "btn": (44, 62, 53), "dis": (60, 70, 65), "band": (34, 72, 50),
+     "out": (203, 213, 225)}  # Außenluft / Schätzung (wie in der App)
 
 
 def font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
@@ -138,7 +139,8 @@ def fit(d, text: str, font, width: float) -> str:
 
 # ─── Verlauf ────────────────────────────────────────────────────────────
 class History:
-    """Punkte [t, temp, rh, licht] – licht: 1 = Lampe an, 0 = aus, None = unbekannt."""
+    """Punkte [t, temp, rh, licht, vpd_ziel, außen °C, außen %, vpd_best] – licht: 1 = an, 0 = aus, None = unbekannt.
+    Ältere Punkte haben nur die ersten 4 bzw. 5 Felder."""
 
     def __init__(self, path: Path):
         self.path = path
@@ -146,7 +148,7 @@ class History:
         self.saved_at = 0.0
         try:
             self.points = [p for p in json.loads(path.read_text(encoding="utf-8"))
-                           if isinstance(p, list) and len(p) in (4, 5) and plausible(p[1], p[2])]
+                           if isinstance(p, list) and 4 <= len(p) <= 8 and plausible(p[1], p[2])]
         except (OSError, ValueError):
             pass
 
@@ -158,7 +160,11 @@ class History:
             return
         light = (1 if lamp.get("on") else 0) if lamp.get("online") is True else None
         # 5. Feld: gültiges VPD-Ziel (Graph zeigt, welches Ziel wann galt); ältere Punkte haben nur 4 Felder
-        self.points.append([int(now), fan["temp_c"], fan["rh"], light, fan.get("vpd_min")])
+        out = st.get("outdoor") if isinstance(st.get("outdoor"), dict) else {}
+        fr = fan.get("fanreg") if isinstance(fan.get("fanreg"), dict) else {}
+        best = fr.get("best") if fr.get("on") and isinstance(fr.get("best"), dict) else {}
+        self.points.append([int(now), fan["temp_c"], fan["rh"], light, fan.get("vpd_min"),
+                            out.get("temp"), out.get("rh"), best.get("vpd")])
         self.points = [p for p in self.points if p[0] > now - WINDOW_S]
         if now - self.saved_at > 300:
             self.save()
@@ -478,6 +484,20 @@ class App:
             "vpd": [(p[0], vpd(p[1], p[2])) for p in pts if p[1] is not None and p[2] is not None],
             "ec": [(p[0], p[1]) for p in (card or {}).get("ec", [])],
         }
+        # Zweite Linie (hellgrau): Außenluft bei °C/%rF, beim VPD die Schätzung der besten Lüfterstufe
+        second = {
+            "temp": [(p[0], p[5]) for p in pts if len(p) > 5 and p[5] is not None],
+            "rh": [(p[0], p[6]) for p in pts if len(p) > 6 and p[6] is not None],
+            "vpd": [(p[0], p[7]) for p in pts if len(p) > 7 and p[7] is not None],
+        }
+        out_now = (st or {}).get("outdoor") if isinstance((st or {}).get("outdoor"), dict) else {}
+        fr = fan.get("fanreg") if isinstance(fan.get("fanreg"), dict) and fan["fanreg"].get("on") else {}
+        best = fr.get("best") if isinstance(fr.get("best"), dict) else {}
+        sub2 = {  # Text unten rechts in der Kachel
+            "temp": f"außen {out_now['temp']:.1f}" if out_now.get("temp") is not None else None,
+            "rh": f"außen {out_now['rh']:.0f}" if out_now.get("rh") is not None else None,
+            "vpd": f"best {best['vpd']:.2f}" if best.get("vpd") is not None else None,
+        }
         unit_ec = ec_unit_label((card or {}).get("unit"))
         ec_digits = 2 if (card or {}).get("unit", "mS/cm") == "mS/cm" else 0
         meta = {  # Titel, Einheit, Stellen, Farbe, aktueller Wert
@@ -515,7 +535,10 @@ class App:
                 sub = f"Ø {sum(vals) / len(vals):.{digits}f}" if vals else ""
             d.text((box[2] - 8, y + 5), sub, font=F["xs"], fill=C["mut"], anchor="ra")
             d.text((box[0] + 10, box[3] - 5), "–" if cur is None else f"{cur:.{digits}f}", font=F["mb"], fill=color, anchor="ls")
-            d.text((box[2] - 8, box[3] - 6), unit, font=F["xs"], fill=C["mut"], anchor="rs")
+            if sub2.get(key):
+                d.text((box[2] - 8, box[3] - 6), sub2[key], font=F["xs"], fill=C["out"], anchor="rs")
+            else:
+                d.text((box[2] - 8, box[3] - 6), unit, font=F["xs"], fill=C["mut"], anchor="rs")
 
             def choose(_x, _y, k=key):
                 self.metric, self.cursor = k, None
@@ -549,7 +572,9 @@ class App:
             if target is not None:
                 tline = tline or [(now - span * 0.08, target)]
                 tline.append((now, target))
-            self.big_chart(d, box, series[self.metric], lights, now, span, color, title, digits, cur, band=band, target=tline)
+            sec = second.get(self.metric) or []
+            self.big_chart(d, box, series[self.metric], lights, now, span, color, title, digits, cur, band=band, target=tline,
+                           second=sec, second_label=("grau: beste Stufe (Schätzung)" if self.metric == "vpd" else "grau: außen"))
             # Zeitraum oben rechts im Verlauf
             for i, hrs in enumerate((24, 12, 6)):
                 bx1 = box[2] - 6 - i * 42
@@ -559,10 +584,10 @@ class App:
                             fill=C["card2"] if sel else C["btn"], f="xs" if not sel else "sb", color=C["ok"] if sel else C["fg"])
 
     def big_chart(self, d, box, pts, lights, now, span, color, title, digits, cursor, *, dots=False, gap_s=GAP_S,
-                  empty="Verlauf wird gesammelt …", date_axis=False, band=None, target=None) -> None:
+                  empty="Verlauf wird gesammelt …", date_axis=False, band=None, target=None, second=None, second_label="") -> None:
         x0, y0, x1, y1 = box
         d.rounded_rectangle(box, radius=9, fill=C["card"])
-        d.text((x0 + 8, y0 + 8), title, font=F["sb"], fill=color)
+        d.text((x0 + 8, y0 + 8), fit(d, title, F["sb"], x1 - x0 - 146), font=F["sb"], fill=color)  # rechts: Zeitraum-Knöpfe
         gx0, gx1, gy0, gy1 = x0 + 8, x1 - 40, y0 + 34, y1 - 20
 
         def gx(t):
@@ -586,6 +611,8 @@ class App:
             lo, hi = min(lo, band[0]), max(hi, band[1])
         if target:
             lo, hi = min(lo, min(v for _, v in target)), max(hi, max(v for _, v in target))
+        if second:
+            lo, hi = min(lo, min(v for _, v in second)), max(hi, max(v for _, v in second))
         pad = max((hi - lo) * 0.1, 0.5 * 10 ** -digits * 5, abs(hi) * 0.02)
         lo, hi = lo - pad, hi + pad
 
@@ -608,6 +635,19 @@ class App:
                     x += 10
             # aktueller Zielwert am rechten Ende der Linie
             d.text((gx1 + 3, gy(target[-1][1])), f"{target[-1][1]:.2f}", font=F["xs"], fill=C["fg"], anchor="lm")
+        if second:  # zweite Linie (außen / Schätzung) dünn, hinter der Hauptlinie
+            seg2, prev2 = [], None
+            for t, v in second:
+                if prev2 is not None and t - prev2 > GAP_S:
+                    if len(seg2) > 1:
+                        d.line(seg2, fill=C["out"], width=2)
+                    seg2 = []
+                seg2.append((gx(t), gy(v)))
+                prev2 = t
+            if len(seg2) > 1:
+                d.line(seg2, fill=C["out"], width=2)
+            if second_label:
+                d.text((gx0 + 2, gy1 - 2), second_label, font=F["xs"], fill=C["out"], anchor="ld")
         seg, prev = [], None
         for t, v in pts:
             if gap_s is not None and prev is not None and t - prev > gap_s:
