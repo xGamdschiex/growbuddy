@@ -77,6 +77,16 @@ VPD_MIN_GAP_S = 300.0  # frühestens so oft wird rF-Max neu an den Lüfter gesch
 VPD_AUTO_S = 300.0  # so oft wird das VPD-Ziel nach Phase nachgeführt
 GROW_CARD_S = 120.0  # so oft holt die Bridge die Grow-Kurzinfo
 VPD_RAISE_MIN = 2  # rF-Max erst anheben, wenn das Ziel mindestens so viel höher liegt (Hysterese)
+# Lüfterregelung (Bridge): Gerät läuft dauerhaft (Automatik-Grenze rF 20–22 %), die Bridge stellt die Stufe
+# zwischen min und max nach VPD-Ziel, Temperatur und Außenluft nach.
+FANREG_DEFAULT = {"on": False, "min": 25, "max": 60}
+FANREG_ALWAYS = {"rh_min": 20, "rh_max": 22}  # unter 22 % rF kommt das Zelt nie → Gerät läuft immer
+FANREG_STEP_S = 60.0
+FANREG_GAP_S = 180.0  # frühestens so oft die Stufe ändern (Klima braucht Zeit, um zu reagieren)
+FANREG_STEP_PCT = 5
+FANREG_HOT_C = 28.0  # darüber mehr Abluft (wenn außen kühler)
+FANREG_DRY_MARGIN = 0.15  # kPa über dem VPD-Ziel → weniger Abluft
+FANREG_AH_MARGIN = 0.5  # g/m³: Außenluft muss mindestens so viel trockener sein, sonst bringt mehr Abluft nichts
 OUTDOOR_STEP_S = 5.0  # Außensensor: Mitlesen an/aus prüfen
 OUTDOOR_STALE_S = 1800.0  # älter = Außenwert nicht mehr anzeigen
 
@@ -539,6 +549,60 @@ class BleakBackend:
         return BleakConn(client)
 
 
+def abs_humidity(temp_c: float, rh: float) -> float:
+    """Absolute Feuchte in g/m³ (Magnus)."""
+    import math
+
+    return 6.112 * math.exp(17.67 * temp_c / (temp_c + 243.5)) * rh * 2.1674 / (273.15 + temp_c)
+
+
+def check_fanreg(p: object, cur: dict | None = None) -> dict | None:
+    """Einstellung der Lüfterregelung prüfen: {on, min, max}; min ≥ 25, max ≤ 100, mindestens 5 % Spanne."""
+    if not isinstance(p, dict):
+        return None
+    out = dict(cur or FANREG_DEFAULT)
+    if "on" in p:
+        if not isinstance(p["on"], bool):
+            return None
+        out["on"] = p["on"]
+    for k in ("min", "max"):
+        if k in p:
+            v = p[k]
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
+                return None
+            out[k] = int(v)
+    if not (mh.LEVEL_MIN["fan"] <= out["min"] <= out["max"] - 5 and out["max"] <= mh.LEVEL_MAX):
+        return None
+    return {"on": out["on"], "min": out["min"], "max": out["max"]}
+
+
+def fanreg_decide(temp_c: float, rh: float, vpd_target: float | None, out: dict | None,
+                  level: int, lo: int, hi: int) -> tuple[int, str]:
+    """Nächste Lüfterstufe (Schritte von 5 %, in [lo, hi]) + Grund. Rein, ohne Gerät – testbar.
+
+    Mehr Abluft nur, wenn sie hilft: bei zu feucht nur, wenn die Außenluft trockener ist (absolute Feuchte),
+    bei zu warm nur, wenn sie kühler ist. Ohne Außenwerte wird angenommen, dass sie hilft.
+    """
+    v = mh.vpd(temp_c, rh)
+    has_out = bool(out) and out.get("temp") is not None and out.get("rh") is not None
+    drier = not has_out or abs_humidity(out["temp"], out["rh"]) <= abs_humidity(temp_c, rh) - FANREG_AH_MARGIN
+    cooler = not has_out or out["temp"] <= temp_c - 1.0
+    humid = vpd_target is not None and v < vpd_target - VPD_TOLERANCE
+    hot = temp_c > FANREG_HOT_C
+    dry = vpd_target is not None and v > vpd_target + FANREG_DRY_MARGIN
+    cur = max(lo, min(hi, level))
+    if cur != level:
+        return cur, "Grenzen"
+    if (humid and drier) or (hot and cooler):
+        why = "zu feucht" if humid and drier else "zu warm"
+        return min(hi, cur + FANREG_STEP_PCT), why
+    if humid or hot:
+        return cur, "außen feuchter/wärmer – mehr Abluft hilft nicht"
+    if dry or vpd_target is None:
+        return max(lo, cur - FANREG_STEP_PCT), "zu trocken" if dry else "Klima ok"
+    return cur, "im Ziel"
+
+
 class DeviceLink:
     """Ein Gerät: Verbindung, zuletzt gemeldeter Status, Befehle."""
 
@@ -569,6 +633,11 @@ class DeviceLink:
         self.vpd_auto: dict | None = ({"on": False, "value": None, "t": None, "floor": None, "ramp": dict(tg.RAMP_DEFAULT)}
                                       if caps.get("auto") else None)
         self.vpd_auto_info: dict | None = None  # für Display/App: Ziel, Phase, wohin die Rampe läuft
+        # Lüfterregelung der Bridge (siehe FANREG_*); prev = Grenzen/Stufe vor dem Einschalten (fürs Ausschalten)
+        self.fanreg: dict | None = dict(FANREG_DEFAULT) if caps.get("auto") else None
+        self.fanreg_prev: dict | None = None
+        self.fanreg_at = -1e9
+        self.fanreg_info: dict | None = None
         # VPD nicht haltbar: {"kind": "humid"|"dry", "since": Unix-Zeit}, erst nach VPD_ISSUE_S gemeldet
         self.vpd_issue: dict | None = None
         self._vpd_off: tuple[str, float] | None = None
@@ -665,6 +734,8 @@ class DeviceLink:
             state["vpd_min"] = self.vpd_min
             state["vpd_issue"] = self.vpd_issue
             state["vpd_auto"] = self.vpd_auto_info
+            if self.fanreg is not None:
+                state["fanreg"] = {**self.fanreg, **(self.fanreg_info or {})} if self.fanreg["on"] else {**self.fanreg}
         if self.timer_cfg is not None:
             state["timer_cfg"] = self.timer_cfg
         if self.ramp_cfg is not None:
@@ -1278,6 +1349,11 @@ class Bridge:
                 link.vpd_auto = {"on": va.get("on") is True, "value": None if value is None else tg._clamp(value),
                                  "t": num(va.get("t")), "floor": None if floor is None else tg._clamp(floor),
                                  "ramp": tg.clamp_ramp(va.get("ramp"))}
+            if link.fanreg is not None:
+                link.fanreg = check_fanreg(s.get("fanreg")) or link.fanreg
+                prev = s.get("fanreg_prev")
+                if isinstance(prev, dict) and mh.check_auto(prev.get("auto")) and isinstance(prev.get("level"), int):
+                    link.fanreg_prev = {"auto": mh.check_auto(prev["auto"]), "level": prev["level"]}
         if link.timer_cfg is not None:
             saved = mh.check_timer(s.get("timer"))
             if saved:
@@ -1312,6 +1388,8 @@ class Bridge:
                 entry.update(auto=l.auto_cfg, vpd_min=l.vpd_min)
                 if l.vpd_auto is not None:
                     entry.update(vpd_auto=l.vpd_auto)
+                if l.fanreg is not None:
+                    entry.update(fanreg=l.fanreg, fanreg_prev=l.fanreg_prev)
             if l.timer_cfg is not None:
                 entry.update(timer=l.timer_cfg, timer_utc=l.timer_utc)
             if l.ramp_cfg is not None:
@@ -1331,6 +1409,8 @@ class Bridge:
             st = link.status
             if link.vpd_min is None or link.auto_cfg is None or not link.connected or not link.fresh or st is None:
                 continue
+            if link.fanreg is not None and link.fanreg["on"]:
+                continue  # Lüfterregelung an: sie nutzt das VPD-Ziel selbst, das Gerät läuft dauerhaft
             if st.temp_c is None or st.rh is None or not tg.climate_ok(st.temp_c, st.rh) or st.mode != "auto" or self.paused:
                 continue
             target = mh.rh_for_vpd(st.temp_c, link.vpd_min)
@@ -1346,6 +1426,61 @@ class Bridge:
             ok, err = await link.command("auto", 0, new)
             log.info("VPD-Steuerung: %.1f °C, Ziel ≥ %.2f kPa → rF-Max %s → %s: %s",
                      st.temp_c, link.vpd_min, cur["rh_max"], target, "ok" if ok else err)
+
+    async def fanreg_step(self) -> None:
+        """Lüfterregelung: Gerät auf Dauerlauf halten, Stufe in [min, max] nach Klima nachführen."""
+        for link in self.links.values():
+            fr = link.fanreg
+            if fr is None or not fr["on"]:
+                link.fanreg_info = None
+                continue
+            st = link.status
+            if not link.connected or not link.fresh or st is None or st.mode != "auto" or self.paused or link.auto_cfg is None:
+                continue
+            if any(link.auto_cfg[k] != v for k, v in FANREG_ALWAYS.items()):
+                ok, err = await link.command("auto", 0, {**link.auto_cfg, **FANREG_ALWAYS})
+                log.info("Lüfterregelung: Gerät auf Dauerlauf (rF-Grenze %s–%s %%): %s",
+                         FANREG_ALWAYS["rh_min"], FANREG_ALWAYS["rh_max"], "ok" if ok else err)
+                continue
+            if st.temp_c is None or st.rh is None or not tg.climate_ok(st.temp_c, st.rh) or st.level is None:
+                continue
+            out = self.outdoor_view()
+            want, why = fanreg_decide(st.temp_c, st.rh, link.vpd_min, out, st.level, fr["min"], fr["max"])
+            link.fanreg_info = {"reason": why, "vpd": round(mh.vpd(st.temp_c, st.rh), 2)}
+            if want == st.level or self._mono() - link.fanreg_at < FANREG_GAP_S:
+                continue
+            link.fanreg_at = self._mono()
+            ok, err = await link.command("level", want)
+            log.info("Lüfterregelung: innen %.1f °C %.0f %% (VPD %.2f, Ziel %s), außen %s → Stufe %s → %s (%s): %s",
+                     st.temp_c, st.rh, mh.vpd(st.temp_c, st.rh), "–" if link.vpd_min is None else f"{link.vpd_min:.2f}",
+                     "–" if not out else f"{out.get('temp')} °C {out.get('rh')} %", st.level, want, why, "ok" if ok else err)
+
+    async def set_fanreg(self, link: DeviceLink, p: dict) -> tuple[bool, str | None]:
+        """Lüfterregelung an/aus bzw. Grenzen ändern. Aus → vorherige Grenzen und Stufe zurück."""
+        if link.fanreg is None:
+            return False, "unsupported"
+        new = check_fanreg(p, link.fanreg)
+        if new is None:
+            return False, "invalid"
+        was_on = link.fanreg["on"]
+        if new["on"] and not was_on and link.auto_cfg is not None:
+            st = link.status
+            link.fanreg_prev = {"auto": dict(link.auto_cfg), "level": st.level if st and st.level else 40}
+        link.fanreg, link.fanreg_at = new, -1e9
+        err = None
+        if was_on and not new["on"] and link.fanreg_prev:
+            prev = link.fanreg_prev
+            ok1, e1 = await link.command("auto", 0, prev["auto"])
+            ok2, e2 = await link.command("level", prev["level"])
+            err = None if ok1 and ok2 else (e1 or e2)
+            link.vpd_sent_at = -1e9  # VPD-Steuerung übernimmt wieder
+            link.fanreg_prev = None
+        self._save_settings()
+        log.info("Lüfterregelung %s (%s–%s %%)%s", "an" if new["on"] else "aus", new["min"], new["max"],
+                 f" – Zurückstellen: {err}" if err else "")
+        if new["on"]:
+            await self.fanreg_step()
+        return err is None, err
 
     async def vpd_auto_step(self, now: float | None = None) -> None:
         """VPD-Ziel nach Phase nachführen (nur wenn Automatik + VPD-Steuerung an). Ohne Phase: letzter Wert bleibt."""
@@ -1620,6 +1755,11 @@ class Bridge:
             log.info("Display: VPD-Automatik %s, Rampen %s", "an" if p["on"] else "aus", link.vpd_auto["ramp"])
             await self.vpd_auto_step()
             return {"ok": True, "error": None}
+        if action == "fanreg":
+            p = req.get("params") if isinstance(req.get("params"), dict) else {}
+            async with self._local_lock:
+                ok, err = await self.set_fanreg(link, p)
+            return {"ok": ok, "error": err}
         if action not in ("level", "auto", "vpd", "timer", "ramp"):
             return {"ok": False, "error": "unsupported"}
         try:
@@ -1659,6 +1799,7 @@ class Bridge:
             self._loop("Bluetooth", self.ble_step, 2.0),
             self._loop("Status", self.status_step, 2.0),
             self._loop("VPD", self.vpd_step, VPD_STEP_S),
+            self._loop("Lüfterregelung", self.fanreg_step, FANREG_STEP_S),
             self._loop("Lampe", self.ramp_step, RAMP_STEP_S),
             self._loop("Alarme", self.alert_step, 60.0),
             self._loop("Zeitschaltung", self.timer_step, 600.0),

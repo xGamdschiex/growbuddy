@@ -483,6 +483,41 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         await self.bridge.vpd_step()  # −1 % → sofort senken
         self.assertEqual(fan.auto_cfg["rh_max"], 56)
 
+    async def test_fanreg_flow(self):
+        await self.connect_all()
+        fan = self.bridge.links[FAN_ID]
+        conn = self.backend.conns[FAN]
+        fan.vpd_min = 1.2
+        before = dict(fan.auto_cfg)
+        res = await self.bridge.local_command({"action": "fanreg", "device_key": FAN_ID, "params": {"on": True, "min": 25, "max": 60}})
+        self.assertEqual(res, {"ok": True, "error": None})
+        self.assertEqual(conn.written[-1], f"55|0|32527|{FAN_ID}|1|0,100|20,22|0".encode())  # Dauerlauf
+        self.assertEqual(fan.fanreg_prev, {"auto": before, "level": 40})
+        # zu feucht (VPD ~0,95 < 1,2), außen trockener → +5 %
+        self.bridge.outdoor = {"temp": 21.5, "rh": 65.0, "t": time.time()}
+        conn.on_data(status(FAN_ID, level=40, temp="27.5", rh="63"))
+        await self.bridge.fanreg_step()
+        self.assertEqual(conn.written[-1], f"2|0|32527|{FAN_ID}|45".encode())
+        self.assertEqual(fan.snapshot()["state"]["fanreg"]["reason"], "zu feucht")
+        n = len(conn.written)
+        conn.on_data(status(FAN_ID, level=45, temp="27.5", rh="63"))
+        await self.bridge.fanreg_step()  # Mindestabstand
+        self.assertEqual(len(conn.written), n)
+        await self.bridge.vpd_step()  # VPD-Steuerung fasst rF-Max nicht an, solange die Regelung läuft
+        self.assertEqual(len(conn.written), n)
+        self.mono.t += br.FANREG_GAP_S
+        conn.on_data(status(FAN_ID, level=45, temp="27.5", rh="63"))
+        await self.bridge.fanreg_step()
+        self.assertEqual(conn.written[-1], f"2|0|32527|{FAN_ID}|50".encode())
+        # Aus → alte Grenzen und Stufe zurück
+        res = await self.bridge.local_command({"action": "fanreg", "device_key": FAN_ID, "params": {"on": False}})
+        self.assertTrue(res["ok"])
+        self.assertEqual(conn.written[-2], f"55|0|32527|{FAN_ID}|1|0,100|{before['rh_min']},{before['rh_max']}|0".encode())
+        self.assertEqual(conn.written[-1], f"2|0|32527|{FAN_ID}|40".encode())
+        self.assertIsNone(fan.fanreg_prev)
+        bad = await self.bridge.local_command({"action": "fanreg", "device_key": FAN_ID, "params": {"min": 10}})
+        self.assertFalse(bad["ok"])
+
     def at(self, hh, mm):  # Ortszeit Berlin im Winter = UTC+1
         return br.datetime(2026, 11, 15, hh - 1, mm, tzinfo=br.timezone.utc)
 
@@ -782,3 +817,36 @@ class OutdoorBridgeTest(unittest.IsolatedAsyncioTestCase):
 if __name__ == "__main__":
     logging.disable(logging.CRITICAL)
     unittest.main()
+
+
+class FanregDecideTest(unittest.TestCase):
+    OUT_DRY = {"temp": 21.5, "rh": 65.0}
+
+    def test_humid_and_outside_drier_goes_up(self):
+        self.assertEqual(br.fanreg_decide(27.5, 63, 1.2, self.OUT_DRY, 40, 25, 60), (45, "zu feucht"))
+        self.assertEqual(br.fanreg_decide(27.5, 63, 1.2, None, 40, 25, 60)[0], 45)  # ohne Außenwerte: annehmen, dass es hilft
+        self.assertEqual(br.fanreg_decide(27.5, 63, 1.2, self.OUT_DRY, 60, 25, 60)[0], 60)  # max hält
+
+    def test_outside_wetter_holds(self):
+        level, why = br.fanreg_decide(20.0, 60, 1.2, {"temp": 22.0, "rh": 90.0}, 40, 25, 60)
+        self.assertEqual(level, 40)
+        self.assertIn("hilft nicht", why)
+
+    def test_dry_goes_down_to_min(self):
+        self.assertEqual(br.fanreg_decide(26.0, 40, 1.2, self.OUT_DRY, 40, 25, 60), (35, "zu trocken"))
+        self.assertEqual(br.fanreg_decide(26.0, 40, 1.2, self.OUT_DRY, 25, 25, 60)[0], 25)
+
+    def test_in_band_holds_and_limits_clamp(self):
+        t = 26.0
+        rh = next(r for r in range(30, 90) if abs(br.mh.vpd(t, r) - 1.25) < 0.04)
+        self.assertEqual(br.fanreg_decide(t, rh, 1.2, self.OUT_DRY, 40, 25, 60), (40, "im Ziel"))
+        self.assertEqual(br.fanreg_decide(t, rh, 1.2, self.OUT_DRY, 80, 25, 60), (60, "Grenzen"))
+
+    def test_hot_and_outside_cooler_goes_up(self):
+        self.assertEqual(br.fanreg_decide(29.0, 45, 1.2, self.OUT_DRY, 40, 25, 60), (45, "zu warm"))
+
+    def test_check_fanreg(self):
+        self.assertEqual(br.check_fanreg({"on": True, "min": 25, "max": 60}), {"on": True, "min": 25, "max": 60})
+        self.assertIsNone(br.check_fanreg({"min": 20}))
+        self.assertIsNone(br.check_fanreg({"min": 58, "max": 60}))
+        self.assertIsNone(br.check_fanreg({"on": "ja"}))
