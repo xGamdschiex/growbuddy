@@ -619,6 +619,7 @@ class FanTuner:
         self.cost: float | None = None
         self.phase = "start"
         self.best: dict = {}  # gefundenes Optimum je Lichtzustand (an/aus) → Startpunkt nach dem Licht-Wechsel
+        self.checked_at: float | None = None  # letzte Bewertung (Monotonzeit)
 
     def add(self, t: float, vpd: float, temp_c: float, key: tuple) -> None:
         self.samples.append((t, vpd, temp_c, key))
@@ -666,6 +667,7 @@ class FanTuner:
                 return jump, "Licht gewechselt – zum letzten Optimum"
             return level, "Licht gewechselt – misst neu"
         vpd, temp, key = w
+        self.checked_at = t
         cost = fanreg_cost(vpd, temp, target)
         self.cost = round(cost, 3)
         prev = self.prev if self.prev and self.prev["key"] == key else None
@@ -733,6 +735,7 @@ class DeviceLink:
         self.fanreg_prev: dict | None = None
         self.fanreg_tuner = FanTuner()
         self.fanreg_info: dict | None = None
+        self.fanreg_last: dict | None = None  # letzte Stufen-Änderung {t, from, to, why, ok} für App/Display
         # VPD nicht haltbar: {"kind": "humid"|"dry", "since": Unix-Zeit}, erst nach VPD_ISSUE_S gemeldet
         self.vpd_issue: dict | None = None
         self._vpd_off: tuple[str, float] | None = None
@@ -1338,10 +1341,14 @@ class Bridge:
                 ok, err = False, "unknown device"
             else:
                 try:
-                    ok, err = await link.command(str(cmd.get("action")), int(cmd.get("value") or 0), cmd.get("params"))
+                    if cmd.get("action") == "fanreg":
+                        p = cmd.get("params") if isinstance(cmd.get("params"), dict) else {}
+                        ok, err = await self.set_fanreg(link, p)
+                    else:
+                        ok, err = await link.command(str(cmd.get("action")), int(cmd.get("value") or 0), cmd.get("params"))
                 except Exception as e:
                     ok, err = False, f"error ({type(e).__name__})"
-            shown = cmd.get("params") if cmd.get("action") in ("auto", "vpd", "timer", "ramp") else cmd.get("value")
+            shown = cmd.get("params") if cmd.get("action") in ("auto", "vpd", "timer", "ramp", "fanreg") else cmd.get("value")
             log.info("Befehl %s=%s an %s: %s", cmd.get("action"), json.dumps(shown, separators=(",", ":")),
                      link.ident.model if link else "?", "ok" if ok else err)
             self.acks.append({"id": cmd.get("id"), "ok": ok, "error": err})
@@ -1550,10 +1557,13 @@ class Bridge:
             nxt = max(tuner.hold_until, (tuner.changed_at or now) + FANREG_CYCLE_S) - now
             link.fanreg_info = {"reason": why, "phase": tuner.phase, "vpd": round(vpd_now, 2), "score": tuner.cost,
                                 "vpd_max": vpd_reachable(st.temp_c, out),
+                                "checked_t": None if tuner.checked_at is None else int(time.time() - (now - tuner.checked_at)),
+                                "last": link.fanreg_last,
                                 "next_s": int(max(0, nxt)) if want == st.level else 0}
             if want == st.level:
                 continue
             ok, err = await link.command("level", want)
+            link.fanreg_last = {"t": int(time.time()), "from": st.level, "to": want, "why": why, "ok": ok}
             log.info("Lüfterregelung: innen %.1f °C %.0f %% (VPD %.2f, Ziel %s, Bewertung %s), außen %s → Stufe %s → %s (%s): %s",
                      st.temp_c, st.rh, vpd_now, "–" if link.vpd_min is None else f"{link.vpd_min:.2f}",
                      "–" if tuner.cost is None else f"{tuner.cost:.3f}",

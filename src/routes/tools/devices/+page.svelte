@@ -115,6 +115,21 @@
 		return d.online && d.linked && d.caps.auto && !dev.error && dev.bridge?.online === true && dev.bridge.pausedS === 0;
 	}
 
+	async function toggleFanreg(d: DeviceInfo) {
+		const fr = d.fanReg;
+		if (!fr) return;
+		hapticLight();
+		const res = await devicesStore.sendFanreg(d.key, !fr.on, fr.min, fr.max);
+		if (res.ok) {
+			hapticSuccess();
+			toastStore.success(tr(fr.on ? 'devices.fanreg_off_ok' : 'devices.fanreg_on_ok'));
+		} else if (res.reason !== 'superseded') {
+			hapticError();
+			const key = res.reason ? REASONS[res.reason] : undefined;
+			toastStore.warning(tr('devices.cmd_failed', { reason: key ? tr(key) : (res.reason ?? '?') }));
+		}
+	}
+
 	async function saveAuto(d: DeviceInfo) {
 		if (!autoDraft) return;
 		hapticLight();
@@ -297,18 +312,33 @@
 			{#if d.kind === 'fan' && d.rpm !== null}
 				<p class="text-xs text-gb-text-muted">{tr('devices.rpm', { rpm: d.rpm })}</p>
 			{/if}
-			{#if d.kind === 'fan' && d.fanReg?.on}
+			{#if d.kind === 'fan' && d.fanReg && d.caps.fanreg}
 				{@const fr = d.fanReg}
+				{@const frPending = !!dev.pending[pendingKey(d.key, 'fanreg')]}
 				<div class="rounded-lg bg-gb-surface-2 p-3 space-y-1">
-					<p class="text-sm font-medium">🌀 {tr('devices.fanreg_title', { min: fr.min, max: fr.max })}</p>
-					<p class="text-xs text-gb-text-muted">{tr(`devices.fanreg_phase_${fr.phase ?? 'start'}`)}{fr.reason ? ` · ${fr.reason}` : ''}</p>
-					<p class="text-xs text-gb-text-muted">
-						{#if fr.vpd !== null}VPD {fr.vpd.toFixed(2)} kPa{#if d.vpdMin !== null} · {tr('devices.fanreg_target', { t: d.vpdMin.toFixed(2) })}{/if}{/if}{#if fr.nextS !== null && fr.nextS > 0} · {tr('devices.fanreg_next', { min: Math.max(1, Math.round(fr.nextS / 60)) })}{/if}
-					</p>
-					{#if fr.vpdMax !== null}
-						<p class="text-xs {d.vpdMin !== null && fr.vpdMax < d.vpdMin ? 'text-gb-warning' : 'text-gb-text-muted'}">{tr('devices.fanreg_vpd_max', { v: fr.vpdMax.toFixed(2) })}{#if d.vpdMin !== null && fr.vpdMax < d.vpdMin} – {tr('devices.fanreg_unreachable')}{/if}</p>
+					<div class="flex items-center justify-between gap-2">
+						<p class="text-sm font-medium">🌀 {tr('devices.fanreg_title', { min: fr.min, max: fr.max })}</p>
+						<button type="button" role="switch" aria-checked={fr.on} aria-label={tr('devices.fanreg_title', { min: fr.min, max: fr.max })}
+							disabled={!canAuto(d) || frPending} onclick={() => toggleFanreg(d)}
+							class="relative w-12 h-7 rounded-full transition-colors disabled:opacity-50 shrink-0 {fr.on ? 'bg-gb-green' : 'bg-gb-surface'}">
+							<span class="absolute top-1 w-5 h-5 rounded-full bg-white transition-all {fr.on ? 'left-6' : 'left-1'}"></span>
+						</button>
+					</div>
+					{#if fr.on}
+						<p class="text-xs text-gb-text-muted">{tr(`devices.fanreg_phase_${fr.phase ?? 'start'}`)}{fr.reason ? ` · ${fr.reason}` : ''}</p>
+						<p class="text-xs text-gb-text-muted">
+							{#if fr.vpd !== null}VPD {fr.vpd.toFixed(2)} kPa{#if d.vpdMin !== null} · {tr('devices.fanreg_target', { t: d.vpdMin.toFixed(2) })}{/if}{/if}{#if fr.nextS !== null && fr.nextS > 0} · {tr('devices.fanreg_next', { min: Math.max(1, Math.round(fr.nextS / 60)) })}{/if}
+						</p>
+						{#if fr.last}
+							<p class="text-xs text-gb-text-muted">{tr('devices.fanreg_last', { time: new Date(fr.last.t * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }), from: fr.last.from, to: fr.last.to, why: fr.last.why })}</p>
+						{/if}
+						{#if fr.vpdMax !== null}
+							<p class="text-xs {d.vpdMin !== null && fr.vpdMax < d.vpdMin ? 'text-gb-warning' : 'text-gb-text-muted'}">{tr('devices.fanreg_vpd_max', { v: fr.vpdMax.toFixed(2) })}{#if d.vpdMin !== null && fr.vpdMax < d.vpdMin} – {tr('devices.fanreg_unreachable')}{/if}</p>
+						{/if}
+						<p class="text-[11px] text-gb-text-muted">{tr('devices.fanreg_hint')}</p>
+					{:else}
+						<p class="text-xs text-gb-text-muted">{tr('devices.fanreg_switch_hint', { min: fr.min, max: fr.max })}</p>
 					{/if}
-					<p class="text-[11px] text-gb-text-muted">{tr('devices.fanreg_hint')}</p>
 				</div>
 			{/if}
 			{#if d.kind === 'fan' && d.vpdIssue}

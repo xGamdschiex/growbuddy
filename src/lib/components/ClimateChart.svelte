@@ -10,7 +10,7 @@
 	import type { GrowState } from '$lib/stores/grow';
 	import { calcVPD } from '$lib/data/science';
 	import { CHART_COLORS } from '$lib/utils/chart-colors';
-	import { bandArea, climateAverages, darkBands, fillGaps, linePath, nearestIndex, stepPath, xAt, yAt, yDomain } from '$lib/utils/devices';
+	import { vpdReachable, bandArea, climateAverages, darkBands, fillGaps, linePath, nearestIndex, stepPath, xAt, yAt, yDomain } from '$lib/utils/devices';
 	import type { HistoryRange } from '$lib/utils/devices';
 	import { phaseBoundaries, phaseWindow } from '$lib/utils/phase';
 	import { bandAt } from '$lib/utils/climate-targets';
@@ -90,7 +90,12 @@
 		});
 		// Außenluft (nur °C / %rF): zweite Linie in eigener Farbe, gleiche Achse – Überschneidungen sieht man direkt
 		const outKey = metric === 'temp' ? 'out_temp_c' : metric === 'rh' ? 'out_rh' : null;
-		const outside = slots.map((p) => (outKey && typeof p?.[outKey] === 'number' ? (p[outKey] as number) : null));
+		// VPD: höchstens per Abluft erreichbar (Zelttemperatur mit absoluter Feuchte außen)
+		const outside = slots.map((p) => {
+			if (!p) return null;
+			if (metric === 'vpd') return p.temp_c !== null && typeof p.out_temp_c === 'number' && typeof p.out_rh === 'number' ? vpdReachable(p.temp_c, p.out_temp_c, p.out_rh, calcVPD) : null;
+			return outKey && typeof p[outKey] === 'number' ? (p[outKey] as number) : null;
+		});
 		const hasOutside = outside.some((v) => v !== null);
 		const lamp = slots.map((p) => p?.lamp_on ?? null);
 		// Optimalband je Zeitpunkt aus der Phase des Zelt-Grows – nur bei Licht (die Zielwerte gelten für die Lichtphase)
@@ -179,7 +184,7 @@
 				<span>{tr('devices.vpd_target_now', { target: chart.target.toFixed(2) })}</span>
 			{/if}
 			{#if hover !== null && hv !== null}
-				<span><span class="font-semibold" style="color: {m.color}">{hv.toFixed(m.digits)}{m.unit}</span>{#if ho !== null} · <span style="color: {CHART_COLORS.outdoor}">{tr('devices.outside_short')} {ho.toFixed(m.digits)}{m.unit}</span>{/if} · {shortRange ? '' : day(slotTime(hover)) + ' '}{clock(slotTime(hover))}{#if chart.slots[hover]?.lamp_on === false} · 🌙{:else if chart.slots[hover]?.lamp_on} · 💡 {chart.slots[hover]?.lamp_pct ?? ''}{chart.slots[hover]?.lamp_pct != null ? ' %' : ''}{/if}</span>
+				<span><span class="font-semibold" style="color: {m.color}">{hv.toFixed(m.digits)}{m.unit}</span>{#if ho !== null} · <span style="color: {CHART_COLORS.outdoor}">{tr(metric === 'vpd' ? 'devices.vpd_max_short' : 'devices.outside_short')} {ho.toFixed(m.digits)}{m.unit}</span>{/if} · {shortRange ? '' : day(slotTime(hover)) + ' '}{clock(slotTime(hover))}{#if chart.slots[hover]?.lamp_on === false} · 🌙{:else if chart.slots[hover]?.lamp_on} · 💡 {chart.slots[hover]?.lamp_pct ?? ''}{chart.slots[hover]?.lamp_pct != null ? ' %' : ''}{/if}</span>
 			{/if}
 		</div>
 		<svg viewBox="0 0 {BOX.width} {BOX.height}" class="w-full select-none touch-none" style="height: {BOX.height}px"
@@ -214,7 +219,7 @@
 			<span class="flex items-center gap-3">
 				{#if chart.outPath}
 					<span class="flex items-center gap-1"><span class="inline-block w-3 h-0.5 rounded" style="background: {m.color}"></span>{tr('devices.tent_short')}</span>
-					<span class="flex items-center gap-1"><span class="inline-block w-3 h-0.5 rounded" style="background: {CHART_COLORS.outdoor}"></span>{tr('devices.outside_short')}</span>
+					<span class="flex items-center gap-1"><span class="inline-block w-3 h-0.5 rounded" style="background: {CHART_COLORS.outdoor}"></span>{tr(metric === 'vpd' ? 'devices.vpd_max_short' : 'devices.outside_short')}</span>
 				{/if}
 				{#if chart.band}
 					<span class="flex items-center gap-1"><span class="inline-block w-3 h-3 rounded-sm" style="background: {CHART_COLORS.vpd}; opacity: 0.35"></span>{tr('devices.optimal_band')}</span>

@@ -144,6 +144,17 @@ export function darkBands(lampOn: (boolean | null | undefined)[], box: ChartBox)
 }
 
 /** Mittelwerte Temperatur / rF / VPD über die vorhandenen Messpunkte (VPD je Punkt, dann gemittelt). */
+/** Absolute Feuchte in g/m³ (Magnus) */
+export function absHumidity(tempC: number, rh: number): number {
+	return (6.112 * Math.exp((17.67 * tempC) / (tempC + 243.5)) * rh * 2.1674) / (273.15 + tempC);
+}
+
+/** Höchster VPD, den Abluft erreichen kann: Zelttemperatur mit der absoluten Feuchte der Außenluft (wie Bridge vpd_reachable). */
+export function vpdReachable(tempIn: number, outTemp: number, outRh: number, vpdOf: (t: number, rh: number) => number): number {
+	const rh = Math.min(100, (absHumidity(outTemp, outRh) / absHumidity(tempIn, 100)) * 100);
+	return vpdOf(tempIn, rh);
+}
+
 export function climateAverages(points: HistoryPoint[], vpdOf: (t: number, rh: number) => number): { temp: number | null; rh: number | null; vpd: number | null } {
 	const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
 	const temps = points.map((p) => p.temp_c).filter((v): v is number => v !== null && Number.isFinite(v));

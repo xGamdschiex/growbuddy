@@ -111,7 +111,9 @@ def caps(model: str) -> dict[str, bool]:
     """Was die App für dieses Modell anbieten darf."""
     ok = VERIFIED.get(model.upper(), frozenset())
     return {"power": "power" in ok, "level": "level" in ok, "auto": "auto" in ok, "vpd": "vpd" in ok,
-            "timer": "timer" in ok, "ramp": "ramp" in ok}
+            "timer": "timer" in ok, "ramp": "ramp" in ok,
+            # Lüfterregelung der Bridge nutzt nur Stufe + Automatik-Grenzen (beide am Gerät bestätigt)
+            "fanreg": "level" in ok and "auto" in ok}
 
 
 def check_ramp(cfg: object) -> dict[str, int] | None:

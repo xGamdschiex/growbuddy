@@ -13,7 +13,7 @@ import { writable, get } from 'svelte/store';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { bridgeOnline, historyWindow, type HistoryPoint, type HistoryRange } from '$lib/utils/devices';
 
-export type DeviceAction = 'power' | 'level' | 'auto' | 'vpd' | 'timer' | 'ramp';
+export type DeviceAction = 'power' | 'level' | 'auto' | 'vpd' | 'timer' | 'ramp' | 'fanreg';
 
 /** Sonnenauf-/-untergang: Dauer je 0–120 min (0 = aus), Ziel-Helligkeit 10–100 %. Die Bridge fährt die Rampen. */
 export interface RampCfg {
@@ -84,7 +84,7 @@ export interface DeviceInfo {
 	min: number;
 	max: number;
 	/** Was die Bridge für dieses Modell freigibt (nur am echten Gerät bestätigte Befehle) */
-	caps: { power: boolean; level: boolean; auto: boolean; vpd: boolean; timer: boolean; ramp: boolean };
+	caps: { power: boolean; level: boolean; auto: boolean; vpd: boolean; timer: boolean; ramp: boolean; fanreg: boolean };
 	/** Lampe: Sonnenauf-/-untergang + Ziel-Helligkeit */
 	rampCfg: RampCfg | null;
 	/** VPD-Steuerung (Bridge führt rF-Max nach): Ziel-Minimum in kPa, null = aus */
@@ -94,7 +94,9 @@ export interface DeviceInfo {
 	/** VPD-Ziel führt der Pi automatisch nach Phase (Kurve, max. 0,05 kPa/Tag); end/endT = wohin die Rampe läuft */
 	vpdAuto: { on: boolean; target: number | null; end: number | null; endT: number | null; floor: number | null; ramp: Partial<Record<'seedling' | 'veg' | 'bloom', number>> | null } | null;
 	/** Lüfterregelung der Bridge (Sweet-Spot-Suche zwischen min und max); null = Gerät kann es nicht */
-	fanReg: { on: boolean; min: number; max: number; reason: string | null; phase: string | null; vpd: number | null; score: number | null; nextS: number | null; vpdMax: number | null } | null;
+	fanReg: { on: boolean; min: number; max: number; reason: string | null; phase: string | null; vpd: number | null; score: number | null; nextS: number | null; vpdMax: number | null;
+		/** letzte Bewertung (Unix-s) und letzte Stufen-Änderung */
+		checkedT: number | null; last: { t: number; from: number; to: number; why: string } | null } | null;
 	/** Lampen-Zeitschaltung in Ortszeit (die Lampe meldet sie nicht selbst zurück) */
 	timerCfg: TimerCfg | null;
 	/** Zuletzt gesetzte Automatik-Grenzen (Gerät meldet sie nicht selbst zurück) */
@@ -302,6 +304,7 @@ function mapDevice(raw: any, bridgeUp: boolean): DeviceInfo {
 			vpd: st.caps?.vpd === true,
 			timer: st.caps?.timer === true,
 			ramp: st.caps?.ramp === true,
+			fanreg: st.caps?.fanreg === true,
 		},
 		autoCfg: parseAuto(st.auto_cfg),
 		vpdMin: num(st.vpd_min),
@@ -315,7 +318,10 @@ function mapDevice(raw: any, bridgeUp: boolean): DeviceInfo {
 			? { on: st.fanreg.on === true, min: st.fanreg.min, max: st.fanreg.max,
 				reason: typeof st.fanreg.reason === 'string' ? st.fanreg.reason.slice(0, 80) : null,
 				phase: typeof st.fanreg.phase === 'string' ? st.fanreg.phase : null,
-				vpd: num(st.fanreg.vpd), score: num(st.fanreg.score), nextS: num(st.fanreg.next_s), vpdMax: num(st.fanreg.vpd_max) }
+				vpd: num(st.fanreg.vpd), score: num(st.fanreg.score), nextS: num(st.fanreg.next_s), vpdMax: num(st.fanreg.vpd_max), checkedT: num(st.fanreg.checked_t),
+				last: st.fanreg.last && typeof st.fanreg.last.t === 'number' && typeof st.fanreg.last.from === 'number' && typeof st.fanreg.last.to === 'number'
+					? { t: st.fanreg.last.t, from: st.fanreg.last.from, to: st.fanreg.last.to, why: typeof st.fanreg.last.why === 'string' ? st.fanreg.last.why.slice(0, 80) : '' }
+					: null }
 			: null,
 		vpdIssue: (st.vpd_issue?.kind === 'humid' || st.vpd_issue?.kind === 'dry') && typeof st.vpd_issue?.since === 'number' ? { kind: st.vpd_issue.kind, since: st.vpd_issue.since } : null,
 		timerCfg: parseTimer(st.timer_cfg),
@@ -605,6 +611,12 @@ function createDevicesStore() {
 				p_device_key: deviceKey,
 				p_vpd_min: vpdMin === null ? null : Math.round(vpdMin * 100) / 100,
 			});
+		},
+
+		/** Lüfterregelung des Pi (Sweet-Spot-Suche zwischen min und max) an/aus. Braucht SQL v1.7.12. */
+		sendFanreg(deviceKey: string, on: boolean, min: number, max: number): Promise<CommandResult> {
+			if (!(min >= 25 && max <= 100 && min <= max - 5)) return Promise.resolve({ ok: false, reason: 'invalid limits' });
+			return enqueue(deviceKey, 'fanreg', on ? 1 : 0, 'client_fanreg', { p_device_key: deviceKey, p_on: on, p_min: min, p_max: max });
 		},
 
 		/** Lampen-Zeitschaltung: Start in Ortszeit ("HH:MM"), Lichtdauer in Minuten. */

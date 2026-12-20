@@ -99,9 +99,9 @@ class CodecTest(unittest.TestCase):
         self.assertTrue(mh.cmd_level("fan", "32527", FAN_ID, 0).endswith(b"|25"))
 
     def test_only_side_effect_free_actions_are_enabled(self):
-        self.assertEqual(mh.caps("MZF002"), {"power": False, "level": True, "auto": True, "vpd": True, "timer": False, "ramp": False})  # Stufe/Grenzen: Automatik bleibt an
-        self.assertEqual(mh.caps("MARS"), {"power": False, "level": False, "auto": False, "vpd": False, "timer": True, "ramp": True})  # Dimmen würde die Zeitschaltung abschalten
-        self.assertEqual(mh.caps("UNBEKANNT"), {"power": False, "level": False, "auto": False, "vpd": False, "timer": False, "ramp": False})
+        self.assertEqual(mh.caps("MZF002"), {"power": False, "level": True, "auto": True, "vpd": True, "timer": False, "ramp": False, "fanreg": True})  # Stufe/Grenzen: Automatik bleibt an
+        self.assertEqual(mh.caps("MARS"), {"power": False, "level": False, "auto": False, "vpd": False, "timer": True, "ramp": True, "fanreg": False})  # Dimmen würde die Zeitschaltung abschalten
+        self.assertEqual(mh.caps("UNBEKANNT"), {"power": False, "level": False, "auto": False, "vpd": False, "timer": False, "ramp": False, "fanreg": False})
 
     def test_parse_fan_status(self):
         st = mh.parse_status(status(FAN_ID, on=0, level=35, temp="22", rh="58.9", rpm=0).decode())
@@ -334,7 +334,7 @@ class LinkTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("passwort", blob)
         state = self.fan.snapshot(3)["state"]
         self.assertEqual((state["mode"], state["auto"], state["rpm"], state["fw"], state["clock_skew_s"]), ("auto", True, 1620, "1.8", 3))
-        self.assertEqual(self.lamp.snapshot()["state"]["caps"], {"power": False, "level": False, "auto": False, "vpd": False, "timer": True, "ramp": True})
+        self.assertEqual(self.lamp.snapshot()["state"]["caps"], {"power": False, "level": False, "auto": False, "vpd": False, "timer": True, "ramp": True, "fanreg": False})
 
     async def test_debug_log_is_redacted(self):
         with self.assertLogs("bridge", level="DEBUG") as logs:
@@ -482,6 +482,15 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.backend.conns[FAN].on_data(status(FAN_ID, temp=str(t56), rh="60"))
         await self.bridge.vpd_step()  # −1 % → sofort senken
         self.assertEqual(fan.auto_cfg["rh_max"], 56)
+
+    async def test_fanreg_cloud_command(self):
+        await self.connect_all()
+        fan = self.bridge.links[FAN_ID]
+        await self.bridge.run_commands([{"id": "c1", "device_key": FAN_ID, "action": "fanreg", "value": 0, "params": {"on": True, "min": 30, "max": 55}}])
+        self.assertEqual(self.bridge.acks[-1], {"id": "c1", "ok": True, "error": None})
+        self.assertEqual(fan.fanreg, {"on": True, "min": 30, "max": 55})
+        await self.bridge.run_commands([{"id": "c2", "device_key": FAN_ID, "action": "fanreg", "value": 0, "params": {"on": True, "min": 10, "max": 55}}])
+        self.assertEqual(self.bridge.acks[-1]["ok"], False)
 
     async def test_fanreg_flow(self):
         await self.connect_all()

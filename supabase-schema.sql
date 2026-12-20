@@ -2067,3 +2067,31 @@ begin
   return v_out;
 end;
 $$;
+
+
+-- ═══ v1.7.12: Lüfterregelung aus der App schalten ═══════════════════════
+-- Neue Befehlsart 'fanreg' {on, min, max}; die Bridge führt sie aus (Sweet-Spot-Suche zwischen min und max).
+-- Löscht nichts.
+alter table device_commands drop constraint if exists device_commands_action_check;
+alter table device_commands add constraint device_commands_action_check
+  check (action in ('power', 'level', 'auto', 'vpd', 'timer', 'ramp', 'fanreg'));
+
+create or replace function public.client_fanreg(p_client text, p_device_key text, p_on boolean, p_min integer, p_max integer)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_bridge uuid := public.device_client_bridge(p_client);
+begin
+  if p_on is null or p_min is null or p_max is null or p_min < 25 or p_max > 100 or p_min > p_max - 5 then
+    raise exception 'invalid limits';
+  end if;
+  return public.device_enqueue(v_bridge, p_device_key, 'fanreg',
+    jsonb_build_object('on', p_on, 'min', p_min, 'max', p_max));
+end;
+$$;
+
+revoke execute on function public.client_fanreg(text, text, boolean, integer, integer) from public, anon, authenticated;
+grant execute on function public.client_fanreg(text, text, boolean, integer, integer) to anon, authenticated;

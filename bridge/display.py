@@ -737,6 +737,9 @@ class App:
                 hint += f" · mind. {va['floor']:.2f}"
         if fr:
             hint = f"Regelung {fr.get('min')}–{fr.get('max')} % · {fr.get('reason') or 'startet'}"
+            last = fr.get("last") if isinstance(fr.get("last"), dict) else None
+            if last and isinstance(last.get("t"), (int, float)):
+                hint += f" · zuletzt {time.strftime('%H:%M', time.localtime(last['t']))} {last.get('from')}→{last.get('to')} %"
         self.bottom_row(d, x0, "fan", dr != base, send, hint)
 
     def auto_row(self, d, x0, y, base, dr, kind) -> None:

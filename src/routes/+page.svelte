@@ -16,6 +16,8 @@
 	import type { DevicesState } from '$lib/stores/devices';
 	import { calcVPD } from '$lib/data/science';
 	import ClimateChart from '$lib/components/ClimateChart.svelte';
+	import { vpdReachable } from '$lib/utils/devices';
+	import { CHART_COLORS } from '$lib/utils/chart-colors';
 
 	let tr = $state<(key: string, params?: Record<string, string | number>) => string>((k) => k);
 	let storeVal: any = $state({ grows: [] });
@@ -57,6 +59,9 @@
 
 	let showCheckin = $state(false);
 
+	function clockOf(s: number): string {
+		return new Date(s * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+	}
 	function openCheckin() { showCheckin = true; }
 	function closeCheckin() { showCheckin = false; }
 </script>
@@ -145,27 +150,49 @@
 					{dev.bridge.online && !dev.error ? tr('home.tent_online') : tr('home.tent_offline')}
 				</span>
 			</div>
+			{@const o = dev.bridge.outdoor}
+			{@const oT = o && o.temp !== null ? o.temp : null}
+			{@const oRh = o && o.rh !== null ? o.rh : null}
+			{@const vMax = fan?.fanReg?.vpdMax ?? (tc !== null && oT !== null && oRh !== null ? vpdReachable(tc, oT, oRh, calcVPD) : null)}
 			<div class="grid grid-cols-3 gap-2 text-center">
 				<div>
 					<p class="text-xl font-bold tabular-nums text-gb-warning">{tc !== null ? tc.toFixed(1) : '–'}<span class="text-xs font-medium">°C</span></p>
 					<p class="text-[11px] text-gb-text-muted">{tr('devices.metric_temp')}</p>
+					{#if oT !== null}<p class="text-[11px] tabular-nums" style="color: {CHART_COLORS.outdoor}">{tr('devices.outside_short')} {oT.toFixed(1)} °C</p>{/if}
 				</div>
 				<div>
 					<p class="text-xl font-bold tabular-nums text-gb-info">{rh !== null ? rh.toFixed(1) : '–'}<span class="text-xs font-medium">%</span></p>
 					<p class="text-[11px] text-gb-text-muted">{tr('devices.metric_rh')}</p>
+					{#if oRh !== null}<p class="text-[11px] tabular-nums" style="color: {CHART_COLORS.outdoor}">{tr('devices.outside_short')} {oRh.toFixed(0)} %</p>{/if}
 				</div>
 				<div>
 					<p class="text-xl font-bold tabular-nums">{vpd !== null ? vpd.toFixed(2) : '–'}<span class="text-xs font-medium"> kPa</span></p>
-					<p class="text-[11px] text-gb-text-muted">VPD</p>
+					<p class="text-[11px] text-gb-text-muted">VPD{fan?.vpdMin != null ? ` · ${tr('devices.fanreg_target', { t: fan.vpdMin.toFixed(2) })}` : ''}</p>
+					{#if vMax !== null}<p class="text-[11px] tabular-nums" style="color: {CHART_COLORS.outdoor}">{tr('devices.vpd_max_short')} {vMax.toFixed(2)}</p>{/if}
 				</div>
 			</div>
-			{#if dev.bridge.outdoor && (dev.bridge.outdoor.temp !== null || dev.bridge.outdoor.rh !== null)}
-				{@const o = dev.bridge.outdoor}
-				<p class="text-[11px] text-gb-text-muted mt-2">🌤️ Außen {o.temp !== null ? `${o.temp.toFixed(1)} °C` : '–'} · {o.rh !== null ? `${o.rh.toFixed(0)} %` : '–'}{o.bat !== null && o.bat < 15 ? ` · 🔋 ${o.bat} %` : ''}</p>
+			{#if o?.bat != null && o.bat < 15}
+				<p class="text-[11px] text-gb-warning mt-1">🔋 {tr('devices.outside_short')}: {o.bat} %</p>
+			{/if}
+			{#if fan?.fanReg?.on}
+				{@const fr = fan.fanReg}
+				<div class="mt-2 rounded-lg bg-gb-surface-2 px-2.5 py-1.5 text-[11px] text-gb-text-muted space-y-0.5">
+					<p><span class="text-gb-text font-medium">🌀 {tr('devices.fanreg_title', { min: fr.min, max: fr.max })}</span> · {tr(`devices.fanreg_phase_${fr.phase ?? 'start'}`)}</p>
+					{#if fr.last}
+						<p>{tr('devices.fanreg_last', { time: clockOf(fr.last.t), from: fr.last.from, to: fr.last.to, why: fr.last.why })}</p>
+					{:else if fr.checkedT !== null}
+						<p>{tr('devices.fanreg_checked', { time: clockOf(fr.checkedT) })}</p>
+					{/if}
+					{#if fr.nextS !== null && fr.nextS > 0}
+						<p>{tr('devices.fanreg_next_at', { time: clockOf(Math.floor(Date.now() / 1000) + fr.nextS), min: Math.max(1, Math.round(fr.nextS / 60)) })}</p>
+					{:else if fr.reason}
+						<p>{fr.reason}</p>
+					{/if}
+				</div>
 			{/if}
 			<p class="text-[11px] text-gb-text-muted mt-2 truncate">
 				{#if lamp?.online}💡 {lamp.on ? `${tr('devices.on')} ${lamp.level ?? '–'} %` : tr('devices.off')}{/if}
-				{#if fan?.online} · 🌀 {fan.level ?? '–'} % · {fan.on ? `${fan.rpm ?? '–'} U/min` : tr('devices.fan_idle')}{#if fan.fanReg?.on} · {tr('devices.fanreg_short')}{/if}{/if}
+				{#if fan?.online} · 🌀 {fan.level ?? '–'} % · {fan.on ? `${fan.rpm ?? '–'} U/min` : tr('devices.fan_idle')}{#if fan.fanReg?.on}{` · ${tr('devices.fanreg_short')}`}{/if}{/if}
 			</p>
 			{@const tentGrow = active.find((g) => g.id === linkedGrowId(dev, active.map((x) => x.id)))}
 			{#if tentGrow}

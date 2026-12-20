@@ -13,7 +13,7 @@
 	import { growClimateStats } from '$lib/utils/grow-climate';
 	import { calcVPD } from '$lib/data/science';
 	import { CHART_COLORS } from '$lib/utils/chart-colors';
-	import { bandArea, darkBands, fillGaps, linePath, stepPath, yDomain } from '$lib/utils/devices';
+	import { vpdReachable, bandArea, darkBands, fillGaps, linePath, stepPath, yDomain } from '$lib/utils/devices';
 	import { bandAt } from '$lib/utils/climate-targets';
 
 	type Tr = (key: string, params?: Record<string, string | number>) => string;
@@ -130,7 +130,12 @@
 		const targets = metric === 'vpd' ? slots.map((p) => (typeof p?.vpd_target === 'number' ? p.vpd_target : null)) : [];
 		// Außenluft (nur °C / %rF) als zweite Linie
 		const outKey = metric === 'temp' ? 'out_temp_c' : metric === 'rh' ? 'out_rh' : null;
-		const outside = slots.map((p) => (outKey && typeof p?.[outKey] === 'number' ? (p[outKey] as number) : null));
+		// VPD: höchstens per Abluft erreichbar (Zelttemperatur mit absoluter Feuchte außen)
+		const outside = slots.map((p) => {
+			if (!p) return null;
+			if (metric === 'vpd') return p.temp_c !== null && typeof p.out_temp_c === 'number' && typeof p.out_rh === 'number' ? vpdReachable(p.temp_c, p.out_temp_c, p.out_rh, calcVPD) : null;
+			return outKey && typeof p[outKey] === 'number' ? (p[outKey] as number) : null;
+		});
 		const hasOutside = outside.some((v) => v !== null);
 		const domain = yDomain([...values, ...outside, ...bands.flatMap((b) => (b ? [b[0], b[1]] : [])), ...targets]);
 		// Hell/Dunkel nur bei Raster ≤ 2 h sinnvoll (gröber verschmiert die 4–12-h-Dunkelphasen)
@@ -209,7 +214,7 @@
 					<span class="flex items-center gap-3">
 						{#if chart.outPath}
 							<span class="flex items-center gap-1"><span class="inline-block w-3 h-0.5 rounded" style="background: {m.color}"></span>{tr('devices.tent_short')}</span>
-							<span class="flex items-center gap-1"><span class="inline-block w-3 h-0.5 rounded" style="background: {CHART_COLORS.outdoor}"></span>{tr('devices.outside_short')}</span>
+							<span class="flex items-center gap-1"><span class="inline-block w-3 h-0.5 rounded" style="background: {CHART_COLORS.outdoor}"></span>{tr(metric === 'vpd' ? 'devices.vpd_max_short' : 'devices.outside_short')}</span>
 						{/if}
 						{#if chart.band}
 							<span class="flex items-center gap-1"><span class="inline-block w-3 h-3 rounded-sm" style="background: {CHART_COLORS.vpd}; opacity: 0.35"></span>{tr('devices.optimal_band')}</span>
