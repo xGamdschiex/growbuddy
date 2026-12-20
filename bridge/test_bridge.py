@@ -726,6 +726,50 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.bridge.sync_once(), br.SYNC_FAST_S)
 
 
+
+class OutdoorBridgeTest(unittest.IsolatedAsyncioTestCase):
+    """Außensensor: eintragen über die lokale Schnittstelle, Werte aus Werbepaketen, Bind Key nie im Status/Log."""
+
+    MAC = "A4:C1:38:77:B1:A2"
+    KEY = "b853075158487ca39a5b5ea9c5acfd1f"
+    MI_TH = bytes.fromhex("58585b0507a2b17738c1a40ddca004e9817c01000099ac4742")
+
+    async def asyncSetUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        cfg = br.Config(path=br.Path(self.tmp.name) / "config.json", supabase_url="x", anon_key="y", token="t" * 40)
+        self.bridge = br.Bridge(cfg, FakeCloud(), FakeBackend([]), br.Buffer(":memory:"), FakeMono())
+
+    async def asyncTearDown(self):
+        self.tmp.cleanup()
+
+    async def test_configure_and_read(self):
+        with self.assertLogs("bridge", level="INFO") as logs:
+            res = await self.bridge.local_command({"action": "outdoor", "params": {"mac": self.MAC.lower(), "key": self.KEY}})
+            self.assertEqual(res, {"ok": True, "error": None})
+            self.bridge.on_adv(self.MAC, {"0000fe95-0000-1000-8000-00805f9b34fb": self.MI_TH}, -50)
+        self.assertNotIn(self.KEY, "\n".join(logs.output))
+        view = self.bridge.outdoor_view()
+        self.assertEqual((view["temp"], view["rh"], view["rssi"]), (21.5, 50.0, -50))
+        self.assertNotIn(self.KEY, json.dumps(self.bridge.local_status()))
+        self.assertNotIn(self.KEY, json.dumps(self.bridge.info()))
+        # Einstellung überlebt einen Neustart
+        again = br.Bridge(self.bridge.cfg, FakeCloud(), FakeBackend([]), br.Buffer(":memory:"), FakeMono())
+        self.assertEqual(again.outdoor_cfg, {"mac": self.MAC, "key": self.KEY})
+
+    async def test_other_devices_and_wrong_key_ignored(self):
+        await self.bridge.local_command({"action": "outdoor", "params": {"mac": self.MAC, "key": "00" * 16}})
+        self.bridge.on_adv(self.MAC, {"0000fe95-0000-1000-8000-00805f9b34fb": self.MI_TH}, -50)
+        self.bridge.on_adv("11:22:33:44:55:66", {"0000fe95-0000-1000-8000-00805f9b34fb": self.MI_TH}, -50)
+        self.assertIsNone(self.bridge.outdoor_view())
+
+    async def test_invalid_and_remove(self):
+        self.assertEqual((await self.bridge.local_command({"action": "outdoor", "params": {"mac": "x"}}))["ok"], False)
+        await self.bridge.local_command({"action": "outdoor", "params": {"mac": self.MAC}})
+        self.assertEqual(self.bridge.outdoor_cfg, {"mac": self.MAC, "key": None})
+        await self.bridge.local_command({"action": "outdoor", "params": {"mac": None}})
+        self.assertIsNone(self.bridge.outdoor_cfg)
+
 if __name__ == "__main__":
     logging.disable(logging.CRITICAL)
     unittest.main()

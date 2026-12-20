@@ -159,6 +159,10 @@
 					<p class="text-[11px] text-gb-text-muted">VPD</p>
 				</div>
 			</div>
+			{#if dev.bridge.outdoor && (dev.bridge.outdoor.temp !== null || dev.bridge.outdoor.rh !== null)}
+				{@const o = dev.bridge.outdoor}
+				<p class="text-[11px] text-gb-text-muted mt-2">🌤️ Außen {o.temp !== null ? `${o.temp.toFixed(1)} °C` : '–'} · {o.rh !== null ? `${o.rh.toFixed(0)} %` : '–'}{o.bat !== null && o.bat < 15 ? ` · 🔋 ${o.bat} %` : ''}</p>
+			{/if}
 			<p class="text-[11px] text-gb-text-muted mt-2 truncate">
 				{#if lamp?.online}💡 {lamp.on ? `${tr('devices.on')} ${lamp.level ?? '–'} %` : tr('devices.off')}{/if}
 				{#if fan?.online} · 🌀 {fan.level ?? '–'} % · {fan.on ? `${fan.rpm ?? '–'} U/min` : tr('devices.fan_idle')}{/if}

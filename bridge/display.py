@@ -488,6 +488,10 @@ class App:
         }
 
         title, detail = grow_line(card, now)
+        out = (st or {}).get("outdoor")  # Außensensor (passiv von der Bridge mitgelesen)
+        if isinstance(out, dict) and (out.get("temp") is not None or out.get("rh") is not None):
+            parts = [f"{out['temp']:.1f} °C" if out.get("temp") is not None else None, f"{out['rh']:.0f} %" if out.get("rh") is not None else None]
+            detail = f"Außen {' · '.join(p for p in parts if p)}" + (f"  |  {detail}" if detail else "")
         d.text((10, TOP + 1), fit(d, title, F["sb"], W - 20), font=F["sb"], fill=C["fg"] if card else C["mut"])
         d.text((10, TOP + 18), fit(d, detail, F["xs"], W - 20), font=F["xs"], fill=C["mut"])
 

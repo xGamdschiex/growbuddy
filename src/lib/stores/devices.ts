@@ -115,6 +115,8 @@ export interface BridgeInfo {
 	buffered: number | null;
 	/** Geheimes ntfy-Thema für Alarme aufs Handy (null = aus) */
 	ntfy: string | null;
+	/** Außensensor (passiv mitgelesen von der Bridge, v1.7.9) – null, wenn keiner/zu alt */
+	outdoor: { temp: number | null; rh: number | null; bat: number | null; ageS: number | null } | null;
 }
 
 export interface PendingCommand {
@@ -376,6 +378,9 @@ function createDevicesStore() {
 				pausedS: pauseUntil !== null && pauseUntil > now ? Math.ceil(pauseUntil - now) : 0,
 				buffered: num(b.info?.buffered),
 				ntfy: typeof b.info?.ntfy === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(b.info.ntfy) ? b.info.ntfy : null,
+				outdoor: b.info?.outdoor && typeof b.info.outdoor === 'object'
+					? { temp: num(b.info.outdoor.temp), rh: num(b.info.outdoor.rh), bat: num(b.info.outdoor.bat), ageS: num(b.info.outdoor.age_s) }
+					: null,
 			};
 			devices = (Array.isArray(data.devices) ? data.devices : []).map((d: any) => mapDevice(d, online));
 		}

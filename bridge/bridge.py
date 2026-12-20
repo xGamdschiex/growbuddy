@@ -29,6 +29,7 @@ import random
 import secrets
 import signal
 import sqlite3
+import struct
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -76,9 +77,251 @@ VPD_MIN_GAP_S = 300.0  # frühestens so oft wird rF-Max neu an den Lüfter gesch
 VPD_AUTO_S = 300.0  # so oft wird das VPD-Ziel nach Phase nachgeführt
 GROW_CARD_S = 120.0  # so oft holt die Bridge die Grow-Kurzinfo
 VPD_RAISE_MIN = 2  # rF-Max erst anheben, wenn das Ziel mindestens so viel höher liegt (Hysterese)
+OUTDOOR_STEP_S = 5.0  # Außensensor: Mitlesen an/aus prüfen
+OUTDOOR_STALE_S = 1800.0  # älter = Außenwert nicht mehr anzeigen
 
 MEAN_KEYS = ("temp_c", "rh", "fan_rpm")
 LAST_KEYS = ("fan_pct", "lamp_pct", "lamp_on", "vpd_target")  # vpd_target: gültiges VPD-Ziel (Graph zeigt, was wann galt)
+
+
+
+# ─── Außensensor: passiv mitlesen (MiBeacon verschlüsselt / BTHome v2 / pvvx 0x181A) ──────────────────
+# Ohne Verbindung, nur aus Werbepaketen. MiBeacon (Xiaomi-Originalfirmware) liefert Werte erst, wenn der Sensor in
+# Xiaomi Home verknüpft ist, und dann AES-CCM-verschlüsselt → Bind Key nötig. AES in reinem Python (keine Krypto-
+# Bibliothek in der venv; ein paar Pakete pro Minute). Der Bind Key wird nie protokolliert oder in Status/Info gezeigt.
+
+UUID_MIBEACON = "0000fe95-0000-1000-8000-00805f9b34fb"
+UUID_BTHOME = "0000fcd2-0000-1000-8000-00805f9b34fb"
+UUID_ENV = "0000181a-0000-1000-8000-00805f9b34fb"
+
+# ─── AES-128 (FIPS-197), nur Verschlüsseln – mehr braucht CCM nicht ─────────
+
+_SBOX = [0] * 256
+_RCON = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1B, 0x36]
+
+
+def _xtime(a: int) -> int:
+    a <<= 1
+    return (a ^ 0x1B) & 0xFF if a & 0x100 else a
+
+
+def _init_sbox() -> None:
+    p = q = 1
+    while True:
+        # p · 3, q / 3 im GF(2^8)
+        p = p ^ ((p << 1) & 0xFF) ^ (0x1B if p & 0x80 else 0)
+        q ^= q << 1
+        q ^= q << 2
+        q ^= q << 4
+        q &= 0xFF
+        if q & 0x80:
+            q ^= 0x09
+        x = q ^ ((q << 1 | q >> 7) & 0xFF) ^ ((q << 2 | q >> 6) & 0xFF) ^ ((q << 3 | q >> 5) & 0xFF) ^ ((q << 4 | q >> 4) & 0xFF)
+        _SBOX[p] = x ^ 0x63
+        if p == 1:
+            break
+    _SBOX[0] = 0x63
+
+
+_init_sbox()
+
+
+def _expand_key(key: bytes) -> list[list[int]]:
+    w = [list(key[i:i + 4]) for i in range(0, 16, 4)]
+    for i in range(4, 44):
+        t = list(w[i - 1])
+        if i % 4 == 0:
+            t = t[1:] + t[:1]
+            t = [_SBOX[b] for b in t]
+            t[0] ^= _RCON[i // 4 - 1]
+        w.append([w[i - 4][j] ^ t[j] for j in range(4)])
+    return [sum(w[r * 4:r * 4 + 4], []) for r in range(11)]
+
+
+def aes128_encrypt_block(key: bytes, block: bytes) -> bytes:
+    rk = _expand_key(key)
+    s = [block[i] ^ rk[0][i] for i in range(16)]
+    for rnd in range(1, 11):
+        s = [_SBOX[b] for b in s]  # SubBytes
+        s = [s[(i + 4 * (i % 4)) % 16] for i in range(16)]  # ShiftRows (spaltenweise Ablage)
+        if rnd != 10:  # MixColumns
+            out = []
+            for c in range(4):
+                a = s[c * 4:c * 4 + 4]
+                t = a[0] ^ a[1] ^ a[2] ^ a[3]
+                out += [a[i] ^ t ^ _xtime(a[i] ^ a[(i + 1) % 4]) for i in range(4)]
+            s = out
+        s = [s[i] ^ rk[rnd][i] for i in range(16)]
+    return bytes(s)
+
+
+def ccm_decrypt(key: bytes, nonce: bytes, data: bytes, aad: bytes, tag: bytes) -> bytes | None:
+    """AES-CCM (RFC 3610) entschlüsseln + prüfen. None, wenn der Tag nicht passt (falscher Schlüssel)."""
+    L = 15 - len(nonce)
+    M = len(tag)
+    # Klartext über CTR
+    out = bytearray()
+    for i in range(0, len(data), 16):
+        ctr = bytes([L - 1]) + nonce + (i // 16 + 1).to_bytes(L, "big")
+        ks = aes128_encrypt_block(key, ctr)
+        out += bytes(a ^ b for a, b in zip(data[i:i + 16], ks))
+    plain = bytes(out)
+    # CBC-MAC
+    flags = (0x40 if aad else 0) | (((M - 2) // 2) << 3) | (L - 1)
+    b = bytes([flags]) + nonce + len(plain).to_bytes(L, "big")
+    x = aes128_encrypt_block(key, b)
+    blocks = b""
+    if aad:
+        a = len(aad).to_bytes(2, "big") + aad
+        blocks += a + b"\x00" * (-len(a) % 16)
+    blocks += plain + b"\x00" * (-len(plain) % 16)
+    for i in range(0, len(blocks), 16):
+        x = aes128_encrypt_block(key, bytes(p ^ q for p, q in zip(x, blocks[i:i + 16])))
+    s0 = aes128_encrypt_block(key, bytes([L - 1]) + nonce + (0).to_bytes(L, "big"))
+    mac = bytes(p ^ q for p, q in zip(x[:M], s0[:M]))
+    return plain if mac == tag else None
+
+
+# ─── Formate ──────────────────────────────────────────────────────────────
+
+
+def _mac_bytes(mac: str) -> bytes:
+    return bytes.fromhex(mac.replace(":", "").replace("-", ""))
+
+
+def _mi_objects(payload: bytes) -> dict[str, float]:
+    out: dict[str, float] = {}
+    i = 0
+    while i + 3 <= len(payload):
+        oid = int.from_bytes(payload[i:i + 2], "little")
+        ln = payload[i + 2]
+        v = payload[i + 3:i + 3 + ln]
+        i += 3 + ln
+        if len(v) != ln:
+            break
+        if oid == 0x1004 and ln == 2:
+            out["temp"] = struct.unpack("<h", v)[0] / 10
+        elif oid == 0x1006 and ln == 2:
+            out["rh"] = struct.unpack("<H", v)[0] / 10
+        elif oid == 0x100A and ln >= 1:
+            out["bat"] = v[0]
+        elif oid == 0x100D and ln == 4:
+            t, h = struct.unpack("<hH", v)
+            out["temp"], out["rh"] = t / 10, h / 10
+    return out
+
+
+def parse_mibeacon(data: bytes, mac: str, bindkey: bytes | None) -> dict[str, float] | None:
+    """MiBeacon v4/v5. None = kein Messwert im Paket (z. B. unverknüpft) oder Schlüssel fehlt/falsch."""
+    if len(data) < 5:
+        return None
+    fc = int.from_bytes(data[0:2], "little")
+    version = fc >> 12
+    encrypted, has_mac, has_cap, has_obj = fc & 0x08, fc & 0x10, fc & 0x20, fc & 0x40
+    if not has_obj:
+        return None
+    i = 5
+    mac_rev = _mac_bytes(mac)[::-1]
+    if has_mac:
+        if data[i:i + 6] != mac_rev:
+            return None  # Paket eines anderen Geräts
+        i += 6
+    if has_cap:
+        cap = data[i]
+        i += 1
+        if cap & 0x20:
+            i += 2  # I/O-Fähigkeit
+    if not encrypted:
+        return _mi_objects(data[i:]) or None
+    if version < 4 or bindkey is None or len(data) < i + 7:
+        return None
+    payload, ext, tag = data[i:-7], data[-7:-4], data[-4:]
+    nonce = mac_rev + data[2:4] + data[4:5] + ext
+    plain = ccm_decrypt(bindkey, nonce, payload, b"\x11", tag)
+    if plain is None:
+        return None
+    return _mi_objects(plain) or None
+
+
+# BTHome v2: Objekt-ID → (Länge, Schlüssel, Faktor, vorzeichenbehaftet)
+_BTHOME: dict[int, tuple[int, str | None, float, bool]] = {
+    0x00: (1, None, 1, False), 0x01: (1, "bat", 1, False), 0x02: (2, "temp", 0.01, True),
+    0x03: (2, "rh", 0.01, False), 0x0C: (2, "mv", 1, False), 0x2E: (1, "rh", 1, False),
+    0x45: (2, "temp", 0.1, True), 0x10: (1, None, 1, False), 0x11: (1, None, 1, False),
+}
+
+
+def parse_bthome(data: bytes) -> dict[str, float] | None:
+    if not data or data[0] & 0x01 or (data[0] >> 5) != 2:
+        return None  # verschlüsselt oder nicht v2
+    out: dict[str, float] = {}
+    i = 1
+    while i < len(data):
+        spec = _BTHOME.get(data[i])
+        if spec is None:
+            break  # unbekanntes Objekt → Rest nicht sicher lesbar
+        ln, key, fac, signed = spec
+        v = data[i + 1:i + 1 + ln]
+        if len(v) != ln:
+            break
+        i += 1 + ln
+        if key:
+            out[key] = round(int.from_bytes(v, "little", signed=signed) * fac, 2)
+    return out or None
+
+
+def parse_env(data: bytes, mac: str) -> dict[str, float] | None:
+    """0x181A: pvvx (15 Byte, little endian) oder atc1441 (13 Byte, big endian)."""
+    m = _mac_bytes(mac)
+    if len(data) >= 15 and data[0:6] == m[::-1]:
+        t, h, mv, bat = struct.unpack("<hHHB", data[6:13])
+        return {"temp": t / 100, "rh": h / 100, "mv": mv, "bat": bat}
+    if len(data) >= 13 and data[0:6] == m:
+        t, h, bat, mv = struct.unpack(">hBBH", data[6:12])
+        return {"temp": t / 10, "rh": h, "bat": bat, "mv": mv}
+    return None
+
+
+def parse_adv(service_data: dict[str, bytes], mac: str, bindkey: bytes | None) -> dict[str, float] | None:
+    for uuid, data in service_data.items():
+        u = uuid.lower()
+        if u == UUID_BTHOME:
+            r = parse_bthome(bytes(data))
+        elif u == UUID_ENV:
+            r = parse_env(bytes(data), mac)
+        elif u == UUID_MIBEACON:
+            r = parse_mibeacon(bytes(data), mac, bindkey)
+        else:
+            continue
+        if r:
+            return r
+    return None
+
+
+def plausible(v: dict[str, float]) -> dict[str, float]:
+    """Unsinnige Werte verwerfen (−40…60 °C, 0…100 % rF)."""
+    out = dict(v)
+    if "temp" in out and not -40 <= out["temp"] <= 60:
+        out.pop("temp")
+    if "rh" in out and not 0 <= out["rh"] <= 100:
+        out.pop("rh")
+    return out
+
+
+def check_outdoor(raw: Any) -> dict | None:
+    """Einstellung {mac, key?} prüfen. key = 32 Hex-Zeichen (Bind Key) oder None."""
+    if not isinstance(raw, dict):
+        return None
+    mac = str(raw.get("mac") or "").upper()
+    parts = mac.split(":")
+    if len(parts) != 6 or not all(len(p) == 2 and all(c in "0123456789ABCDEF" for c in p) for p in parts):
+        return None
+    key = raw.get("key")
+    if key is not None:
+        key = str(key).strip().lower()
+        if len(key) != 32 or any(c not in "0123456789abcdef" for c in key):
+            return None
+    return {"mac": mac, "key": key}
 
 
 # ─── Konfiguration ───────────────────────────────────────────────────────
@@ -274,6 +517,14 @@ class BleakBackend:
             if name.startswith(mh.NAME_PREFIX):
                 out.append(Found(name=name, address=dev.address, rssi=adv.rssi, handle=dev))
         return out
+
+    async def listen(self, on_adv: Callable[[str, dict, int | None], None]) -> Any:
+        """Passiv mitlesen (Außensensor): Werbepakete aller Geräte an on_adv. Rückgabe: Scanner (stop() beendet)."""
+        from bleak import BleakScanner
+
+        scanner = BleakScanner(detection_callback=lambda d, a: on_adv(d.address, dict(a.service_data), a.rssi))
+        await scanner.start()
+        return scanner
 
     async def connect(self, found: Found, on_data: Callable[[bytes], None], on_disconnect: Callable[[], None]) -> BleakConn:
         from bleak import BleakClient
@@ -707,6 +958,10 @@ class Bridge:
         self.grow_card: dict | None = None  # Kurzinfo des Zelt-Grows aus der App (letztes Gießen, EC)
         self._card_warned = False
         self._card_seen_at: float | None = None
+        self.outdoor_cfg: dict | None = check_outdoor(self._settings().get("_outdoor"))
+        self.outdoor: dict | None = None  # letzte Außenwerte {temp, rh, bat, mv, rssi, t}
+        self._outdoor_scanner: Any = None
+        self._ble_busy = False  # Bridge sucht/verbindet gerade → passives Mitlesen kurz aus (BlueZ: nie parallel)
 
     @property
     def paused(self) -> bool:
@@ -764,6 +1019,14 @@ class Bridge:
         await self._keep_clocks()
         if now < self._next_discovery and not any(not l.connected and now >= l.next_try for l in self.links.values()):
             return
+        self._ble_busy = True
+        try:
+            await self._outdoor_stop()
+            await self._discover_and_connect()
+        finally:
+            self._ble_busy = False
+
+    async def _discover_and_connect(self) -> None:
         try:
             async with self._ble_lock:
                 found = await self.backend.scan(8.0)
@@ -832,9 +1095,53 @@ class Bridge:
                 sample["lamp_pct"], sample["lamp_on"] = st.level, st.on
         self.agg.add(self._mono(), sample)
 
+    # ─── Außensensor (passiv) ─────────────────────────────────────────────
+    def outdoor_view(self) -> dict | None:
+        o = self.outdoor
+        if not o or time.time() - o["t"] > OUTDOOR_STALE_S:
+            return None
+        return {k: o.get(k) for k in ("temp", "rh", "bat", "mv", "rssi")} | {"age_s": int(time.time() - o["t"])}
+
+    def on_adv(self, address: str, service_data: dict, rssi: int | None) -> None:
+        cfg = self.outdoor_cfg
+        if cfg is None or address.upper() != cfg["mac"]:
+            return
+        key = bytes.fromhex(cfg["key"]) if cfg.get("key") else None
+        vals = parse_adv(service_data, cfg["mac"], key)
+        if not vals:
+            return
+        vals = plausible(vals)
+        if not vals:
+            return
+        first = self.outdoor is None
+        self.outdoor = {**(self.outdoor or {}), **vals, "rssi": rssi, "t": time.time()}
+        if first:
+            log.info("Außensensor liefert Werte (%s)", ", ".join(sorted(vals)))
+
+    async def _outdoor_stop(self) -> None:
+        sc, self._outdoor_scanner = self._outdoor_scanner, None
+        if sc is not None:
+            try:
+                await sc.stop()
+            except Exception as e:  # noqa: BLE001
+                log.debug("Außensensor: Stoppen (%s)", e)
+
+    async def outdoor_step(self) -> None:
+        """Passives Mitlesen an, solange ein Außensensor eingetragen ist und die Bridge nicht selbst sucht/verbindet."""
+        want = self.outdoor_cfg is not None and not self._ble_busy and hasattr(self.backend, "listen")
+        if want and self._outdoor_scanner is None:
+            try:
+                async with self._ble_lock:
+                    self._outdoor_scanner = await self.backend.listen(self.on_adv)
+            except Exception as e:  # noqa: BLE001
+                log.warning("Außensensor: Mitlesen nicht gestartet (%s: %s)", type(e).__name__, e)
+        elif not want and self._outdoor_scanner is not None:
+            await self._outdoor_stop()
+
     def info(self) -> dict:
         return {
             "v": VERSION,
+            "outdoor": self.outdoor_view(),
             "uptime_s": int(self._mono() - self._started),
             "paused": self.paused,
             "buffered": self.buffer.count(),
@@ -1242,6 +1549,7 @@ class Bridge:
             "cloud_age_s": None if self.cloud_ok_at is None else int(self._mono() - self.cloud_ok_at),
             "ntfy": self.notifier.topic if self.notifier is not None else None,
             "grow": self.grow_card,
+            "outdoor": self.outdoor_view(),
             "devices":[l.snapshot(self.clock_skew(l)) for l in self.links.values()],
         }
 
@@ -1260,6 +1568,31 @@ class Bridge:
     async def local_command(self, req: dict) -> dict:
         """Befehl vom Zelt-Display (lokal): gleiche Freigaben/Prüfungen wie Befehle aus der App."""
         action = str(req.get("action", ""))
+        if action == "outdoor":
+            # Außensensor eintragen {mac, key?} oder mit {mac: null} entfernen. Bind Key wird nie protokolliert.
+            p = req.get("params") if isinstance(req.get("params"), dict) else {}
+            if p.get("mac") is None:
+                self.outdoor_cfg, self.outdoor = None, None
+            else:
+                cfg = check_outdoor(p)
+                if cfg is None:
+                    return {"ok": False, "error": "invalid"}
+                self.outdoor_cfg, self.outdoor = cfg, None
+            data = self._settings()
+            if self.outdoor_cfg is None:
+                data.pop("_outdoor", None)
+            else:
+                data["_outdoor"] = self.outdoor_cfg
+            try:
+                tmp = self._settings_file.with_suffix(".tmp")
+                tmp.write_text(json.dumps(data), encoding="utf-8")
+                os.replace(tmp, self._settings_file)
+            except OSError as e:
+                return {"ok": False, "error": f"save ({e})"}
+            await self._outdoor_stop()  # mit neuer Einstellung neu starten
+            log.info("Außensensor %s%s", "entfernt" if self.outdoor_cfg is None else self.outdoor_cfg["mac"],
+                     "" if not self.outdoor_cfg else (" mit Bind Key" if self.outdoor_cfg.get("key") else " ohne Schlüssel"))
+            return {"ok": True, "error": None}
         if action == "ntfy_test":
             await self.push("GrowBuddy-Test", "Benachrichtigungen vom Zelt kommen an. ✓", "default", "seedling")
             return {"ok": self.notifier is not None, "error": None if self.notifier else "ntfy aus"}
@@ -1329,10 +1662,12 @@ class Bridge:
             self._loop("Messwerte", self.sample_step, SAMPLE_S),
             self._loop("Grow-Info", self.grow_card_step, GROW_CARD_S),
             self._loop("VPD-Automatik", self.vpd_auto_step, VPD_AUTO_S),
+            self._loop("Außensensor", self.outdoor_step, OUTDOOR_STEP_S),
             self._sync_loop(),
         )
 
     async def shutdown(self) -> None:
+        await self._outdoor_stop()
         for link in self.links.values():
             await link.close()
 
