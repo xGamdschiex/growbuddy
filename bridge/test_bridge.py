@@ -880,6 +880,14 @@ class FanTunerTest(unittest.TestCase):
     def test_limits_clamp(self):
         self.assertEqual(br.FanTuner().decide(0.0, 80, 25, 60, 1.2, 26.0, None), (60, "Grenzen"))
 
+    def test_vpd_reachable(self):
+        # außen 21,3 °C / 66 % ≈ 12,4 g/m³ → bei 27 °C im Zelt höchstens ~48 % rF
+        v = br.vpd_reachable(27.0, {"temp": 21.3, "rh": 66.0})
+        rh = br.abs_humidity(21.3, 66.0) / br.abs_humidity(27.0, 100.0) * 100
+        self.assertAlmostEqual(rh, 48, delta=1.5)
+        self.assertAlmostEqual(v, br.mh.vpd(27.0, rh), places=2)
+        self.assertIsNone(br.vpd_reachable(27.0, None))
+
     def test_check_fanreg(self):
         self.assertEqual(br.check_fanreg({"on": True, "min": 25, "max": 60}), {"on": True, "min": 25, "max": 60})
         self.assertIsNone(br.check_fanreg({"min": 20}))

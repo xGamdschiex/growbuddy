@@ -585,6 +585,8 @@ export const de: Record<string, string> = {
 	'devices.fanreg_next': 'nächste Prüfung in {min} min',
 	'devices.fanreg_hint': 'Der Pi ändert die Stufe in 5-%-Schritten, misst 10 min die Wirkung (VPD + Temperatur) und geht weiter oder zurück. Mehr Abluft kühlt auch – deshalb wird gemessen statt gerechnet. Stufe von Hand wird überschrieben.',
 	'devices.fanreg_auto_note': 'Lüfterregelung an: Gerät läuft im Dauerbetrieb, die Stufe stellt der Pi.',
+	'devices.fanreg_vpd_max': 'Mit Außenluft höchstens erreichbar: VPD {v} kPa',
+	'devices.fanreg_unreachable': 'Ziel mit Abluft allein nicht erreichbar',
 	'devices.fanreg_short': 'Regelung',
 	'devices.outside_short': 'Außen',
 	'devices.tent_short': 'Zelt',

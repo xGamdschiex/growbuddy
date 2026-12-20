@@ -94,7 +94,7 @@ export interface DeviceInfo {
 	/** VPD-Ziel führt der Pi automatisch nach Phase (Kurve, max. 0,05 kPa/Tag); end/endT = wohin die Rampe läuft */
 	vpdAuto: { on: boolean; target: number | null; end: number | null; endT: number | null; floor: number | null; ramp: Partial<Record<'seedling' | 'veg' | 'bloom', number>> | null } | null;
 	/** Lüfterregelung der Bridge (Sweet-Spot-Suche zwischen min und max); null = Gerät kann es nicht */
-	fanReg: { on: boolean; min: number; max: number; reason: string | null; phase: string | null; vpd: number | null; score: number | null; nextS: number | null } | null;
+	fanReg: { on: boolean; min: number; max: number; reason: string | null; phase: string | null; vpd: number | null; score: number | null; nextS: number | null; vpdMax: number | null } | null;
 	/** Lampen-Zeitschaltung in Ortszeit (die Lampe meldet sie nicht selbst zurück) */
 	timerCfg: TimerCfg | null;
 	/** Zuletzt gesetzte Automatik-Grenzen (Gerät meldet sie nicht selbst zurück) */
@@ -315,7 +315,7 @@ function mapDevice(raw: any, bridgeUp: boolean): DeviceInfo {
 			? { on: st.fanreg.on === true, min: st.fanreg.min, max: st.fanreg.max,
 				reason: typeof st.fanreg.reason === 'string' ? st.fanreg.reason.slice(0, 80) : null,
 				phase: typeof st.fanreg.phase === 'string' ? st.fanreg.phase : null,
-				vpd: num(st.fanreg.vpd), score: num(st.fanreg.score), nextS: num(st.fanreg.next_s) }
+				vpd: num(st.fanreg.vpd), score: num(st.fanreg.score), nextS: num(st.fanreg.next_s), vpdMax: num(st.fanreg.vpd_max) }
 			: null,
 		vpdIssue: (st.vpd_issue?.kind === 'humid' || st.vpd_issue?.kind === 'dry') && typeof st.vpd_issue?.since === 'number' ? { kind: st.vpd_issue.kind, since: st.vpd_issue.since } : null,
 		timerCfg: parseTimer(st.timer_cfg),

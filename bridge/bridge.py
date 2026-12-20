@@ -564,6 +564,15 @@ def abs_humidity(temp_c: float, rh: float) -> float:
     return 6.112 * math.exp(17.67 * temp_c / (temp_c + 243.5)) * rh * 2.1674 / (273.15 + temp_c)
 
 
+def vpd_reachable(temp_c: float, out: dict | None) -> float | None:
+    """Höchster VPD, den Abluft erreichen kann: Zeltluft mit der absoluten Feuchte der Außenluft (unendlich viel Luft,
+    keine Transpiration). Real bleibt es darunter, weil die Pflanzen Wasser nachliefern."""
+    if not out or out.get("temp") is None or out.get("rh") is None:
+        return None
+    rh = min(100.0, abs_humidity(out["temp"], out["rh"]) / abs_humidity(temp_c, 100.0) * 100)
+    return round(mh.vpd(temp_c, rh), 2)
+
+
 def check_fanreg(p: object, cur: dict | None = None) -> dict | None:
     """Einstellung der Lüfterregelung prüfen: {on, min, max}; min ≥ 25, max ≤ 100, mindestens 5 % Spanne."""
     if not isinstance(p, dict):
@@ -1540,6 +1549,7 @@ class Bridge:
             want, why = tuner.decide(now, st.level, fr["min"], fr["max"], link.vpd_min, st.temp_c, out)
             nxt = max(tuner.hold_until, (tuner.changed_at or now) + FANREG_CYCLE_S) - now
             link.fanreg_info = {"reason": why, "phase": tuner.phase, "vpd": round(vpd_now, 2), "score": tuner.cost,
+                                "vpd_max": vpd_reachable(st.temp_c, out),
                                 "next_s": int(max(0, nxt)) if want == st.level else 0}
             if want == st.level:
                 continue

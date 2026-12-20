@@ -305,6 +305,9 @@
 					<p class="text-xs text-gb-text-muted">
 						{#if fr.vpd !== null}VPD {fr.vpd.toFixed(2)} kPa{#if d.vpdMin !== null} · {tr('devices.fanreg_target', { t: d.vpdMin.toFixed(2) })}{/if}{/if}{#if fr.nextS !== null && fr.nextS > 0} · {tr('devices.fanreg_next', { min: Math.max(1, Math.round(fr.nextS / 60)) })}{/if}
 					</p>
+					{#if fr.vpdMax !== null}
+						<p class="text-xs {d.vpdMin !== null && fr.vpdMax < d.vpdMin ? 'text-gb-warning' : 'text-gb-text-muted'}">{tr('devices.fanreg_vpd_max', { v: fr.vpdMax.toFixed(2) })}{#if d.vpdMin !== null && fr.vpdMax < d.vpdMin} – {tr('devices.fanreg_unreachable')}{/if}</p>
+					{/if}
 					<p class="text-[11px] text-gb-text-muted">{tr('devices.fanreg_hint')}</p>
 				</div>
 			{/if}

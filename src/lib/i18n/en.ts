@@ -585,6 +585,8 @@ export const en: Record<string, string> = {
 	'devices.fanreg_next': 'next check in {min} min',
 	'devices.fanreg_hint': 'The Pi changes the speed in 5 % steps, measures the effect for 10 min (VPD + temperature) and continues or steps back. More exhaust also cools – so it measures instead of calculating. Manual speed is overridden.',
 	'devices.fanreg_auto_note': 'Fan control on: the fan runs continuously, the Pi sets the speed.',
+	'devices.fanreg_vpd_max': 'Best reachable with outside air: VPD {v} kPa',
+	'devices.fanreg_unreachable': 'target not reachable by exhaust alone',
 	'devices.fanreg_short': 'auto',
 	'devices.outside_short': 'Outside',
 	'devices.tent_short': 'Tent',
