@@ -43,7 +43,7 @@ const athenaProModule: LineModule = {
 		// Beispielhinweise — können künftig pro Woche erweitert werden.
 		const notes: string[] = [];
 		if (phase === 'Bloom' && (woche === 8 || woche === 9)) {
-			notes.push('Fade-Phase: Pulver runter, Fade-Booster aktiv');
+			notes.push('Fade-Phase: Pro Core raus, Fade rein – Pro Bloom bleibt auf Höchstwert');
 		}
 		return notes;
 	},
@@ -163,30 +163,24 @@ export const athenaPro: FeedLine = {
       cleanse_t1: 5, cleanse_t7: 13, hinweis: '',
     },
     {
-      // Flush v1.4.26 (Athena-konform + kontinuierlich): Die Reduktion steckt jetzt im
-      // FAKTOR (fmin/fmax sinken real), NICHT mehr in einer separaten ec/dosierungen-Rampe.
-      // → ec_soll = ec_ziel(3.0) × Faktor läuft STETIG vom Peak ab (kein Sprung über Peak),
-      //   und der angezeigte Faktor sinkt sichtbar. Pro Bloom/Core schrumpfen mit dem Faktor.
-      //   Fade-Booster (skaliert_mit_faktor:false) läuft GEGENLÄUFIG hoch (26 → 34 mL/10L).
-      //   Ca/Mg faden tag-genau weiter (immobil → Ca bleibt > 0).
-      // W8: Faktor 70 → 48 → EC 2.10 → 1.44 | Ca 95 → 78 | Mg 42 → 34
+      // v1.7.9 (Nutzer-Entscheidung 2026-12-20, nach Recherche): W8–W9 wie Athena – Pro Bloom bleibt auf
+      // Blüte-Höchstwert, Pro Core wird durch Fade (51 mL/10L) ersetzt, kein Herunterfahren auf Wasser.
+      // Studien: kurzes Spülen (≤ 2 Wochen) ändert Ertrag/Cannabinoide nicht, langer/vollständiger Entzug kostet
+      // Trockengewicht (Saloner/Sade/Bernstein 2024; Stemeroff 2017; HortScience 2025). Vorher: Faktor 70→16 %.
+      // Ca/Mg-Ziele sinken weiter tag-genau (Fade liefert selbst Calcium fürs Ripening).
       phase: 'Bloom', woche: 8, ec_ziel: 3.0, ph_min: 6.0, ph_max: 6.4,
-      fmin: 70, fmax: 48, ca_ziel: 95, mg_ziel: 42,
-      dosierungen: { grow: 0, bloom: 20.3, core: 12.2, fade: 26 },
+      fmin: 77, fmax: 77, ca_ziel: 95, mg_ziel: 42,
+      dosierungen: { grow: 0, bloom: 20.3, core: 0, fade: 51 },
       ca_ziel_end: 78, mg_ziel_end: 34,
-      dosierungen_end: { fade: 34 },
-      cleanse_t1: 8, cleanse_t7: 14, hinweis: '',
+      cleanse_t1: 5, cleanse_t7: 13, hinweis: '',
       kind: 'fade',
     },
     {
-      // W9 (Finish): Faktor 42 → 16 → EC 1.26 → 0.48 (Flush-Ende). Fade-Booster max (34 → 50).
-      // Ca endet bei 35 mg/L (nicht 0): Athena Fade liefert bewusst Calcium fürs Ripening.
       phase: 'Bloom', woche: 9, ec_ziel: 3.0, ph_min: 6.0, ph_max: 6.4,
-      fmin: 42, fmax: 16, ca_ziel: 65, mg_ziel: 30,
-      dosierungen: { grow: 0, bloom: 20.3, core: 12.2, fade: 34 },
+      fmin: 77, fmax: 77, ca_ziel: 65, mg_ziel: 30,
+      dosierungen: { grow: 0, bloom: 20.3, core: 0, fade: 51 },
       ca_ziel_end: 35, mg_ziel_end: 14,
-      dosierungen_end: { fade: 50 },
-      cleanse_t1: 13, cleanse_t7: 26, hinweis: '',
+      cleanse_t1: 5, cleanse_t7: 13, hinweis: '',
       kind: 'fade',
     },
   ],
@@ -194,7 +188,7 @@ export const athenaPro: FeedLine = {
   hinweise: [
     'Pulver immer einzeln einwiegen, nicht vormischen',
     'Cleanse-Dosierung steigt linear von T1 bis T7',
-    'Fade nur in Bloom W8-W9',
+    'Bloom W8-W9: Pro Core durch Fade ersetzt, Pro Bloom bleibt auf Höchstwert (kein Herunterfahren auf Wasser)',
   ],
 
   module: athenaProModule,

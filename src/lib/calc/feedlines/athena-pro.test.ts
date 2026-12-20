@@ -142,13 +142,16 @@ describe('Athena Pro — Flush-EC Regression (Lauri 2026-05-07)', () => {
 		expect(w9.ec_soll).toBeLessThanOrEqual(w8.ec_soll);
 	});
 
-	it('Bloom W9 EC-Soll <= 1.5 (Schema-Ziel: 0.5 am Ende)', () => {
+	// v1.7.9: kein Herunterfahren mehr (Nutzer-Entscheidung nach Recherche) – EC bleibt auf Blüte-Höchstwert
+	it('Bloom W9 EC-Soll = W7 (Höchstwert gehalten, steigt nicht)', () => {
+		const w7 = calculate(inputAthena({ phase: 'Bloom', woche: 7, tag: 7, faktor_modus: 'Auto', hat_ro: true }));
 		const w9 = calculate(inputAthena({ phase: 'Bloom', woche: 9, tag: 7, faktor_modus: 'Auto', hat_ro: true }));
-		expect(w9.ec_soll).toBeLessThanOrEqual(1.5);
+		expect(w9.ec_soll).toBeLessThanOrEqual(w7.ec_soll + 0.01);
+		expect(w9.ec_soll).toBeGreaterThan(w7.ec_soll * 0.7); // nur CalMag-Anteil sinkt (Ca-Ziel fadet), Dünger bleibt
 	});
 });
 
-describe('Athena Pro — Flush-Rampe (v1.4.26: Reduktion via Auto-Faktor, EC stetig)', () => {
+describe('Athena Pro — Spätblüte W8–W9 (v1.7.9: Höchstwert halten, Fade statt Core)', () => {
 	// Neuer Ansatz: ec_ziel konstant 3.0, der Auto-Faktor (fmin/fmax) sinkt im Flush real.
 	// → ec_soll = 3.0 × Faktor läuft STETIG vom Peak ab (kein Sprung), Faktor sinkt sichtbar.
 	// Fade-Booster (skaliert_mit_faktor:false) läuft gegenläufig hoch.
@@ -168,35 +171,20 @@ describe('Athena Pro — Flush-Rampe (v1.4.26: Reduktion via Auto-Faktor, EC ste
 		for (let i = 1; i < pts.length; i++) expect(pts[i]).toBeLessThanOrEqual(pts[i - 1] + 0.01);
 	});
 
-	it('Faktor sinkt im Flush real (nicht fix 100 %)', () => {
-		const w8t1 = calculate(inputAthena({ phase: 'Bloom', woche: 8, tag: 1, ...auto })).faktor_aktiv;
-		const w9t7 = calculate(inputAthena({ phase: 'Bloom', woche: 9, tag: 7, ...auto })).faktor_aktiv;
-		expect(w8t1).toBeLessThan(100);
-		expect(w9t7).toBeLessThan(w8t1);
-		expect(w9t7).toBeLessThan(30); // Flush-Ende deutlich runter
+	it('W8–W9: Faktor bleibt auf Blüte-Höchstwert (77 %), kein Flush auf Wasser', () => {
+		for (const [w, t] of [[8, 1], [8, 7], [9, 1], [9, 7]] as [number, number][]) {
+			expect(calculate(inputAthena({ phase: 'Bloom', woche: w, tag: t, ...auto })).faktor_auto).toBe(77);
+		}
 	});
 
-	it('Bloom W9 Tag 7: EC nahe Flush-Ende (~0.5 mS/cm)', () => {
-		const r = calculate(inputAthena({ phase: 'Bloom', woche: 9, tag: 7, ...auto }));
-		// Nährstoff-EC (ohne CalMag-Anteil, der eigene Ca/Mg-Ziele hat)
-		const naehr = r.ec_soll - calmagEC(r.calmag);
-		expect(naehr).toBeGreaterThan(0.3);
-		expect(naehr).toBeLessThan(0.7);
-	});
-
-	it('Pro Bloom + Core sinken im Flush mit dem Faktor', () => {
+	it('W8–W9: Pro Core raus, Pro Bloom bleibt, Fade 51 mL/10L (wie Athena)', () => {
 		const w8 = calculate(inputAthena({ phase: 'Bloom', woche: 8, tag: 1, ...auto }));
+		const w7 = calculate(inputAthena({ phase: 'Bloom', woche: 7, tag: 7, ...auto }));
+		expect(w8.core_g).toBe(0);
+		expect(w8.bloom_g).toBeCloseTo(w7.bloom_g, 1);
+		expect(w8.fade_mL).toBeGreaterThan(0);
 		const w9t7 = calculate(inputAthena({ phase: 'Bloom', woche: 9, tag: 7, ...auto }));
-		expect(w9t7.bloom_g).toBeLessThan(w8.bloom_g);
-		expect(w9t7.core_g).toBeLessThan(w8.core_g);
-	});
-
-	it('Fade-Booster läuft GEGENLÄUFIG hoch (über die Woche + W8 < W9)', () => {
-		const w8t1 = calculate(inputAthena({ phase: 'Bloom', woche: 8, tag: 1, ...auto }));
-		const w8t7 = calculate(inputAthena({ phase: 'Bloom', woche: 8, tag: 7, ...auto }));
-		const w9t7 = calculate(inputAthena({ phase: 'Bloom', woche: 9, tag: 7, ...auto }));
-		expect(w8t7.fade_mL).toBeGreaterThan(w8t1.fade_mL);
-		expect(w9t7.fade_mL).toBeGreaterThan(w8t7.fade_mL);
+		expect(w9t7.fade_mL).toBeCloseTo(w8.fade_mL, 1); // konstant, keine Rampe
 	});
 
 	it('Bloom W9: Ca fadet auf ~35 mg/L (nicht 0 — immobil, Athena Fade liefert Ca)', () => {

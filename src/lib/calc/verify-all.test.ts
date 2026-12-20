@@ -245,8 +245,10 @@ describe('Verify-All — Edge-Case: Bug-Reproduktion ohne kind-Markierung würde
 		const altBloom = altLogik.dosierungen.find(d => d.product.key === 'bloom');
 		// Mit total_weeks=12: W10 → Peak (W7) gehalten → viel Dünger + hohe EC.
 		const neuBloom = neuLogik.dosierungen.find(d => d.product.key === 'bloom');
-		expect(neuBloom!.menge_tank).toBeGreaterThan(altBloom!.menge_tank);
-		expect(altLogik.ec_soll).toBeLessThan(neuLogik.ec_soll);
+		// v1.7.9: Fade-Wochen halten den Höchstwert → Pro Bloom gleich, Unterschied ist Core (Peak) vs. Fade
+		expect(neuBloom!.menge_tank).toBeGreaterThanOrEqual(altBloom!.menge_tank);
+		expect(altLogik.schema.kind).toBe('fade');
+		expect(neuLogik.schema.kind).not.toBe('fade');
 	});
 });
 
