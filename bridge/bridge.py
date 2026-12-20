@@ -80,7 +80,7 @@ VPD_RAISE_MIN = 2  # rF-Max erst anheben, wenn das Ziel mindestens so viel höhe
 OUTDOOR_STEP_S = 5.0  # Außensensor: Mitlesen an/aus prüfen
 OUTDOOR_STALE_S = 1800.0  # älter = Außenwert nicht mehr anzeigen
 
-MEAN_KEYS = ("temp_c", "rh", "fan_rpm")
+MEAN_KEYS = ("temp_c", "rh", "fan_rpm", "out_temp_c", "out_rh")  # out_*: Außensensor (falls eingerichtet)
 LAST_KEYS = ("fan_pct", "lamp_pct", "lamp_on", "vpd_target")  # vpd_target: gültiges VPD-Ziel (Graph zeigt, was wann galt)
 
 
@@ -1093,6 +1093,9 @@ class Bridge:
                     sample["temp_c"], sample["rh"] = st.temp_c, st.rh
             else:
                 sample["lamp_pct"], sample["lamp_on"] = st.level, st.on
+        out = self.outdoor_view()
+        if out:
+            sample["out_temp_c"], sample["out_rh"] = out.get("temp"), out.get("rh")
         self.agg.add(self._mono(), sample)
 
     # ─── Außensensor (passiv) ─────────────────────────────────────────────

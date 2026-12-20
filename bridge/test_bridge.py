@@ -757,6 +757,15 @@ class OutdoorBridgeTest(unittest.IsolatedAsyncioTestCase):
         again = br.Bridge(self.bridge.cfg, FakeCloud(), FakeBackend([]), br.Buffer(":memory:"), FakeMono())
         self.assertEqual(again.outdoor_cfg, {"mac": self.MAC, "key": self.KEY})
 
+    async def test_outdoor_in_history(self):
+        await self.bridge.local_command({"action": "outdoor", "params": {"mac": self.MAC, "key": self.KEY}})
+        await self.bridge.sample_step()
+        self.assertEqual(len(self.bridge.agg._samples), 0)  # noch keine Werte → nichts im Verlauf
+        self.bridge.on_adv(self.MAC, {"0000fe95-0000-1000-8000-00805f9b34fb": self.MI_TH}, -50)
+        await self.bridge.sample_step()
+        sample = self.bridge.agg._samples[-1][1]
+        self.assertEqual((sample["out_temp_c"], sample["out_rh"]), (21.5, 50.0))
+
     async def test_other_devices_and_wrong_key_ignored(self):
         await self.bridge.local_command({"action": "outdoor", "params": {"mac": self.MAC, "key": "00" * 16}})
         self.bridge.on_adv(self.MAC, {"0000fe95-0000-1000-8000-00805f9b34fb": self.MI_TH}, -50)

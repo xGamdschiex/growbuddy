@@ -88,6 +88,10 @@
 			if (metric === 'rh') return p.rh;
 			return p.temp_c !== null && p.rh !== null ? calcVPD(p.temp_c, p.rh) : null;
 		});
+		// Außenluft (nur °C / %rF): zweite Linie in eigener Farbe, gleiche Achse – Überschneidungen sieht man direkt
+		const outKey = metric === 'temp' ? 'out_temp_c' : metric === 'rh' ? 'out_rh' : null;
+		const outside = slots.map((p) => (outKey && typeof p?.[outKey] === 'number' ? (p[outKey] as number) : null));
+		const hasOutside = outside.some((v) => v !== null);
 		const lamp = slots.map((p) => p?.lamp_on ?? null);
 		// Optimalband je Zeitpunkt aus der Phase des Zelt-Grows – nur bei Licht (die Zielwerte gelten für die Lichtphase)
 		const bounds = tentGrow ? phaseBoundaries(tentGrow, grows.checkins) : [];
@@ -107,10 +111,10 @@
 			const tail = hasHistory ? 1 : Math.max(1, Math.round(targets.length * 0.08));
 			for (let i = targets.length - tail; i < targets.length; i++) targets[i] = target;
 		}
-		const domain = yDomain([...values, ...bands.flatMap((b) => (b ? [b[0], b[1]] : [])), ...targets]);
+		const domain = yDomain([...values, ...outside, ...bands.flatMap((b) => (b ? [b[0], b[1]] : [])), ...targets]);
 		// Hell/Dunkel nur bei Raster ≤ 2 h sinnvoll (gröber verschmiert die Dunkelphasen)
 		const dark = hist.bucketS <= 7200 ? darkBands(lamp, BOX) : [];
-		return { values, lamp, slots, domain, path: domain ? linePath(values, domain, BOX) : '', dark, band: domain ? bandArea(bands, domain, BOX) : '', target, targetPath: domain && targets.length ? stepPath(targets, domain, BOX) : '' };
+		return { values, outside, lamp, slots, domain, path: domain ? linePath(values, domain, BOX) : '', outPath: domain && hasOutside ? linePath(outside, domain, BOX) : '', dark, band: domain ? bandArea(bands, domain, BOX) : '', target, targetPath: domain && targets.length ? stepPath(targets, domain, BOX) : '' };
 	});
 
 	function slotTime(i: number): number {
@@ -168,13 +172,14 @@
 		{@const m = METRICS[metric]}
 		{@const n = chart.values.length}
 		{@const hv = hover !== null ? chart.values[hover] : null}
+		{@const ho = hover !== null ? chart.outside[hover] : null}
 		<div class="flex items-baseline justify-between text-xs text-gb-text-muted">
 			<span>{chart.domain.max.toFixed(m.digits)}{m.unit}</span>
 			{#if chart.target !== null && (hover === null || hv === null)}
 				<span>{tr('devices.vpd_target_now', { target: chart.target.toFixed(2) })}</span>
 			{/if}
 			{#if hover !== null && hv !== null}
-				<span><span class="font-semibold" style="color: {m.color}">{hv.toFixed(m.digits)}{m.unit}</span> · {shortRange ? '' : day(slotTime(hover)) + ' '}{clock(slotTime(hover))}{#if chart.slots[hover]?.lamp_on === false} · 🌙{:else if chart.slots[hover]?.lamp_on} · 💡 {chart.slots[hover]?.lamp_pct ?? ''}{chart.slots[hover]?.lamp_pct != null ? ' %' : ''}{/if}</span>
+				<span><span class="font-semibold" style="color: {m.color}">{hv.toFixed(m.digits)}{m.unit}</span>{#if ho !== null} · <span style="color: {CHART_COLORS.outdoor}">{tr('devices.outside_short')} {ho.toFixed(m.digits)}{m.unit}</span>{/if} · {shortRange ? '' : day(slotTime(hover)) + ' '}{clock(slotTime(hover))}{#if chart.slots[hover]?.lamp_on === false} · 🌙{:else if chart.slots[hover]?.lamp_on} · 💡 {chart.slots[hover]?.lamp_pct ?? ''}{chart.slots[hover]?.lamp_pct != null ? ' %' : ''}{/if}</span>
 			{/if}
 		</div>
 		<svg viewBox="0 0 {BOX.width} {BOX.height}" class="w-full select-none touch-none" style="height: {BOX.height}px"
@@ -192,6 +197,9 @@
 			{/if}
 			<line x1={BOX.padX} x2={BOX.width - BOX.padX} y1={BOX.height - BOX.padBottom} y2={BOX.height - BOX.padBottom}
 				stroke="currentColor" class="text-gb-border" stroke-width="1" />
+			{#if chart.outPath}
+				<path d={chart.outPath} fill="none" stroke={CHART_COLORS.outdoor} stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.9" />
+			{/if}
 			<path d={chart.path} fill="none" stroke={m.color} stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
 			{#if hover !== null && hv !== null}
 				<line x1={xAt(hover, n, BOX)} x2={xAt(hover, n, BOX)} y1={BOX.padTop} y2={BOX.height - BOX.padBottom} stroke={m.color} stroke-width="1" opacity="0.4" />
@@ -204,6 +212,10 @@
 		<div class="flex items-center justify-between text-xs text-gb-text-muted">
 			<span>{chart.domain.min.toFixed(m.digits)}{m.unit}</span>
 			<span class="flex items-center gap-3">
+				{#if chart.outPath}
+					<span class="flex items-center gap-1"><span class="inline-block w-3 h-0.5 rounded" style="background: {m.color}"></span>{tr('devices.tent_short')}</span>
+					<span class="flex items-center gap-1"><span class="inline-block w-3 h-0.5 rounded" style="background: {CHART_COLORS.outdoor}"></span>{tr('devices.outside_short')}</span>
+				{/if}
 				{#if chart.band}
 					<span class="flex items-center gap-1"><span class="inline-block w-3 h-3 rounded-sm" style="background: {CHART_COLORS.vpd}; opacity: 0.35"></span>{tr('devices.optimal_band')}</span>
 				{/if}

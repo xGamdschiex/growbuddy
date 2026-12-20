@@ -128,11 +128,15 @@
 			p && (!fine || p.lamp_on === true) ? bandAt(metric, bounds, (h.fromS + i * h.bucketS) * 1000, va?.ramp ?? null) : null,
 		);
 		const targets = metric === 'vpd' ? slots.map((p) => (typeof p?.vpd_target === 'number' ? p.vpd_target : null)) : [];
-		const domain = yDomain([...values, ...bands.flatMap((b) => (b ? [b[0], b[1]] : [])), ...targets]);
+		// Außenluft (nur °C / %rF) als zweite Linie
+		const outKey = metric === 'temp' ? 'out_temp_c' : metric === 'rh' ? 'out_rh' : null;
+		const outside = slots.map((p) => (outKey && typeof p?.[outKey] === 'number' ? (p[outKey] as number) : null));
+		const hasOutside = outside.some((v) => v !== null);
+		const domain = yDomain([...values, ...outside, ...bands.flatMap((b) => (b ? [b[0], b[1]] : [])), ...targets]);
 		// Hell/Dunkel nur bei Raster ≤ 2 h sinnvoll (gröber verschmiert die 4–12-h-Dunkelphasen)
 		const dark = hist.bucketS <= 7200 ? darkBands(slots.map((p) => p?.lamp_on ?? null), BOX) : [];
 		return domain
-			? { domain, path: linePath(values, domain, BOX), dark, band: bandArea(bands, domain, BOX), target: stepPath(targets, domain, BOX) }
+			? { domain, path: linePath(values, domain, BOX), outPath: hasOutside ? linePath(outside, domain, BOX) : '', dark, band: bandArea(bands, domain, BOX), target: stepPath(targets, domain, BOX) }
 			: null;
 	});
 
@@ -194,12 +198,19 @@
 							<text x={xOf(b.start_ms) + 3} y={BOX.padTop + 8} font-size="8" class="fill-gb-text-muted">{b.phase}</text>
 						{/if}
 					{/each}
+					{#if chart.outPath}
+						<path d={chart.outPath} fill="none" stroke={CHART_COLORS.outdoor} stroke-width="1.3" stroke-linejoin="round" opacity="0.9" />
+					{/if}
 					<path d={chart.path} fill="none" stroke={m.color} stroke-width="1.6" stroke-linejoin="round" />
 				</svg>
 				{#if hist}<div class="flex justify-between text-[10px] text-gb-text-muted -mt-1"><span>{axisLabel(hist.fromS)}</span><span>{axisLabel(hist.toS)}</span></div>{/if}
 				<div class="flex items-center justify-between text-xs text-gb-text-muted">
 					<span>{chart.domain.min.toFixed(m.digits)}{m.unit}</span>
 					<span class="flex items-center gap-3">
+						{#if chart.outPath}
+							<span class="flex items-center gap-1"><span class="inline-block w-3 h-0.5 rounded" style="background: {m.color}"></span>{tr('devices.tent_short')}</span>
+							<span class="flex items-center gap-1"><span class="inline-block w-3 h-0.5 rounded" style="background: {CHART_COLORS.outdoor}"></span>{tr('devices.outside_short')}</span>
+						{/if}
 						{#if chart.band}
 							<span class="flex items-center gap-1"><span class="inline-block w-3 h-3 rounded-sm" style="background: {CHART_COLORS.vpd}; opacity: 0.35"></span>{tr('devices.optimal_band')}</span>
 						{/if}

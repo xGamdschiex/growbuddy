@@ -576,6 +576,8 @@ export const de: Record<string, string> = {
 	'checkin.phase_change_bloom': 'Mit diesem Check-in beginnt die Blüte: Der Pi hebt das VPD-Ziel langsam Richtung 1,2–1,5 kPa (höchstens 0,05 kPa pro Tag), das Optimalband wechselt auf 20–26 °C / 40–55 % rF.',
 	'checkin.phase_change_bloom_photo': 'Photoperiodische Sorte: Licht auf 12 h an / 12 h aus stellen (Tools → Geräte → Zeitschaltung).',
 	'checkin.phase_change_flush': 'Mit diesem Check-in beginnt der Flush: Das VPD-Ziel bleibt bei höchstens 1,4 kPa, Optimalband 18–24 °C / 35–50 % rF.',
+	'devices.outside_short': 'Außen',
+	'devices.tent_short': 'Zelt',
 	'devices.vpd_target_now': '- - Ziel jetzt {target} kPa',
 	'devices.dark_short': 'Lampe aus',
 	'devices.assign': 'Zielwerte von Grow',

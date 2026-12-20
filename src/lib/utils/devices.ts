@@ -15,6 +15,9 @@ export interface HistoryPoint {
 	lamp_on: boolean | null;
 	/** Gültiges VPD-Ziel in diesem Zeitraum (ab SQL v1.7.8; fehlt bei älteren Daten) */
 	vpd_target?: number | null;
+	/** Außensensor (ab SQL v1.7.11; null/fehlt = kein Außensensor) */
+	out_temp_c?: number | null;
+	out_rh?: number | null;
 }
 
 /** Die Bridge meldet sich spätestens alle 10 s; nach 90 s Funkstille gilt sie als offline. */
