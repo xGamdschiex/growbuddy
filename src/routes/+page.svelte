@@ -16,6 +16,7 @@
 	import type { DevicesState } from '$lib/stores/devices';
 	import { calcVPD } from '$lib/data/science';
 	import ClimateChart from '$lib/components/ClimateChart.svelte';
+	import FanTile from '$lib/components/FanTile.svelte';
 	import { vpdReachable } from '$lib/utils/devices';
 	import { CHART_COLORS } from '$lib/utils/chart-colors';
 
@@ -174,25 +175,12 @@
 			{#if o?.bat != null && o.bat < 15}
 				<p class="text-[11px] text-gb-warning mt-1">🔋 {tr('devices.outside_short')}: {o.bat} %</p>
 			{/if}
-			{#if fan?.fanReg?.on}
-				{@const fr = fan.fanReg}
-				<div class="mt-2 rounded-lg bg-gb-surface-2 px-2.5 py-1.5 text-[11px] text-gb-text-muted space-y-0.5">
-					<p><span class="text-gb-text font-medium">🌀 {tr('devices.fanreg_title', { min: fr.min, max: fr.max })}</span> · {tr(`devices.fanreg_phase_${fr.phase ?? 'start'}`)}</p>
-					{#if fr.last}
-						<p>{tr('devices.fanreg_last', { time: clockOf(fr.last.t), from: fr.last.from, to: fr.last.to, why: fr.last.why })}</p>
-					{:else if fr.checkedT !== null}
-						<p>{tr('devices.fanreg_checked', { time: clockOf(fr.checkedT) })}</p>
-					{/if}
-					{#if fr.nextS !== null && fr.nextS > 0}
-						<p>{tr('devices.fanreg_next_at', { time: clockOf(Math.floor(Date.now() / 1000) + fr.nextS), min: Math.max(1, Math.round(fr.nextS / 60)) })}</p>
-					{:else if fr.reason}
-						<p>{fr.reason}</p>
-					{/if}
-				</div>
+			{#if fan?.online}
+				<FanTile {fan} {tr} />
 			{/if}
 			<p class="text-[11px] text-gb-text-muted mt-2 truncate">
 				{#if lamp?.online}💡 {lamp.on ? `${tr('devices.on')} ${lamp.level ?? '–'} %` : tr('devices.off')}{/if}
-				{#if fan?.online} · 🌀 {fan.level ?? '–'} % · {fan.on ? `${fan.rpm ?? '–'} U/min` : tr('devices.fan_idle')}{#if fan.fanReg?.on}{` · ${tr('devices.fanreg_short')}`}{/if}{/if}
+				
 			</p>
 			{@const tentGrow = active.find((g) => g.id === linkedGrowId(dev, active.map((x) => x.id)))}
 			{#if tentGrow}
