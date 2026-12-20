@@ -95,6 +95,9 @@ FANREG_HOT_C = 28.0  # darüber zählt Wärme als Nachteil
 FANREG_VERY_HOT_C = 30.0  # darüber sofort mehr Abluft (wenn außen kühler), ohne Suche
 FANREG_COLD_C = 18.0  # darunter zählt Kälte als Nachteil
 FANREG_GAP_S = 180.0  # Mindestabstand der Notfall-Schritte
+# Außenluft ändert sich (Fenster auf/zu, Wetter) → Messung ungültig, neu ansetzen an der Schätzung
+FANREG_OUT_DT = 1.0  # °C
+FANREG_OUT_DAH = 0.8  # g/m³
 OUTDOOR_STEP_S = 5.0  # Außensensor: Mitlesen an/aus prüfen
 OUTDOOR_STALE_S = 1800.0  # älter = Außenwert nicht mehr anzeigen
 
@@ -633,10 +636,12 @@ class FanTuner:
     Ablauf: Stufe um 5 % ändern → 10 min warten → Mittel der letzten 5 min bewerten (fanreg_cost) →
     besser: weiter in dieselbe Richtung; schlechter: zurück und 30 min halten (Optimum), dann erneut prüfen;
     gleich gut: weniger Lüfter (wärmer, leiser, weniger Stress). Messungen über einen Licht-Wechsel werden verworfen.
+    Ändert sich die Außenluft spürbar (Fenster, Wetter), gilt keine alte Messung mehr: Sprung zur Schätzung, neu suchen.
     """
 
     def __init__(self) -> None:
-        self.samples: deque[tuple[float, float, float, tuple]] = deque(maxlen=60)  # (t, vpd, °C, Licht)
+        self.samples: deque[tuple] = deque(maxlen=60)  # (t, vpd, °C, Licht, außen °C, außen g/m³)
+        self.out_ref: tuple[float, float] | None = None  # Außenluft beim letzten Ansetzen
         self.changed_at: float | None = None
         self.prev: dict | None = None  # Bewertung vor der letzten Änderung: {cost, level, key}
         self.hold_until = -1e9
@@ -645,8 +650,24 @@ class FanTuner:
         self.best: dict = {}  # gefundenes Optimum je Lichtzustand (an/aus) → Startpunkt nach dem Licht-Wechsel
         self.checked_at: float | None = None  # letzte Bewertung (Monotonzeit)
 
-    def add(self, t: float, vpd: float, temp_c: float, key: tuple) -> None:
-        self.samples.append((t, vpd, temp_c, key))
+    def add(self, t: float, vpd: float, temp_c: float, key: tuple, out: dict | None = None) -> None:
+        o_t = o_ah = None
+        if out and out.get("temp") is not None and out.get("rh") is not None:
+            o_t, o_ah = out["temp"], abs_humidity(out["temp"], out["rh"])
+        self.samples.append((t, vpd, temp_c, key, o_t, o_ah))
+
+    def _out_now(self) -> tuple[float, float] | None:
+        """Letzter Außenwert (Sensorrauschen ~0,1 °C liegt weit unter den Schwellen)."""
+        for x in reversed(self.samples):
+            if x[4] is not None:
+                return x[4], x[5]
+        return None
+
+    def _outside_changed(self) -> bool:
+        cur = self._out_now()
+        if cur is None or self.out_ref is None:
+            return False
+        return abs(cur[0] - self.out_ref[0]) > FANREG_OUT_DT or abs(cur[1] - self.out_ref[1]) > FANREG_OUT_DAH
 
     def _window(self, t: float) -> tuple[float, float, tuple] | None:
         start = max(t - FANREG_WINDOW_S, (t if self.changed_at is None else self.changed_at) + FANREG_CYCLE_S - FANREG_WINDOW_S)
@@ -657,6 +678,7 @@ class FanTuner:
 
     def _moved(self, t: float) -> None:
         self.changed_at = t
+        self.out_ref = self._out_now()
 
     def decide(self, t: float, level: int, lo: int, hi: int, target: float | None,
                temp_now: float, out: dict | None, hint: int | None = None) -> tuple[int, str]:
@@ -676,6 +698,12 @@ class FanTuner:
             self._moved(t)
             self.phase = "measure"
             return level, "misst"
+        if self._outside_changed():
+            self.prev, self.phase, self.hold_until = None, "measure", -1e9
+            self._moved(t)
+            if hint is not None and lo <= hint <= hi and abs(hint - level) >= FANREG_STEP_PCT:
+                return hint, "Außenluft geändert (Fenster?) – zur Schätzung"
+            return level, "Außenluft geändert (Fenster?) – misst neu"
         if t < self.hold_until:
             self.phase = "hold"
             return level, "Optimum gefunden – hält"
@@ -1579,7 +1607,7 @@ class Bridge:
             lamp = next((l.status for l in self.links.values() if l.ident.kind == "lamp" and l.fresh), None)
             key = (lamp.on, lamp.level) if lamp else (None, None)
             tuner = link.fanreg_tuner
-            tuner.add(now, vpd_now, st.temp_c, key)
+            tuner.add(now, vpd_now, st.temp_c, key, out)
             guess = best_level(st.temp_c, st.rh, out, st.level, fr["min"], fr["max"], link.vpd_min)
             want, why = tuner.decide(now, st.level, fr["min"], fr["max"], link.vpd_min, st.temp_c, out,
                                      None if guess is None else guess["level"])

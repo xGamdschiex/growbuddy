@@ -905,6 +905,34 @@ class FanTunerTest(unittest.TestCase):
         self.assertIsNone(br.vpd_at_level(25.0, 60.0, None, 40, 60))
         self.assertIsNone(br.best_level(25.0, 60.0, out, 0, 25, 60, 1.2))
 
+    def test_window_opened_resets_and_jumps_to_estimate(self):
+        tuner = br.FanTuner()
+        warm = {"temp": 21.5, "rh": 60.0}
+        cold = {"temp": 12.0, "rh": 70.0}  # Fenster auf, Winter
+        for i in range(5):
+            tuner.add(i * 60.0, 0.9, 26.0, (True, 60), warm)
+            tuner.decide(i * 60.0, 50, 25, 60, 1.2, 26.0, warm, hint=50)
+        tuner.hold_until = 1e9  # selbst ein gehaltenes Optimum wird verworfen
+        for i in range(5, 8):
+            tuner.add(i * 60.0, 0.9, 25.0, (True, 60), cold)
+            level, why = tuner.decide(i * 60.0, 50, 25, 60, 1.2, 25.0, cold, hint=30)
+            if level != 50:
+                break
+        self.assertEqual(level, 30)
+        self.assertIn("Fenster", why)
+        self.assertIsNone(tuner.prev)
+        # danach Referenz = neue Außenluft → keine Dauer-Resets
+        tuner.add(9 * 60.0, 0.9, 25.0, (True, 60), cold)
+        self.assertFalse(tuner._outside_changed())
+
+    def test_small_outside_drift_keeps_search(self):
+        tuner = br.FanTuner()
+        for i in range(12):
+            out = {"temp": 21.5 + i * 0.05, "rh": 60.0}
+            tuner.add(i * 60.0, 0.9, 26.0, (True, 60), out)
+            level, why = tuner.decide(i * 60.0, 50, 25, 60, 1.2, 26.0, out)
+            self.assertNotIn("Fenster", why)
+
     def test_hint_sets_first_direction(self):
         tuner = br.FanTuner()
         for i in range(11):
