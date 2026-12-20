@@ -493,22 +493,22 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res, {"ok": True, "error": None})
         self.assertEqual(conn.written[-1], f"55|0|32527|{FAN_ID}|1|0,100|20,22|0".encode())  # Dauerlauf
         self.assertEqual(fan.fanreg_prev, {"auto": before, "level": 40})
-        # zu feucht (VPD ~0,95 < 1,2), außen trockener → +5 %
+        # zu feucht (VPD ~0,95 < 1,2): erst messen (10 min), dann mehr Abluft probieren
         self.bridge.outdoor = {"temp": 21.5, "rh": 65.0, "t": time.time()}
+        n = len(conn.written)
+        for _ in range(10):
+            conn.on_data(status(FAN_ID, level=40, temp="27.5", rh="63"))
+            await self.bridge.fanreg_step()
+            self.mono.t += 60
+        self.assertEqual(len(conn.written), n)
+        self.assertEqual(fan.snapshot()["state"]["fanreg"]["phase"], "measure")
+        await self.bridge.vpd_step()  # VPD-Steuerung fasst rF-Max nicht an, solange die Regelung läuft
+        self.assertEqual(len(conn.written), n)
         conn.on_data(status(FAN_ID, level=40, temp="27.5", rh="63"))
         await self.bridge.fanreg_step()
         self.assertEqual(conn.written[-1], f"2|0|32527|{FAN_ID}|45".encode())
-        self.assertEqual(fan.snapshot()["state"]["fanreg"]["reason"], "zu feucht")
-        n = len(conn.written)
-        conn.on_data(status(FAN_ID, level=45, temp="27.5", rh="63"))
-        await self.bridge.fanreg_step()  # Mindestabstand
-        self.assertEqual(len(conn.written), n)
-        await self.bridge.vpd_step()  # VPD-Steuerung fasst rF-Max nicht an, solange die Regelung läuft
-        self.assertEqual(len(conn.written), n)
-        self.mono.t += br.FANREG_GAP_S
-        conn.on_data(status(FAN_ID, level=45, temp="27.5", rh="63"))
-        await self.bridge.fanreg_step()
-        self.assertEqual(conn.written[-1], f"2|0|32527|{FAN_ID}|50".encode())
+        state = fan.snapshot()["state"]["fanreg"]
+        self.assertEqual((state["phase"], state["reason"]), ("search", "zu feucht/warm – mehr Abluft probieren"))
         # Aus → alte Grenzen und Stufe zurück
         res = await self.bridge.local_command({"action": "fanreg", "device_key": FAN_ID, "params": {"on": False}})
         self.assertTrue(res["ok"])
@@ -819,31 +819,66 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class FanregDecideTest(unittest.TestCase):
-    OUT_DRY = {"temp": 21.5, "rh": 65.0}
+class FanTunerTest(unittest.TestCase):
+    """Sweet-Spot-Suche gegen ein einfaches Zeltmodell: Abluft f senkt Temperatur und Feuchte je ~1/f."""
 
-    def test_humid_and_outside_drier_goes_up(self):
-        self.assertEqual(br.fanreg_decide(27.5, 63, 1.2, self.OUT_DRY, 40, 25, 60), (45, "zu feucht"))
-        self.assertEqual(br.fanreg_decide(27.5, 63, 1.2, None, 40, 25, 60)[0], 45)  # ohne Außenwerte: annehmen, dass es hilft
-        self.assertEqual(br.fanreg_decide(27.5, 63, 1.2, self.OUT_DRY, 60, 25, 60)[0], 60)  # max hält
+    @staticmethod
+    def tent(f, heat, moist, t_out=21.0, ah_out=12.0):
+        t = t_out + heat / f
+        ah = ah_out + moist / f
+        rh = min(99.0, ah / br.abs_humidity(t, 100) * 100)
+        return t, br.mh.vpd(t, rh)
 
-    def test_outside_wetter_holds(self):
-        level, why = br.fanreg_decide(20.0, 60, 1.2, {"temp": 22.0, "rh": 90.0}, 40, 25, 60)
-        self.assertEqual(level, 40)
-        self.assertIn("hilft nicht", why)
+    def run_model(self, heat, moist, target=1.2, start=40, hours=12):
+        tuner, level, t, levels = br.FanTuner(), start, 0.0, []
+        while t < hours * 3600:
+            temp, vpd = self.tent(level, heat, moist)
+            tuner.add(t, vpd, temp, (True, 60))
+            level, _ = tuner.decide(t, level, 25, 60, target, temp, None)
+            levels.append(level)
+            t += 60
+        costs = {f: br.fanreg_cost(self.tent(f, heat, moist)[1], self.tent(f, heat, moist)[0], target) for f in range(25, 61, 5)}
+        tail = levels[len(levels) // 2:]
+        mean_cost = sum(costs[f] for f in tail) / len(tail)
+        return mean_cost, min(costs.values()), costs, tail
 
-    def test_dry_goes_down_to_min(self):
-        self.assertEqual(br.fanreg_decide(26.0, 40, 1.2, self.OUT_DRY, 40, 25, 60), (35, "zu trocken"))
-        self.assertEqual(br.fanreg_decide(26.0, 40, 1.2, self.OUT_DRY, 25, 25, 60)[0], 25)
+    def test_finds_sweet_spot_heat_dominated(self):
+        # Wärme überwiegt (wie im Zelt am 20.12.): mehr Abluft senkt den VPD → weniger Lüfter, bis es zu warm wird
+        mean_cost, best, costs, tail = self.run_model(300, 220)
+        self.assertLessEqual(mean_cost, best + 0.05, (costs, sorted(set(tail))))
 
-    def test_in_band_holds_and_limits_clamp(self):
-        t = 26.0
-        rh = next(r for r in range(30, 90) if abs(br.mh.vpd(t, r) - 1.25) < 0.04)
-        self.assertEqual(br.fanreg_decide(t, rh, 1.2, self.OUT_DRY, 40, 25, 60), (40, "im Ziel"))
-        self.assertEqual(br.fanreg_decide(t, rh, 1.2, self.OUT_DRY, 80, 25, 60), (60, "Grenzen"))
+    def test_finds_sweet_spot_moisture_dominated(self):
+        mean_cost, best, costs, tail = self.run_model(60, 300)
+        self.assertLessEqual(mean_cost, best + 0.05, (costs, sorted(set(tail))))
 
-    def test_hot_and_outside_cooler_goes_up(self):
-        self.assertEqual(br.fanreg_decide(29.0, 45, 1.2, self.OUT_DRY, 40, 25, 60), (45, "zu warm"))
+    def test_in_band_prefers_less_fan(self):
+        mean_cost, best, costs, tail = self.run_model(150, 150, target=0.9)
+        self.assertLessEqual(mean_cost, best + 0.05, (costs, sorted(set(tail))))
+        self.assertLess(sum(tail) / len(tail), 45)
+
+    def test_starts_at_max_probes_inward(self):
+        mean_cost, best, costs, tail = self.run_model(300, 220, start=60)
+        self.assertLessEqual(mean_cost, best + 0.05, (costs, sorted(set(tail))))
+        self.assertLess(min(tail), 60)
+
+    def test_light_change_discards_measurement(self):
+        tuner = br.FanTuner()
+        for i in range(11):
+            tuner.add(i * 60.0, 0.9, 27.0, (True, 60) if i < 8 else (False, None))
+            level, why = tuner.decide(i * 60.0, 40, 25, 60, 1.2, 27.0, None)
+        self.assertEqual((level, why), (40, "Licht gewechselt – misst neu"))
+        tuner.best[False] = 30  # Optimum der Dunkelphase schon bekannt → direkt dorthin
+        tuner.changed_at = 0.0
+        self.assertEqual(tuner.decide(1200.0, 40, 25, 60, 1.2, 27.0, None), (30, "Licht gewechselt – zum letzten Optimum"))
+
+    def test_very_hot_steps_up_immediately(self):
+        tuner = br.FanTuner()
+        self.assertEqual(tuner.decide(0.0, 40, 25, 60, 1.2, 31.0, {"temp": 22.0}), (45, "über 30 °C – mehr Abluft"))
+        self.assertEqual(tuner.decide(60.0, 45, 25, 60, 1.2, 31.0, {"temp": 22.0})[0], 45)  # Mindestabstand
+        self.assertEqual(tuner.decide(60.0, 45, 25, 60, 1.2, 31.0, {"temp": 32.0})[1], "wartet auf Wirkung")  # außen wärmer: nichts erzwingen
+
+    def test_limits_clamp(self):
+        self.assertEqual(br.FanTuner().decide(0.0, 80, 25, 60, 1.2, 26.0, None), (60, "Grenzen"))
 
     def test_check_fanreg(self):
         self.assertEqual(br.check_fanreg({"on": True, "min": 25, "max": 60}), {"on": True, "min": 25, "max": 60})

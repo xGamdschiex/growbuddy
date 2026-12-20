@@ -93,6 +93,8 @@ export interface DeviceInfo {
 	vpdIssue: { kind: 'humid' | 'dry'; since: number } | null;
 	/** VPD-Ziel führt der Pi automatisch nach Phase (Kurve, max. 0,05 kPa/Tag); end/endT = wohin die Rampe läuft */
 	vpdAuto: { on: boolean; target: number | null; end: number | null; endT: number | null; floor: number | null; ramp: Partial<Record<'seedling' | 'veg' | 'bloom', number>> | null } | null;
+	/** Lüfterregelung der Bridge (Sweet-Spot-Suche zwischen min und max); null = Gerät kann es nicht */
+	fanReg: { on: boolean; min: number; max: number; reason: string | null; phase: string | null; vpd: number | null; score: number | null; nextS: number | null } | null;
 	/** Lampen-Zeitschaltung in Ortszeit (die Lampe meldet sie nicht selbst zurück) */
 	timerCfg: TimerCfg | null;
 	/** Zuletzt gesetzte Automatik-Grenzen (Gerät meldet sie nicht selbst zurück) */
@@ -308,6 +310,12 @@ function mapDevice(raw: any, bridgeUp: boolean): DeviceInfo {
 				ramp: st.vpd_auto.ramp && typeof st.vpd_auto.ramp === 'object'
 					? Object.fromEntries((['seedling', 'veg', 'bloom'] as const).filter((k) => typeof st.vpd_auto.ramp[k] === 'number').map((k) => [k, st.vpd_auto.ramp[k] as number]))
 					: null }
+			: null,
+		fanReg: st.fanreg && typeof st.fanreg === 'object' && typeof st.fanreg.min === 'number' && typeof st.fanreg.max === 'number'
+			? { on: st.fanreg.on === true, min: st.fanreg.min, max: st.fanreg.max,
+				reason: typeof st.fanreg.reason === 'string' ? st.fanreg.reason.slice(0, 80) : null,
+				phase: typeof st.fanreg.phase === 'string' ? st.fanreg.phase : null,
+				vpd: num(st.fanreg.vpd), score: num(st.fanreg.score), nextS: num(st.fanreg.next_s) }
 			: null,
 		vpdIssue: (st.vpd_issue?.kind === 'humid' || st.vpd_issue?.kind === 'dry') && typeof st.vpd_issue?.since === 'number' ? { kind: st.vpd_issue.kind, since: st.vpd_issue.since } : null,
 		timerCfg: parseTimer(st.timer_cfg),

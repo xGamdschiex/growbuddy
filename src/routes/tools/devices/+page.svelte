@@ -297,6 +297,17 @@
 			{#if d.kind === 'fan' && d.rpm !== null}
 				<p class="text-xs text-gb-text-muted">{tr('devices.rpm', { rpm: d.rpm })}</p>
 			{/if}
+			{#if d.kind === 'fan' && d.fanReg?.on}
+				{@const fr = d.fanReg}
+				<div class="rounded-lg bg-gb-surface-2 p-3 space-y-1">
+					<p class="text-sm font-medium">🌀 {tr('devices.fanreg_title', { min: fr.min, max: fr.max })}</p>
+					<p class="text-xs text-gb-text-muted">{tr(`devices.fanreg_phase_${fr.phase ?? 'start'}`)}{fr.reason ? ` · ${fr.reason}` : ''}</p>
+					<p class="text-xs text-gb-text-muted">
+						{#if fr.vpd !== null}VPD {fr.vpd.toFixed(2)} kPa{#if d.vpdMin !== null} · {tr('devices.fanreg_target', { t: d.vpdMin.toFixed(2) })}{/if}{/if}{#if fr.nextS !== null && fr.nextS > 0} · {tr('devices.fanreg_next', { min: Math.max(1, Math.round(fr.nextS / 60)) })}{/if}
+					</p>
+					<p class="text-[11px] text-gb-text-muted">{tr('devices.fanreg_hint')}</p>
+				</div>
+			{/if}
 			{#if d.kind === 'fan' && d.vpdIssue}
 				<p class="text-sm bg-gb-warning/10 border border-gb-warning/30 text-gb-warning rounded-lg p-3">
 					⚠️ {tr(d.vpdIssue.kind === 'humid' ? 'tent.vpd_humid' : 'tent.vpd_dry', { since: `${Math.max(1, Math.round((dev.now - d.vpdIssue.since) / 60))} min` })}
@@ -309,6 +320,9 @@
 				<div class="border-t border-gb-border pt-3 space-y-2">
 					<p class="font-medium text-sm">{tr('devices.auto_title')}</p>
 					<p class="text-xs text-gb-text-muted">{tr('devices.auto_hint')}</p>
+					{#if d.fanReg?.on}
+						<p class="text-xs text-gb-text-muted">{tr('devices.fanreg_auto_note')}</p>
+					{:else}
 					{#each [{ k: 'rh_max', label: 'devices.auto_rh_max', unit: '%', lo: Math.max(AUTO_LIMITS.rh[0] + 2, cfg.rh_min + 2), hi: AUTO_LIMITS.rh[1], byVpd: d.vpdMin !== null }, { k: 't_max', label: 'devices.auto_t_max', unit: '°C', lo: Math.max(AUTO_LIMITS.t[0] + 2, cfg.t_min + 2), hi: AUTO_LIMITS.t[1], byVpd: false }] as row}
 						{@const v = cfg[row.k as 'rh_max' | 't_max']}
 						<div class="flex items-center justify-between gap-2">
@@ -324,6 +338,7 @@
 							</div>
 						</div>
 					{/each}
+					{/if}
 					{#if autoDraft && !sameAuto(autoDraft, d.autoCfg)}
 						<div class="flex gap-2 pt-1">
 							<button type="button" onclick={() => (autoDraft = null)} disabled={autoPending}

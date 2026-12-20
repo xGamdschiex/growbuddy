@@ -81,12 +81,20 @@ VPD_RAISE_MIN = 2  # rF-Max erst anheben, wenn das Ziel mindestens so viel höhe
 # zwischen min und max nach VPD-Ziel, Temperatur und Außenluft nach.
 FANREG_DEFAULT = {"on": False, "min": 25, "max": 60}
 FANREG_ALWAYS = {"rh_min": 20, "rh_max": 22}  # unter 22 % rF kommt das Zelt nie → Gerät läuft immer
-FANREG_STEP_S = 60.0
-FANREG_GAP_S = 180.0  # frühestens so oft die Stufe ändern (Klima braucht Zeit, um zu reagieren)
+FANREG_STEP_S = 60.0  # Messwert je Minute
 FANREG_STEP_PCT = 5
-FANREG_HOT_C = 28.0  # darüber mehr Abluft (wenn außen kühler)
-FANREG_DRY_MARGIN = 0.15  # kPa über dem VPD-Ziel → weniger Abluft
-FANREG_AH_MARGIN = 0.5  # g/m³: Außenluft muss mindestens so viel trockener sein, sonst bringt mehr Abluft nichts
+# Suche nach dem „Sweet Spot“ (Perturb & Observe): Stufe ändern, Wirkung abwarten, bewerten, weiter/zurück.
+# Mehr Abluft trocknet, kühlt aber auch – und kühlere Luft senkt den VPD. Welche Wirkung überwiegt, hängt von Lampe,
+# Pflanzen und Außenluft ab; deshalb wird gemessen statt gerechnet.
+FANREG_CYCLE_S = 600.0  # nach jeder Änderung so lange warten, dann bewerten
+FANREG_WINDOW_S = 300.0  # bewertet wird das Mittel der letzten 5 min davon (eingeschwungen)
+FANREG_HOLD_S = 1800.0  # Optimum gefunden (zurück nach Verschlechterung) → halten, dann erneut prüfen
+FANREG_EPS = 0.02  # Bewertungs-Unterschied darunter = gleich gut → weniger Lüfter
+FANREG_DRY_MARGIN = 0.15  # kPa über dem VPD-Ziel = zu trocken
+FANREG_HOT_C = 28.0  # darüber zählt Wärme als Nachteil
+FANREG_VERY_HOT_C = 30.0  # darüber sofort mehr Abluft (wenn außen kühler), ohne Suche
+FANREG_COLD_C = 18.0  # darunter zählt Kälte als Nachteil
+FANREG_GAP_S = 180.0  # Mindestabstand der Notfall-Schritte
 OUTDOOR_STEP_S = 5.0  # Außensensor: Mitlesen an/aus prüfen
 OUTDOOR_STALE_S = 1800.0  # älter = Außenwert nicht mehr anzeigen
 
@@ -576,31 +584,109 @@ def check_fanreg(p: object, cur: dict | None = None) -> dict | None:
     return {"on": out["on"], "min": out["min"], "max": out["max"]}
 
 
-def fanreg_decide(temp_c: float, rh: float, vpd_target: float | None, out: dict | None,
-                  level: int, lo: int, hi: int) -> tuple[int, str]:
-    """Nächste Lüfterstufe (Schritte von 5 %, in [lo, hi]) + Grund. Rein, ohne Gerät – testbar.
+def fanreg_cost(vpd: float, temp_c: float, target: float | None) -> float:
+    """Bewertung des Klimas (0 = ideal): Abstand zum VPD-Band in kPa + Wärme/Kälte (0,1 je °C, ab 30 °C 0,3 je °C)."""
+    c = 0.0
+    if target is not None:
+        c += max(0.0, target - VPD_TOLERANCE - vpd) + max(0.0, vpd - target - FANREG_DRY_MARGIN)
+    c += 0.1 * max(0.0, temp_c - FANREG_HOT_C) + 0.2 * max(0.0, temp_c - FANREG_VERY_HOT_C)
+    c += 0.1 * max(0.0, FANREG_COLD_C - temp_c)
+    return c
 
-    Mehr Abluft nur, wenn sie hilft: bei zu feucht nur, wenn die Außenluft trockener ist (absolute Feuchte),
-    bei zu warm nur, wenn sie kühler ist. Ohne Außenwerte wird angenommen, dass sie hilft.
+
+class FanTuner:
+    """Sucht die Lüfterstufe mit dem besten Klima (Perturb & Observe, wie MPPT bei Solarreglern).
+
+    Ablauf: Stufe um 5 % ändern → 10 min warten → Mittel der letzten 5 min bewerten (fanreg_cost) →
+    besser: weiter in dieselbe Richtung; schlechter: zurück und 30 min halten (Optimum), dann erneut prüfen;
+    gleich gut: weniger Lüfter (wärmer, leiser, weniger Stress). Messungen über einen Licht-Wechsel werden verworfen.
     """
-    v = mh.vpd(temp_c, rh)
-    has_out = bool(out) and out.get("temp") is not None and out.get("rh") is not None
-    drier = not has_out or abs_humidity(out["temp"], out["rh"]) <= abs_humidity(temp_c, rh) - FANREG_AH_MARGIN
-    cooler = not has_out or out["temp"] <= temp_c - 1.0
-    humid = vpd_target is not None and v < vpd_target - VPD_TOLERANCE
-    hot = temp_c > FANREG_HOT_C
-    dry = vpd_target is not None and v > vpd_target + FANREG_DRY_MARGIN
-    cur = max(lo, min(hi, level))
-    if cur != level:
-        return cur, "Grenzen"
-    if (humid and drier) or (hot and cooler):
-        why = "zu feucht" if humid and drier else "zu warm"
-        return min(hi, cur + FANREG_STEP_PCT), why
-    if humid or hot:
-        return cur, "außen feuchter/wärmer – mehr Abluft hilft nicht"
-    if dry or vpd_target is None:
-        return max(lo, cur - FANREG_STEP_PCT), "zu trocken" if dry else "Klima ok"
-    return cur, "im Ziel"
+
+    def __init__(self) -> None:
+        self.samples: deque[tuple[float, float, float, tuple]] = deque(maxlen=60)  # (t, vpd, °C, Licht)
+        self.changed_at: float | None = None
+        self.prev: dict | None = None  # Bewertung vor der letzten Änderung: {cost, level, key}
+        self.hold_until = -1e9
+        self.cost: float | None = None
+        self.phase = "start"
+        self.best: dict = {}  # gefundenes Optimum je Lichtzustand (an/aus) → Startpunkt nach dem Licht-Wechsel
+
+    def add(self, t: float, vpd: float, temp_c: float, key: tuple) -> None:
+        self.samples.append((t, vpd, temp_c, key))
+
+    def _window(self, t: float) -> tuple[float, float, tuple] | None:
+        start = max(t - FANREG_WINDOW_S, (self.changed_at or t) + FANREG_CYCLE_S - FANREG_WINDOW_S)
+        xs = [x for x in self.samples if x[0] >= start - 1]
+        if len(xs) < 4 or len({x[3] for x in xs}) > 1:
+            return None
+        return sum(x[1] for x in xs) / len(xs), sum(x[2] for x in xs) / len(xs), xs[0][3]
+
+    def _moved(self, t: float) -> None:
+        self.changed_at = t
+
+    def decide(self, t: float, level: int, lo: int, hi: int, target: float | None,
+               temp_now: float, out: dict | None) -> tuple[int, str]:
+        cur = max(lo, min(hi, level))
+        if cur != level:
+            self.prev, self.phase = None, "search"
+            self._moved(t)
+            return cur, "Grenzen"
+        cooler = not out or out.get("temp") is None or out["temp"] <= temp_now - 1.0
+        if temp_now > FANREG_VERY_HOT_C and cooler and level < hi:
+            if self.changed_at is None or t - self.changed_at >= FANREG_GAP_S:
+                self.prev, self.phase, self.hold_until = None, "search", -1e9
+                self._moved(t)
+                return min(hi, level + FANREG_STEP_PCT), "über 30 °C – mehr Abluft"
+            return level, "über 30 °C – mehr Abluft"
+        if self.changed_at is None:
+            self._moved(t)
+            self.phase = "measure"
+            return level, "misst"
+        if t < self.hold_until:
+            self.phase = "hold"
+            return level, "Optimum gefunden – hält"
+        if t - self.changed_at < FANREG_CYCLE_S:
+            return level, "wartet auf Wirkung" if self.phase == "search" else "misst"
+        w = self._window(t)
+        if w is None:
+            self.prev, self.phase = None, "measure"
+            self._moved(t)
+            light = self.samples[-1][3][0] if self.samples else None
+            jump = self.best.get(light)
+            if jump is not None and lo <= jump <= hi and jump != level:
+                return jump, "Licht gewechselt – zum letzten Optimum"
+            return level, "Licht gewechselt – misst neu"
+        vpd, temp, key = w
+        cost = fanreg_cost(vpd, temp, target)
+        self.cost = round(cost, 3)
+        prev = self.prev if self.prev and self.prev["key"] == key else None
+        peak = False
+        moved = 0 if prev is None else (level > prev["level"]) - (level < prev["level"])
+        if prev is None or moved == 0:
+            humid = target is not None and vpd < target - VPD_TOLERANCE
+            step, why = (1, "zu feucht/warm – mehr Abluft probieren") if humid or temp > FANREG_HOT_C else (-1, "weniger Lüfter probieren")
+        else:
+            d = cost - prev["cost"]
+            if d < -FANREG_EPS:
+                step, why = moved, "besser – weiter so"
+            elif d > FANREG_EPS:
+                step, why, peak = -moved, "schlechter – zurück", True
+            else:
+                step, why = -1, "gleich gut – weniger Lüfter"
+        if (prev is None or moved == 0) and not lo <= level + step * FANREG_STEP_PCT <= hi:
+            step, why = -step, "am Rand – andere Richtung probieren"  # sonst bliebe die Suche am Rand hängen
+        new = max(lo, min(hi, level + step * FANREG_STEP_PCT))
+        self.prev = {"cost": cost, "level": level, "key": key}
+        self._moved(t)
+        if peak:
+            self.hold_until = t + FANREG_CYCLE_S + FANREG_HOLD_S
+            self.best[key[0]] = new
+        if new == level:
+            self.phase = "hold"
+            self.hold_until = max(self.hold_until, t + FANREG_HOLD_S)
+            return level, "am " + ("Minimum" if level == lo else "Maximum") + " – hält"
+        self.phase = "search"
+        return new, why
 
 
 class DeviceLink:
@@ -636,7 +722,7 @@ class DeviceLink:
         # Lüfterregelung der Bridge (siehe FANREG_*); prev = Grenzen/Stufe vor dem Einschalten (fürs Ausschalten)
         self.fanreg: dict | None = dict(FANREG_DEFAULT) if caps.get("auto") else None
         self.fanreg_prev: dict | None = None
-        self.fanreg_at = -1e9
+        self.fanreg_tuner = FanTuner()
         self.fanreg_info: dict | None = None
         # VPD nicht haltbar: {"kind": "humid"|"dry", "since": Unix-Zeit}, erst nach VPD_ISSUE_S gemeldet
         self.vpd_issue: dict | None = None
@@ -1445,14 +1531,22 @@ class Bridge:
             if st.temp_c is None or st.rh is None or not tg.climate_ok(st.temp_c, st.rh) or st.level is None:
                 continue
             out = self.outdoor_view()
-            want, why = fanreg_decide(st.temp_c, st.rh, link.vpd_min, out, st.level, fr["min"], fr["max"])
-            link.fanreg_info = {"reason": why, "vpd": round(mh.vpd(st.temp_c, st.rh), 2)}
-            if want == st.level or self._mono() - link.fanreg_at < FANREG_GAP_S:
+            now = self._mono()
+            vpd_now = mh.vpd(st.temp_c, st.rh)
+            lamp = next((l.status for l in self.links.values() if l.ident.kind == "lamp" and l.fresh), None)
+            key = (lamp.on, lamp.level) if lamp else (None, None)
+            tuner = link.fanreg_tuner
+            tuner.add(now, vpd_now, st.temp_c, key)
+            want, why = tuner.decide(now, st.level, fr["min"], fr["max"], link.vpd_min, st.temp_c, out)
+            nxt = max(tuner.hold_until, (tuner.changed_at or now) + FANREG_CYCLE_S) - now
+            link.fanreg_info = {"reason": why, "phase": tuner.phase, "vpd": round(vpd_now, 2), "score": tuner.cost,
+                                "next_s": int(max(0, nxt)) if want == st.level else 0}
+            if want == st.level:
                 continue
-            link.fanreg_at = self._mono()
             ok, err = await link.command("level", want)
-            log.info("Lüfterregelung: innen %.1f °C %.0f %% (VPD %.2f, Ziel %s), außen %s → Stufe %s → %s (%s): %s",
-                     st.temp_c, st.rh, mh.vpd(st.temp_c, st.rh), "–" if link.vpd_min is None else f"{link.vpd_min:.2f}",
+            log.info("Lüfterregelung: innen %.1f °C %.0f %% (VPD %.2f, Ziel %s, Bewertung %s), außen %s → Stufe %s → %s (%s): %s",
+                     st.temp_c, st.rh, vpd_now, "–" if link.vpd_min is None else f"{link.vpd_min:.2f}",
+                     "–" if tuner.cost is None else f"{tuner.cost:.3f}",
                      "–" if not out else f"{out.get('temp')} °C {out.get('rh')} %", st.level, want, why, "ok" if ok else err)
 
     async def set_fanreg(self, link: DeviceLink, p: dict) -> tuple[bool, str | None]:
@@ -1466,7 +1560,9 @@ class Bridge:
         if new["on"] and not was_on and link.auto_cfg is not None:
             st = link.status
             link.fanreg_prev = {"auto": dict(link.auto_cfg), "level": st.level if st and st.level else 40}
-        link.fanreg, link.fanreg_at = new, -1e9
+        if new != link.fanreg:
+            link.fanreg_tuner = FanTuner()  # neu suchen
+        link.fanreg = new
         err = None
         if was_on and not new["on"] and link.fanreg_prev:
             prev = link.fanreg_prev

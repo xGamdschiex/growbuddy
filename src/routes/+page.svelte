@@ -165,7 +165,7 @@
 			{/if}
 			<p class="text-[11px] text-gb-text-muted mt-2 truncate">
 				{#if lamp?.online}💡 {lamp.on ? `${tr('devices.on')} ${lamp.level ?? '–'} %` : tr('devices.off')}{/if}
-				{#if fan?.online} · 🌀 {fan.level ?? '–'} % · {fan.on ? `${fan.rpm ?? '–'} U/min` : tr('devices.fan_idle')}{/if}
+				{#if fan?.online} · 🌀 {fan.level ?? '–'} % · {fan.on ? `${fan.rpm ?? '–'} U/min` : tr('devices.fan_idle')}{#if fan.fanReg?.on} · {tr('devices.fanreg_short')}{/if}{/if}
 			</p>
 			{@const tentGrow = active.find((g) => g.id === linkedGrowId(dev, active.map((x) => x.id)))}
 			{#if tentGrow}

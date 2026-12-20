@@ -660,7 +660,10 @@ class App:
         lvl = fan.get("level")
         self.gauge(d, cx, lp[1] + 62, 46, (lvl or 0) / 100 if fan.get("on") else 0, C["ok"],
                    f"{lvl} %" if lvl is not None else "–", "Stufe")
+        fr = fan.get("fanreg") if isinstance(fan.get("fanreg"), dict) and fan["fanreg"].get("on") else None
         mode = "Handbetrieb" if fan.get("mode") == "cmd" else ("Automatik" if fan.get("on") else "Standby")
+        if fr and mode != "Handbetrieb":
+            mode = {"search": "Regelung: sucht", "hold": "Regelung: hält"}.get(fr.get("phase"), "Regelung: misst")
         d.text((cx, lp[1] + 128), f"{fan.get('rpm') or 0} U/min", font=F["mb"], fill=C["fg"], anchor="mm")
         d.text((cx, lp[1] + 150), mode, font=F["sb"], fill=C["warn"] if mode == "Handbetrieb" else C["ok"], anchor="mm")
         t, rh = fan.get("temp_c"), fan.get("rh")
@@ -732,6 +735,8 @@ class App:
                 hint = f"Auto {va['target']:.2f} kPa · Ziel der Phase erreicht"
             if va.get("floor") is not None and va.get("target") is not None:
                 hint += f" · mind. {va['floor']:.2f}"
+        if fr:
+            hint = f"Regelung {fr.get('min')}–{fr.get('max')} % · {fr.get('reason') or 'startet'}"
         self.bottom_row(d, x0, "fan", dr != base, send, hint)
 
     def auto_row(self, d, x0, y, base, dr, kind) -> None:
