@@ -15,6 +15,7 @@
 	import { displayPrefs } from '$lib/stores/display-prefs';
 	import { currentPhasePosition, dayKey, dayKeyMinusDays, daysBetween } from '$lib/utils/phase';
 	import { getActiveStrainEntries } from '$lib/utils/grow-strains';
+	import { waterEntries } from '$lib/utils/water-usage';
 	import FeedCurve from '$lib/components/FeedCurve.svelte';
 	import CountUp from '$lib/components/CountUp.svelte';
 	import Card from '$lib/components/ui/Card.svelte';
@@ -134,6 +135,23 @@
 
 	// AutoPot-Fahrplan: Tankbetrieb startet Eintopf + 8 Tage. Vorher Handgießen-Hinweis.
 	// Nur Reservoir-Systeme mit gesetztem Eintopf-Datum; kein Output-Gating.
+	// v1.7.9: nächste Füllung – letzte Gabe/Tankfüllung + Verbrauch der letzten Gaben → voraussichtlich leer
+	let nextFill = $derived.by(() => {
+		const grow = sourceGrow;
+		if (!grow) return null;
+		const entries = waterEntries(((growState?.checkins ?? []) as any[]).filter((c) => c.grow_id === grow.id));
+		const last = entries[entries.length - 1];
+		if (!last) return null;
+		const r = entries.filter((e) => e.perDay !== null).slice(-3);
+		const d = r.reduce((x, e) => x + (e.gapDays ?? 0), 0);
+		const rate = d > 0 ? r.reduce((x, e) => x + e.liters, 0) / d : null;
+		if (!rate || rate <= 0) return null;
+		const emptyAt = last.t + (last.liters / rate) * 86_400_000;
+		const daysLeft = Math.round((emptyAt - Date.now()) / 86_400_000 * 10) / 10;
+		const fmt = (t: number) => new Date(t).toLocaleDateString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit' });
+		return { tank: last.mode === 'reservoir' || ['autopot', 'dwc', 'rdwc'].includes(grow.system ?? ''), last: fmt(last.t), liters: last.liters, rate, empty: fmt(emptyAt), daysLeft };
+	});
+
 	let tankHint = $derived.by(() => {
 		const grow = sourceGrow;
 		if (!grow?.potted_at) return null;
@@ -399,6 +417,19 @@
 		<Banner tone="purple">
 			✂️ Bewurzelter Steckling: {cloneInfo.days} Tage Eingewöhnung (Klon-Schema) ab dem Eintopfen, danach automatisch Veg.{#if cloneInfo.daysLeft != null} Noch {cloneInfo.daysLeft} T bis Veg.{/if}
 		</Banner>
+	{/if}
+
+	{#if nextFill}
+		<div class="bg-gb-surface rounded-xl p-3 text-sm flex items-start gap-3">
+			<span class="text-xl leading-none">{nextFill.tank ? '🪣' : '💧'}</span>
+			<div class="min-w-0">
+				<p class="font-semibold">
+					{#if nextFill.daysLeft <= 0}{nextFill.tank ? 'Tank vermutlich leer' : 'Gießen fällig'} (seit {nextFill.empty})
+					{:else}{nextFill.tank ? 'Nächste Füllung' : 'Nächste Gabe'} etwa {nextFill.empty} · in {nextFill.daysLeft < 1.5 ? '~1 Tag' : `${Math.round(nextFill.daysLeft)} Tagen`}{/if}
+				</p>
+				<p class="text-[11px] text-gb-text-muted">Zuletzt {nextFill.last}: {nextFill.liters.toFixed(0)} L · Verbrauch zuletzt Ø {nextFill.rate.toFixed(1)} L/Tag (Schätzung aus den letzten Gaben)</p>
+			</div>
+		</div>
 	{/if}
 
 	<!-- Quell-Grow (v1.7.0) -->
