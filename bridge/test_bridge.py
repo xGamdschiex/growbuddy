@@ -601,12 +601,18 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(w and w[0].startswith(f"60|0|32527|{LAMP_ID}|1|".encode()))
         self.assertEqual(self.bridge.sent_alerts, [])
 
-    async def test_unknown_lamp_mode_is_read_but_never_touched(self):
+    async def test_dial_mode_adc_gets_timer_back_after_wait(self):
+        # „adc“ = Drehregler am Gerät (21.12.): erst nach 10 min zurück auf Zeitschaltung, auch nicht dimmen
         lamp = await self.lamp_ready({"rise": 30, "set": 30, "level": 50}, level=24, mode="adc")
-        self.assertEqual(lamp.status.mode, "adc")  # wird gelesen (Lampe gilt als erreichbar)
-        await self.bridge.ramp_step(self.at(15, 0))  # Plateau: Ziel 50 %, Lampe 24 % – trotzdem nichts senden
-        self.assertEqual(self.backend.conns[LAMP].written, [])
-        self.assertEqual([a[0] for a in self.bridge.sent_alerts], ["Lampe in unbekanntem Modus"])
+        self.assertEqual(lamp.status.mode, "adc")
+        await self.bridge.ramp_step(self.at(15, 0))
+        for _ in range(9):
+            self.assertEqual(await self.lamp_again(self.at(15, 5), on=1, level=24, mode="adc"), [])
+        w = await self.lamp_again(self.at(15, 10), on=1, level=24, mode="adc")
+        self.assertEqual(len(w), 1)
+        self.assertTrue(w[0].startswith(f"60|0|32527|{LAMP_ID}|1|".encode()))
+        self.assertEqual([a[0] for a in self.bridge.sent_alerts], ["Lampe am Drehregler verstellt"])
+        self.assertIn("24 %", self.bridge.sent_alerts[0][1])
 
     async def test_plateau_without_ramp_does_nothing_when_all_fine(self):
         await self.lamp_ready({"rise": 0, "set": 0, "level": 36})

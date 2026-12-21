@@ -1732,8 +1732,14 @@ class Bridge:
             st = link.status
             if not link.connected or not link.fresh or st is None or self.paused:
                 continue
+            if st.mode == "adc":
+                # Drehregler am Gerät (21.12. bestätigt: Zeitschaltung setzen holt die Lampe zurück in den Plan, Stufe
+                # inklusive). Nach der Wartefrist zurück auf Zeitschaltung – der Nutzer verstellt ihn meist versehentlich.
+                link._odd_mode = None
+                await self._lamp_guard(link, "adc")
+                continue
             if st.mode not in mh.CONTROL_MODES:
-                # Unbekannter Modus (z. B. "adc" nach Stromausfall): nur anzeigen, nichts verstellen
+                # Unbekannter Modus (der Codec kennt derzeit nur auto/cmd/adc): nur anzeigen, nichts verstellen
                 if getattr(link, "_odd_mode", None) != st.mode:
                     log.warning("Lampe im unbekannten Modus %r (%s %%) – Bridge greift nicht ein", st.mode, st.level)
                     await self.push("Lampe in unbekanntem Modus",
@@ -1820,17 +1826,21 @@ class Bridge:
             return
         link.lamp_fix_at = now
         link.lamp_fix_tries += 1
-        what = "aus in der Lichtphase" if wrong == "light_off" else "an in der Dunkelphase"
+        what, state = {"light_off": ("aus in der Lichtphase", "aus"), "dark_on": ("an in der Dunkelphase", "an"),
+                       "adc": ("am Drehregler verstellt", "am Drehregler")}[wrong]
+        was = link.status.level if link.status else None  # vor dem Befehl (danach meldet die Lampe schon den Plan)
         ok, err = await link.command("timer", 0, link.timer_cfg)
         log.warning("Lampe %s (Modus %s) → Zeitschaltung neu gesetzt (Versuch %s): %s",
                     what, link.status.mode if link.status else "?", link.lamp_fix_tries, "ok" if ok else err)
         mins = int(LAMP_GUARD_WAIT_S // 60)
         if link.lamp_fix_tries == 1:
             await self.push(f"Lampe {what}",
-                            f"Lampe war über {mins} min {what.split(' ')[0]} (Regler verstellt?) – Zeitschaltung neu gesetzt.",
+                            f"Lampe war über {mins} min {state}"
+                            + (f" ({was} %)" if wrong == "adc" and was is not None else " (Regler verstellt?)")
+                            + " – Zeitschaltung neu gesetzt.",
                             "high", "bulb")
         elif link.lamp_fix_tries == 3:
-            await self.push(f"Lampe {what}", f"Lampe bleibt {what.split(' ')[0]}, obwohl die Zeitschaltung neu gesetzt wurde. Bitte prüfen!",
+            await self.push(f"Lampe {what}", f"Lampe bleibt {state}, obwohl die Zeitschaltung neu gesetzt wurde. Bitte prüfen!",
                             "urgent", "bulb")
 
     # ─── Alarme ──
