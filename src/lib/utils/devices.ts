@@ -176,7 +176,7 @@ export function bestLevel(
 	vpdOf: (t: number, rh: number) => number,
 ): { level: number; vpd: number; temp: number } | null {
 	let best: { cost: number; level: number; vpd: number; temp: number } | null = null;
-	for (let lv = lo; lv <= hi; lv += 5) {
+	for (let lv = lo; lv <= hi; lv++) {
 		const c = climateAtLevel(tempIn, rhIn, outTemp, outRh, level, lv, vpdOf);
 		if (!c) return null;
 		const cost = fanregCost(c.vpd, c.temp, target);

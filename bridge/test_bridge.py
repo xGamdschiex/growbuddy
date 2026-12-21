@@ -849,7 +849,7 @@ class FanTunerTest(unittest.TestCase):
             level, _ = tuner.decide(t, level, 25, 60, target, temp, None)
             levels.append(level)
             t += 60
-        costs = {f: br.fanreg_cost(self.tent(f, heat, moist)[1], self.tent(f, heat, moist)[0], target) for f in range(25, 61, 5)}
+        costs = {f: br.fanreg_cost(self.tent(f, heat, moist)[1], self.tent(f, heat, moist)[0], target) for f in range(25, 61)}
         tail = levels[len(levels) // 2:]
         mean_cost = sum(costs[f] for f in tail) / len(tail)
         return mean_cost, min(costs.values()), costs, tail
@@ -890,7 +890,18 @@ class FanTunerTest(unittest.TestCase):
         self.assertEqual(tuner.decide(0.0, 40, 25, 60, 1.2, 31.0, {"temp": 22.0}), (40, "misst"))
         for i in range(11):
             tuner.add(i * 60.0, 1.2, 31.0, (True, 60))
-        self.assertEqual(tuner.decide(600.0, 40, 25, 60, 1.2, 31.0, None), (35, "weniger Lüfter probieren"))
+        self.assertEqual(tuner.decide(600.0, 40, 25, 60, 1.2, 31.0, None), (39, "weniger Lüfter probieren"))  # im Band: 1 %
+
+    def test_step_size_by_distance(self):
+        self.assertEqual([br.fanreg_step_pct(c) for c in (0.0, 0.05, 0.3)], [1, 2, 5])
+
+    def test_humid_no_creeping_down(self):
+        # zu feucht und Messung kaum anders: nicht schleichend weniger Lüfter, sondern zurück nach oben
+        tuner = br.FanTuner()
+        tuner.prev, tuner.changed_at = {"cost": 0.54, "level": 45, "key": (True, 60)}, 0.0
+        for i in range(11):
+            tuner.add(i * 60.0, 0.6, 26.0, (True, 60))
+        self.assertEqual(tuner.decide(600.0, 40, 25, 60, 1.2, 26.0, None), (45, "gleich, zu feucht – andere Richtung"))
 
     def test_limits_clamp(self):
         self.assertEqual(br.FanTuner().decide(0.0, 80, 25, 60, 1.2, 26.0, None), (60, "Grenzen"))

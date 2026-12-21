@@ -82,7 +82,9 @@ VPD_RAISE_MIN = 2  # rF-Max erst anheben, wenn das Ziel mindestens so viel höhe
 FANREG_DEFAULT = {"on": False, "min": 25, "max": 60}
 FANREG_ALWAYS = {"rh_min": 20, "rh_max": 22}  # unter 22 % rF kommt das Zelt nie → Gerät läuft immer
 FANREG_STEP_S = 60.0  # Messwert je Minute
-FANREG_STEP_PCT = 5
+FANREG_STEP_PCT = 5  # grober Schritt (weit vom Ziel) und Mindestabstand für Sprünge zur Schätzung
+# Schrittweite nach Abstand zum Ziel: Bewertung > 0,1 → 5 %, darunter 2 %, im VPD-Band 1 % (Feinabstimmung)
+FANREG_FINE_COST = 0.1
 # Suche nach dem „Sweet Spot“ (Perturb & Observe): Stufe ändern, Wirkung abwarten, bewerten, weiter/zurück.
 # Mehr Abluft trocknet, kühlt aber auch – und kühlere Luft senkt den VPD. Welche Wirkung überwiegt, hängt von Lampe,
 # Pflanzen und Außenluft ab; deshalb wird gemessen statt gerechnet.
@@ -587,7 +589,7 @@ def best_level(temp_c: float, rh: float, out: dict | None, level: int | None, lo
     """Voraussichtlich beste Stufe (kleinste fanreg_cost; bei Gleichstand die niedrigere) aus dem heutigen
     Innen/Außen-Abstand. Grobe Schätzung als Startpunkt – die Suche misst danach nach."""
     best = None
-    for lv in range(lo, hi + 1, FANREG_STEP_PCT):
+    for lv in range(lo, hi + 1):
         c = climate_at_level(temp_c, rh, out, level, lv)
         if c is None:
             return None
@@ -617,6 +619,11 @@ def check_fanreg(p: object, cur: dict | None = None) -> dict | None:
     return {"on": out["on"], "min": out["min"], "max": out["max"]}
 
 
+def fanreg_step_pct(cost: float) -> int:
+    """Schrittweite der Suche: grob weit weg vom Ziel, fein (1 %) im VPD-Band."""
+    return 1 if cost <= 1e-9 else 2 if cost < FANREG_FINE_COST else FANREG_STEP_PCT
+
+
 def fanreg_cost(vpd: float, temp_c: float, target: float | None) -> float:
     """Bewertung des Klimas (0 = ideal): Abstand zum VPD-Band in kPa + Kälte (0,1 je °C unter 18 °C).
     Wärme zählt bewusst nicht (Nutzerwunsch: Luftfeuchte vor Temperatur) – Hitze treibt den Lüfter nie hoch."""
@@ -630,7 +637,7 @@ def fanreg_cost(vpd: float, temp_c: float, target: float | None) -> float:
 class FanTuner:
     """Sucht die Lüfterstufe mit dem besten Klima (Perturb & Observe, wie MPPT bei Solarreglern).
 
-    Ablauf: Stufe um 5 % ändern → 10 min warten → Mittel der letzten 5 min bewerten (fanreg_cost) →
+    Ablauf: Stufe um 5/2/1 % ändern (je näher am Ziel, desto feiner) → 10 min warten → Mittel der letzten 5 min bewerten (fanreg_cost) →
     besser: weiter in dieselbe Richtung; schlechter: zurück und 30 min halten (Optimum), dann erneut prüfen;
     gleich gut: weniger Lüfter (wärmer, leiser, weniger Stress). Messungen über einen Licht-Wechsel werden verworfen.
     Ändert sich die Außenluft spürbar (Fenster, Wetter), gilt keine alte Messung mehr: Sprung zur Schätzung, neu suchen.
@@ -727,11 +734,15 @@ class FanTuner:
                 step, why = moved, "besser – weiter so"
             elif d > FANREG_EPS:
                 step, why, peak = -moved, "schlechter – zurück", True
+            elif target is not None and vpd < target - VPD_TOLERANCE:
+                # zu feucht: in die Richtung, die nicht schlechter wurde – sonst sänke die Stufe schleichend weiter
+                step, why = (moved, "gleich, zu feucht – weiter so") if d <= 0 else (-moved, "gleich, zu feucht – andere Richtung")
             else:
                 step, why = -1, "gleich gut – weniger Lüfter"
-        if (prev is None or moved == 0) and not lo <= level + step * FANREG_STEP_PCT <= hi:
+        pct = abs(level - prev["level"]) if peak else fanreg_step_pct(cost)  # zurück = genau auf die vorige Stufe
+        if (prev is None or moved == 0) and not lo <= level + step * pct <= hi:
             step, why = -step, "am Rand – andere Richtung probieren"  # sonst bliebe die Suche am Rand hängen
-        new = max(lo, min(hi, level + step * FANREG_STEP_PCT))
+        new = max(lo, min(hi, level + step * pct))
         self.prev = {"cost": cost, "level": level, "key": key}
         self._moved(t)
         if peak:
