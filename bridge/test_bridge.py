@@ -883,11 +883,14 @@ class FanTunerTest(unittest.TestCase):
         tuner.changed_at = 0.0
         self.assertEqual(tuner.decide(1200.0, 40, 25, 60, 1.2, 27.0, None), (30, "Licht gewechselt – zum letzten Optimum"))
 
-    def test_very_hot_steps_up_immediately(self):
+    def test_heat_never_raises_fan(self):
+        # Luftfeuchte vor Temperatur: Wärme zählt nicht, VPD im Band bei 31 °C → weniger Lüfter, nicht mehr
+        self.assertEqual(br.fanreg_cost(1.2, 31.0, 1.2), br.fanreg_cost(1.2, 25.0, 1.2))
         tuner = br.FanTuner()
-        self.assertEqual(tuner.decide(0.0, 40, 25, 60, 1.2, 31.0, {"temp": 22.0}), (45, "über 30 °C – mehr Abluft"))
-        self.assertEqual(tuner.decide(60.0, 45, 25, 60, 1.2, 31.0, {"temp": 22.0})[0], 45)  # Mindestabstand
-        self.assertEqual(tuner.decide(60.0, 45, 25, 60, 1.2, 31.0, {"temp": 32.0})[1], "wartet auf Wirkung")  # außen wärmer: nichts erzwingen
+        self.assertEqual(tuner.decide(0.0, 40, 25, 60, 1.2, 31.0, {"temp": 22.0}), (40, "misst"))
+        for i in range(11):
+            tuner.add(i * 60.0, 1.2, 31.0, (True, 60))
+        self.assertEqual(tuner.decide(600.0, 40, 25, 60, 1.2, 31.0, None), (35, "weniger Lüfter probieren"))
 
     def test_limits_clamp(self):
         self.assertEqual(br.FanTuner().decide(0.0, 80, 25, 60, 1.2, 26.0, None), (60, "Grenzen"))

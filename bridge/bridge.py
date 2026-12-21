@@ -91,10 +91,7 @@ FANREG_WINDOW_S = 300.0  # bewertet wird das Mittel der letzten 5 min davon (ein
 FANREG_HOLD_S = 1800.0  # Optimum gefunden (zurück nach Verschlechterung) → halten, dann erneut prüfen
 FANREG_EPS = 0.02  # Bewertungs-Unterschied darunter = gleich gut → weniger Lüfter
 FANREG_DRY_MARGIN = 0.15  # kPa über dem VPD-Ziel = zu trocken
-FANREG_HOT_C = 28.0  # darüber zählt Wärme als Nachteil
-FANREG_VERY_HOT_C = 30.0  # darüber sofort mehr Abluft (wenn außen kühler), ohne Suche
 FANREG_COLD_C = 18.0  # darunter zählt Kälte als Nachteil
-FANREG_GAP_S = 180.0  # Mindestabstand der Notfall-Schritte
 # Außenluft ändert sich (Fenster auf/zu, Wetter) → Messung ungültig, neu ansetzen an der Schätzung
 FANREG_OUT_DT = 1.0  # °C
 FANREG_OUT_DAH = 0.8  # g/m³
@@ -621,11 +618,11 @@ def check_fanreg(p: object, cur: dict | None = None) -> dict | None:
 
 
 def fanreg_cost(vpd: float, temp_c: float, target: float | None) -> float:
-    """Bewertung des Klimas (0 = ideal): Abstand zum VPD-Band in kPa + Wärme/Kälte (0,1 je °C, ab 30 °C 0,3 je °C)."""
+    """Bewertung des Klimas (0 = ideal): Abstand zum VPD-Band in kPa + Kälte (0,1 je °C unter 18 °C).
+    Wärme zählt bewusst nicht (Nutzerwunsch: Luftfeuchte vor Temperatur) – Hitze treibt den Lüfter nie hoch."""
     c = 0.0
     if target is not None:
         c += max(0.0, target - VPD_TOLERANCE - vpd) + max(0.0, vpd - target - FANREG_DRY_MARGIN)
-    c += 0.1 * max(0.0, temp_c - FANREG_HOT_C) + 0.2 * max(0.0, temp_c - FANREG_VERY_HOT_C)
     c += 0.1 * max(0.0, FANREG_COLD_C - temp_c)
     return c
 
@@ -687,13 +684,6 @@ class FanTuner:
             self.prev, self.phase = None, "search"
             self._moved(t)
             return cur, "Grenzen"
-        cooler = not out or out.get("temp") is None or out["temp"] <= temp_now - 1.0
-        if temp_now > FANREG_VERY_HOT_C and cooler and level < hi:
-            if self.changed_at is None or t - self.changed_at >= FANREG_GAP_S:
-                self.prev, self.phase, self.hold_until = None, "search", -1e9
-                self._moved(t)
-                return min(hi, level + FANREG_STEP_PCT), "über 30 °C – mehr Abluft"
-            return level, "über 30 °C – mehr Abluft"
         if self.changed_at is None:
             self._moved(t)
             self.phase = "measure"
@@ -730,7 +720,7 @@ class FanTuner:
             if hint is not None and abs(hint - level) >= FANREG_STEP_PCT:
                 step, why = (1 if hint > level else -1), f"Schätzung: {hint} % am besten – Richtung prüfen"
             else:
-                step, why = (1, "zu feucht/warm – mehr Abluft probieren") if humid or temp > FANREG_HOT_C else (-1, "weniger Lüfter probieren")
+                step, why = (1, "zu feucht – mehr Abluft probieren") if humid else (-1, "weniger Lüfter probieren")
         else:
             d = cost - prev["cost"]
             if d < -FANREG_EPS:

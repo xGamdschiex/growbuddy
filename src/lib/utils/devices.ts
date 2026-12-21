@@ -162,11 +162,11 @@ export function climateAtLevel(
 	return { temp: t, vpd: vpdOf(t, Math.min(100, (ah / absHumidity(t, 100)) * 100)) };
 }
 
-/** Bewertung wie Bridge fanreg_cost (0 = ideal): Abstand zum VPD-Band + Wärme/Kälte. */
+/** Bewertung wie Bridge fanreg_cost (0 = ideal): Abstand zum VPD-Band + Kälte. Wärme zählt bewusst nicht (Luftfeuchte vor Temperatur). */
 export function fanregCost(vpd: number, temp: number, target: number | null): number {
 	let c = 0;
 	if (target !== null) c += Math.max(0, target - 0.05 - vpd) + Math.max(0, vpd - target - 0.15);
-	c += 0.1 * Math.max(0, temp - 28) + 0.2 * Math.max(0, temp - 30) + 0.1 * Math.max(0, 18 - temp);
+	c += 0.1 * Math.max(0, 18 - temp);
 	return c;
 }
 
