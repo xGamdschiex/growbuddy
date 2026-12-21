@@ -584,7 +584,7 @@ export const de: Record<string, string> = {
 	'devices.fanreg_phase_hold': 'hält das Optimum',
 	'devices.fanreg_target': 'Ziel ≥ {t}',
 	'devices.fanreg_next': 'nächste Prüfung in {min} min',
-	'devices.fanreg_hint': 'Der Pi ändert die Stufe in 5/2/1-%-Schritten (je näher am Ziel, desto feiner), misst 10 min die Wirkung auf den VPD und geht weiter oder zurück. Wärme zählt nicht, Luftfeuchte geht vor. Ohne messbare Wirkung läuft weniger Lüfter; im Dunkeln gilt ein um 0,2 kPa niedrigeres Ziel. Stufe von Hand wird überschrieben.',
+	'devices.fanreg_hint': 'Der Pi ändert die Stufe in 5/2/1-%-Schritten (je näher am Ziel, desto feiner), misst 15 min die Wirkung auf den VPD und geht weiter oder zurück. Jede Messung wird gemerkt – daraus ergibt sich die beste Stufe. Wärme zählt nicht, Luftfeuchte geht vor. Ohne messbare Wirkung läuft weniger Lüfter; im Dunkeln gilt ein um 0,2 kPa niedrigeres Ziel. Stufe von Hand wird überschrieben.',
 	'devices.fanreg_auto_note': 'Lüfterregelung an: Gerät läuft im Dauerbetrieb, die Stufe stellt der Pi.',
 	'devices.fanreg_unreachable': 'Ziel mit Abluft allein kaum erreichbar',
 	'devices.fanreg_last': 'Letzte Änderung {time}: {from} → {to} % ({why})',

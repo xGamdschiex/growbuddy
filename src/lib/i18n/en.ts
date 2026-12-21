@@ -584,7 +584,7 @@ export const en: Record<string, string> = {
 	'devices.fanreg_phase_hold': 'holding the optimum',
 	'devices.fanreg_target': 'target ≥ {t}',
 	'devices.fanreg_next': 'next check in {min} min',
-	'devices.fanreg_hint': 'The Pi changes the speed in 5/2/1 % steps (finer near the target), measures the effect on VPD for 10 min and continues or steps back. Heat does not count, humidity comes first. Without a measurable effect it runs less fan; in the dark the target is 0.2 kPa lower. Manual speed is overridden.',
+	'devices.fanreg_hint': 'The Pi changes the speed in 5/2/1 % steps (finer near the target), measures the effect on VPD for 15 min and continues or steps back. Every measurement is remembered – that yields the best speed. Heat does not count, humidity comes first. Without a measurable effect it runs less fan; in the dark the target is 0.2 kPa lower. Manual speed is overridden.',
 	'devices.fanreg_auto_note': 'Fan control on: the fan runs continuously, the Pi sets the speed.',
 	'devices.fanreg_unreachable': 'target hardly reachable by exhaust alone',
 	'devices.fanreg_last': 'Last change {time}: {from} → {to} % ({why})',
