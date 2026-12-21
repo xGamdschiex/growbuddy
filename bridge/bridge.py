@@ -85,6 +85,9 @@ FANREG_STEP_S = 60.0  # Messwert je Minute
 FANREG_STEP_PCT = 5  # grober Schritt (weit vom Ziel) und Mindestabstand für Sprünge zur Schätzung
 # Schrittweite nach Abstand zum Ziel: Bewertung > 0,1 → 5 %, darunter 2 %, im VPD-Band 1 % (Feinabstimmung)
 FANREG_FINE_COST = 0.1
+LAMP_GUARD_WAIT_S = 600.0  # Lampe so lange falsch (aus in der Lichtphase / an im Dunkeln) → Zeitschaltung neu setzen
+LAMP_GUARD_GAP_S = 300.0  # danach höchstens alle 5 min erneut
+FANREG_DARK_OFFSET = 0.2  # kPa: VPD-Ziel in der Dunkelphase niedriger
 # Suche nach dem „Sweet Spot“ (Perturb & Observe): Stufe ändern, Wirkung abwarten, bewerten, weiter/zurück.
 # Mehr Abluft trocknet, kühlt aber auch – und kühlere Luft senkt den VPD. Welche Wirkung überwiegt, hängt von Lampe,
 # Pflanzen und Außenluft ab; deshalb wird gemessen statt gerechnet.
@@ -619,6 +622,13 @@ def check_fanreg(p: object, cur: dict | None = None) -> dict | None:
     return {"on": out["on"], "min": out["min"], "max": out["max"]}
 
 
+def fanreg_target(vpd_min: float | None, light_on: bool | None) -> float | None:
+    """VPD-Ziel der Lüfterregelung: in der Dunkelphase niedriger (Spaltöffnungen zu, kaum Verdunstung)."""
+    if vpd_min is None:
+        return None
+    return round(max(mh.VPD_RANGE[0], vpd_min - FANREG_DARK_OFFSET), 2) if light_on is False else vpd_min
+
+
 def fanreg_step_pct(cost: float) -> int:
     """Schrittweite der Suche: grob weit weg vom Ziel, fein (1 %) im VPD-Band."""
     return 1 if cost <= 1e-9 else 2 if cost < FANREG_FINE_COST else FANREG_STEP_PCT
@@ -653,6 +663,7 @@ class FanTuner:
         self.phase = "start"
         self.best: dict = {}  # gefundenes Optimum je Lichtzustand (an/aus) → Startpunkt nach dem Licht-Wechsel
         self.checked_at: float | None = None  # letzte Bewertung (Monotonzeit)
+        self.ref: dict | None = None  # beste Messung im jetzigen Licht-/Außenzustand: {cost, level, key}
 
     def add(self, t: float, vpd: float, temp_c: float, key: tuple, out: dict | None = None) -> None:
         o_t = o_ah = None
@@ -696,7 +707,7 @@ class FanTuner:
             self.phase = "measure"
             return level, "misst"
         if self._outside_changed():
-            self.prev, self.phase, self.hold_until = None, "measure", -1e9
+            self.prev, self.ref, self.phase, self.hold_until = None, None, "measure", -1e9
             self._moved(t)
             if hint is not None and lo <= hint <= hi and abs(hint - level) >= FANREG_STEP_PCT:
                 return hint, "Außenluft geändert (Fenster?) – zur Schätzung"
@@ -720,7 +731,9 @@ class FanTuner:
         cost = fanreg_cost(vpd, temp, target)
         self.cost = round(cost, 3)
         prev = self.prev if self.prev and self.prev["key"] == key else None
+        ref = self.ref if self.ref and self.ref["key"] == key and lo <= self.ref["level"] <= hi else None
         peak = False
+        pct = None
         moved = 0 if prev is None else (level > prev["level"]) - (level < prev["level"])
         if prev is None or moved == 0:
             humid = target is not None and vpd < target - VPD_TOLERANCE
@@ -734,12 +747,17 @@ class FanTuner:
                 step, why = moved, "besser – weiter so"
             elif d > FANREG_EPS:
                 step, why, peak = -moved, "schlechter – zurück", True
-            elif target is not None and vpd < target - VPD_TOLERANCE:
-                # zu feucht: in die Richtung, die nicht schlechter wurde – sonst sänke die Stufe schleichend weiter
-                step, why = (moved, "gleich, zu feucht – weiter so") if d <= 0 else (-moved, "gleich, zu feucht – andere Richtung")
+            elif ref is not None and cost > ref["cost"] + FANREG_EPS and ref["level"] != level:
+                # schleichend schlechter geworden (jeder Schritt einzeln im Rauschen) → zur besten gemessenen Stufe
+                step, why, peak = (1 if ref["level"] > level else -1), "schleichend schlechter – zur besten Stufe", True
+                pct = abs(ref["level"] - level)
             else:
-                step, why = -1, "gleich gut – weniger Lüfter"
-        pct = abs(level - prev["level"]) if peak else fanreg_step_pct(cost)  # zurück = genau auf die vorige Stufe
+                # kein messbarer Unterschied → weniger Lüfter (leiser, kein Pendeln); bis es messbar schlechter wird
+                step, why = -1, "kein Unterschied – weniger Lüfter"
+        if pct is None:
+            pct = abs(level - prev["level"]) if peak else fanreg_step_pct(cost)  # zurück = genau auf die vorige Stufe
+        if ref is None or cost < ref["cost"]:
+            self.ref = {"cost": cost, "level": level, "key": key}
         if (prev is None or moved == 0) and not lo <= level + step * pct <= hi:
             step, why = -step, "am Rand – andere Richtung probieren"  # sonst bliebe die Suche am Rand hängen
         new = max(lo, min(hi, level + step * pct))
@@ -801,6 +819,11 @@ class DeviceLink:
         self.ramp_cfg: dict[str, int] | None = dict(mh.RAMP_DEFAULT) if caps.get("ramp") else None
         self.ramp_phase: str | None = None  # "rise"/"set" während einer Rampe (fürs Protokoll)
         self.dark_tries = 0  # Versuche, die Lampe in der Dunkelphase zurück auf Zeitschaltung zu stellen
+        # Lampen-Wächter: Lampe aus in der Lichtphase / an in der Dunkelphase (z. B. Regler am Gerät verstellt)
+        self.lamp_wrong: str | None = None
+        self.lamp_wrong_since = 0.0
+        self.lamp_fix_at = -1e9
+        self.lamp_fix_tries = 0
         self.on_auto: Callable[[], None] | None = None  # Einstellungen speichern
 
     @property
@@ -1609,8 +1632,9 @@ class Bridge:
             key = (lamp.on, lamp.level) if lamp else (None, None)
             tuner = link.fanreg_tuner
             tuner.add(now, vpd_now, st.temp_c, key, out)
-            guess = best_level(st.temp_c, st.rh, out, st.level, fr["min"], fr["max"], link.vpd_min)
-            want, why = tuner.decide(now, st.level, fr["min"], fr["max"], link.vpd_min, st.temp_c, out,
+            target = fanreg_target(link.vpd_min, key[0])
+            guess = best_level(st.temp_c, st.rh, out, st.level, fr["min"], fr["max"], target)
+            want, why = tuner.decide(now, st.level, fr["min"], fr["max"], target, st.temp_c, out,
                                      None if guess is None else guess["level"])
             nxt = max(tuner.hold_until, (now if tuner.changed_at is None else tuner.changed_at) + FANREG_CYCLE_S) - now
             link.fanreg_info = {"reason": why, "phase": tuner.phase, "vpd": round(vpd_now, 2), "score": tuner.cost,
@@ -1623,7 +1647,7 @@ class Bridge:
             ok, err = await link.command("level", want)
             link.fanreg_last = {"t": int(time.time()), "from": st.level, "to": want, "why": why, "ok": ok}
             log.info("Lüfterregelung: innen %.1f °C %.0f %% (VPD %.2f, Ziel %s, Bewertung %s), außen %s → Stufe %s → %s (%s): %s",
-                     st.temp_c, st.rh, vpd_now, "–" if link.vpd_min is None else f"{link.vpd_min:.2f}",
+                     st.temp_c, st.rh, vpd_now, "–" if target is None else f"{target:.2f}" + (" dunkel" if key[0] is False else ""),
                      "–" if tuner.cost is None else f"{tuner.cost:.3f}",
                      "–" if not out else f"{out.get('temp')} °C {out.get('rh')} %", st.level, want, why, "ok" if ok else err)
 
@@ -1729,6 +1753,8 @@ class Bridge:
                     link.ramp_phase = None
                 if st.mode != "cmd":
                     link.dark_tries = 0
+                    # an trotz Zeitschaltung (Sonnenuntergang ist vorbei) → Zeitschaltung neu setzen
+                    await self._lamp_guard(link, "dark_on" if st.on is True and minute - light_min >= 5 else None)
                     continue
                 # Ende des Sonnenuntergangs (Lampe gedimmt im Handbetrieb) ist erwartet → still übergeben.
                 # Eine ausgehende Lampe bestätigt oft nicht rechtzeitig: Alarm erst, wenn sie nach mehreren Versuchen
@@ -1751,7 +1777,12 @@ class Bridge:
                 continue
             link.dark_tries = 0
             if st.on is not True:
-                continue  # Lampe aus (z. B. Zeitschaltung der Lampe geht anders) → nie einschalten
+                # Lampe aus in der Lichtphase: nicht dimmen (eine aus-Lampe wird nie gedimmt), aber nach einer Wartefrist
+                # die Zeitschaltung neu setzen – die schaltet sie dann selbst wieder ein (Nutzerwunsch 2026-12-21:
+                # Regler am Gerät wird manchmal versehentlich verstellt).
+                await self._lamp_guard(link, "light_off")
+                continue
+            await self._lamp_guard(link, None)
             want, ramping = mh.ramp_target(minute, light_min, link.ramp_cfg)
             phase = ("rise" if minute < light_min / 2 else "set") if ramping else None
             if phase != link.ramp_phase:
@@ -1774,6 +1805,33 @@ class Bridge:
                     ok, err = await link.lamp_level(want)
                 ok2, err2 = await link.command("timer", 0, link.timer_cfg)
                 log.info("Lampe auf %s %% + Zeitschaltung: %s / %s", want, "ok" if ok else err, "ok" if ok2 else err2)
+
+    async def _lamp_guard(self, link: DeviceLink, wrong: str | None) -> None:
+        """Lampe stimmt nicht mit der Zeitschaltung überein (aus in der Lichtphase, an in der Dunkelphase):
+        erst nach LAMP_GUARD_WAIT_S eingreifen (Gerät schaltet zum Phasenwechsel selbst, Nutzer hantiert kurz),
+        dann Zeitschaltung neu setzen; höchstens alle LAMP_GUARD_GAP_S, Meldung beim 1. und (dringend) 3. Versuch."""
+        now = self._mono()
+        if wrong != link.lamp_wrong:
+            if wrong is None and link.lamp_fix_tries:
+                log.info("Lampe läuft wieder nach Zeitschaltung")
+            link.lamp_wrong, link.lamp_wrong_since, link.lamp_fix_tries = wrong, now, 0
+            return
+        if wrong is None or now - link.lamp_wrong_since < LAMP_GUARD_WAIT_S or now - link.lamp_fix_at < LAMP_GUARD_GAP_S:
+            return
+        link.lamp_fix_at = now
+        link.lamp_fix_tries += 1
+        what = "aus in der Lichtphase" if wrong == "light_off" else "an in der Dunkelphase"
+        ok, err = await link.command("timer", 0, link.timer_cfg)
+        log.warning("Lampe %s (Modus %s) → Zeitschaltung neu gesetzt (Versuch %s): %s",
+                    what, link.status.mode if link.status else "?", link.lamp_fix_tries, "ok" if ok else err)
+        mins = int(LAMP_GUARD_WAIT_S // 60)
+        if link.lamp_fix_tries == 1:
+            await self.push(f"Lampe {what}",
+                            f"Lampe war über {mins} min {what.split(' ')[0]} (Regler verstellt?) – Zeitschaltung neu gesetzt.",
+                            "high", "bulb")
+        elif link.lamp_fix_tries == 3:
+            await self.push(f"Lampe {what}", f"Lampe bleibt {what.split(' ')[0]}, obwohl die Zeitschaltung neu gesetzt wurde. Bitte prüfen!",
+                            "urgent", "bulb")
 
     # ─── Alarme ──
     async def push(self, title: str, text: str, priority: str = "default", tags: str = "") -> None:

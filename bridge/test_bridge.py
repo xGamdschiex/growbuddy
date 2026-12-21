@@ -556,6 +556,36 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         await self.bridge.ramp_step(self.at(14, 10))
         self.assertEqual(self.backend.conns[LAMP].written, [])
 
+    async def lamp_again(self, at, **kw):
+        self.mono.t += 60
+        self.backend.conns[LAMP].on_data(status(LAMP_ID, **kw))
+        await self.bridge.ramp_step(at)
+        return self.backend.conns[LAMP].written
+
+    async def test_lamp_off_in_light_gets_timer_back_after_wait(self):
+        # Regler am Gerät versehentlich verstellt: Lampe aus in der Lichtphase → nach 10 min Zeitschaltung neu
+        await self.lamp_ready({"rise": 0, "set": 0, "level": 36}, on=0, mode="cmd")
+        await self.bridge.ramp_step(self.at(20, 0))
+        for _ in range(9):
+            self.assertEqual(await self.lamp_again(self.at(20, 5), on=0, level=36, mode="cmd"), [])
+        w = await self.lamp_again(self.at(20, 10), on=0, level=36, mode="cmd")
+        self.assertEqual(len(w), 1)
+        self.assertTrue(w[0].startswith(f"60|0|32527|{LAMP_ID}|1|".encode()))  # nur Zeitschaltung, kein Dimmen/Einschalten
+        self.assertEqual([a[0] for a in self.bridge.sent_alerts], ["Lampe aus in der Lichtphase"])
+        w.clear()
+        self.assertEqual(await self.lamp_again(self.at(20, 11), on=0, level=36, mode="cmd"), [])  # höchstens alle 5 min
+        await self.lamp_again(self.at(20, 12), on=1, level=36, mode="auto")  # läuft wieder → zurückgesetzt
+        self.assertIsNone(self.bridge.links[LAMP_ID].lamp_wrong)
+
+    async def test_lamp_on_in_dark_auto_gets_timer_back(self):
+        await self.lamp_ready({"rise": 0, "set": 0, "level": 36}, on=1, mode="auto")
+        await self.bridge.ramp_step(self.at(11, 0))  # Dunkelphase 10:00–14:00
+        for _ in range(9):
+            self.assertEqual(await self.lamp_again(self.at(11, 5), on=1, level=36, mode="auto"), [])
+        w = await self.lamp_again(self.at(11, 10), on=1, level=36, mode="auto")
+        self.assertTrue(w and w[0].startswith(f"60|0|32527|{LAMP_ID}|1|".encode()))
+        self.assertEqual([a[0] for a in self.bridge.sent_alerts], ["Lampe an in der Dunkelphase"])
+
     async def test_manual_lamp_in_dark_gets_timer_back(self):
         await self.lamp_ready({"rise": 0, "set": 0, "level": 36}, level=10, mode="cmd")
         await self.bridge.ramp_step(self.at(11, 0))  # Dunkelphase 10:00–14:00
@@ -895,13 +925,39 @@ class FanTunerTest(unittest.TestCase):
     def test_step_size_by_distance(self):
         self.assertEqual([br.fanreg_step_pct(c) for c in (0.0, 0.05, 0.3)], [1, 2, 5])
 
-    def test_humid_no_creeping_down(self):
-        # zu feucht und Messung kaum anders: nicht schleichend weniger Lüfter, sondern zurück nach oben
+    def test_creeping_worse_returns_to_best(self):
+        # jeder Schritt einzeln im Rauschen, zusammen aber messbar schlechter → zurück zur besten gemessenen Stufe
         tuner = br.FanTuner()
-        tuner.prev, tuner.changed_at = {"cost": 0.54, "level": 45, "key": (True, 60)}, 0.0
+        key = (True, 60)
+        tuner.prev, tuner.changed_at = {"cost": 0.53, "level": 45, "key": key}, 0.0
+        tuner.ref = {"cost": 0.45, "level": 55, "key": key}
         for i in range(11):
-            tuner.add(i * 60.0, 0.6, 26.0, (True, 60))
-        self.assertEqual(tuner.decide(600.0, 40, 25, 60, 1.2, 26.0, None), (45, "gleich, zu feucht – andere Richtung"))
+            tuner.add(i * 60.0, 0.6, 26.0, key)
+        self.assertEqual(tuner.decide(600.0, 40, 25, 60, 1.2, 26.0, None), (55, "schleichend schlechter – zur besten Stufe"))
+        self.assertEqual(tuner.phase, "search")
+        self.assertGreater(tuner.hold_until, 600.0 + br.FANREG_HOLD_S)
+
+    def test_no_effect_goes_low_without_pingpong(self):
+        # Dunkelphase 21.12.: Lüfter ohne messbare Wirkung (VPD ~0,40 bei 40 % wie bei 60 %) → nicht auf Max pendeln
+        tuner, level, t, levels = br.FanTuner(), 60, 0.0, []
+        n = 0
+        while t < 8 * 3600:
+            n += 1
+            vpd = 0.40 + (0.01 if n % 7 == 0 else -0.005 if n % 5 == 0 else 0.0)
+            tuner.add(t, vpd, 18.5, (False, None))
+            level, _ = tuner.decide(t, level, 25, 60, br.fanreg_target(1.2, False), 18.5, None)
+            levels.append(level)
+            t += 60
+        tail = levels[len(levels) // 2:]
+        self.assertLess(sum(tail) / len(tail), 35, sorted(set(tail)))
+        changes = sum(1 for a, b in zip(tail, tail[1:]) if a != b)
+        self.assertLessEqual(changes, len(tail) / 20, changes)  # am Minimum: 30 min halten, dann kurz nach oben prüfen
+
+    def test_dark_target(self):
+        self.assertEqual(br.fanreg_target(1.2, True), 1.2)
+        self.assertEqual(br.fanreg_target(1.2, False), 1.0)
+        self.assertEqual(br.fanreg_target(0.5, False), 0.4)
+        self.assertIsNone(br.fanreg_target(None, False))
 
     def test_limits_clamp(self):
         self.assertEqual(br.FanTuner().decide(0.0, 80, 25, 60, 1.2, 26.0, None), (60, "Grenzen"))
