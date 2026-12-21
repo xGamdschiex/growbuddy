@@ -2,7 +2,7 @@
  * Grow-Kurzinfo fürs Pi-Display (v1.7.3).
  *
  * Für den Grow, der im Zelt steht, schickt die App eine kleine Zusammenfassung über das Geräte-Relay:
- * Phase/Woche, letztes Gießen (Zeit, Menge, gedüngt, EC/pH) und die gemessenen EC-Werte der Check-ins.
+ * Phase/Woche, letztes Gießen (Zeit, Menge, gedüngt, EC/pH) und das EC je Gießen (gemessen, sonst Soll).
  * Bewusst KEINE Fotos, Notizen, Sortennamen. Gesendet wird nur bei Änderung; ohne Zelt-Grow wird sie gelöscht.
  */
 import { get } from 'svelte/store';
@@ -31,7 +31,7 @@ export interface GrowCard {
 	area_m2: number | null;
 	ppf: number;
 	water: { t: number; ml: number | null; mode: 'hand' | 'reservoir'; nutrients: boolean; ec: number | null; ph: number | null } | null;
-	ec: [number, number][];
+	ec: [number, number, 0 | 1][];
 }
 
 function ecIn(ms: number | null, unit: ECEinheit): number | null {
@@ -68,10 +68,15 @@ export function buildGrowCard(grow: Grow, checkins: CheckIn[], unit: ECEinheit, 
 					ph: lastWater.ph_measured ?? null,
 				}
 			: null,
+		// v1.7.12: EC je Gießen (gemessen, sonst Soll aus dem Düngerrechner) – Check-ins ohne Gießen zählen nicht.
+		// Drittes Feld: 1 = Sollwert.
 		ec: own
-			.filter((c) => c.ec_measured !== null && c.ec_measured > 0)
+			.filter((c) => c.watered && ((c.ec_measured ?? 0) > 0 || (c.ec_target ?? 0) > 0))
 			.slice(-EC_POINTS)
-			.map((c) => [sec(c), ecIn(c.ec_measured, unit) as number]),
+			.map((c) => {
+				const measured = (c.ec_measured ?? 0) > 0;
+				return [sec(c), ecIn(measured ? c.ec_measured : (c.ec_target ?? null), unit) as number, measured ? 0 : 1];
+			}),
 	};
 }
 

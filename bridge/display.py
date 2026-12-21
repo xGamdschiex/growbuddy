@@ -504,7 +504,7 @@ class App:
             "temp": ("Temperatur", "°C", 1, C["temp"], t_cur),
             "rh": ("Luftfeuchte", "%", 1, C["rh"], rh_cur),
             "vpd": ("VPD", "kPa", 2, C["vpd"], v_cur),
-            "ec": ("EC", unit_ec, ec_digits, C["ec"], series["ec"][-1][1] if series["ec"] else None),
+            "ec": ("EC Gießen", unit_ec, ec_digits, C["ec"], series["ec"][-1][1] if series["ec"] else None),
         }
 
         # Kopf wie die Handy-Übersicht: Grow-Zeile, darunter 4 Werte (innen groß, außen/Bestwert klein) – Tippen
@@ -534,8 +534,10 @@ class App:
             vx = cx - (vw + 2 + uw) / 2
             d.text((vx, top + 21), val, font=F["l"], fill=color, anchor="ls")
             d.text((vx + vw + 2, top + 21), unit, font=F["xs"], fill=color, anchor="ls")
-            if key == "ec":
-                sub = f"vor {ago(series['ec'][-1][0], now)}" if series["ec"] else "keine Messung"
+            if key == "ec":  # EC vom letzten Gießen: gemessen, sonst Soll aus dem Düngerrechner
+                last_ec = ((card or {}).get("ec") or [[0, 0, 0]])[-1]
+                kind_ec = "Soll" if len(last_ec) > 2 and last_ec[2] == 1 else "gemessen"
+                sub = f"{kind_ec} · vor {ago(series['ec'][-1][0], now)}" if series["ec"] else "kein Gießen mit EC"
                 sub_col = C["mut"]
             else:
                 sub, sub_col = (sub2.get(key), C["out"]) if sub2.get(key) else ("", C["mut"])
@@ -580,8 +582,8 @@ class App:
             pts_ec = series["ec"]
             t0 = pts_ec[0][0] if pts_ec else now - 7 * 86400
             ec_span = max(now - t0, 86400) * 1.04
-            empty = "Keine EC-Messungen im Grow" if card else "Kein Grow zugeordnet"
-            self.big_chart(d, box, pts_ec, [], now, ec_span, color, f"EC ({unit})", digits, cur,
+            empty = "Noch kein Gießen mit EC (App: Düngerrechner)" if card else "Kein Grow zugeordnet"
+            self.big_chart(d, box, pts_ec, [], now, ec_span, color, f"EC beim Gießen ({unit})", digits, cur,
                            dots=True, gap_s=None, empty=empty, date_axis=True)
         else:
             vals = [v for _, v in series[self.metric]]

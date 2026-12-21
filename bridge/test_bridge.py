@@ -407,12 +407,12 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.bridge.claimed = True
         self.cloud.replies = [{"phase": "Veg", "week": 5, "day": 2, "unit": "ppm500", "notes": "geheim",
                                "water": {"t": 1800000000, "ml": 1500, "mode": "x", "nutrients": True, "ec": 900, "ph": 5.9},
-                               "ec": [[1, 800], ["x", 1], [2, 900]]}]
+                               "ec": [[1, 800], ["x", 1], [2, 900, 1], [3, 950, "x"]]}]
         await self.bridge.grow_card_step()
         card = self.bridge.grow_card
         self.assertNotIn("notes", card)
         self.assertEqual(card["water"]["mode"], "hand")
-        self.assertEqual(card["ec"], [[1, 800], [2, 900]])
+        self.assertEqual(card["ec"], [[1, 800, 0], [2, 900, 1], [3, 950, 0]])
         self.cloud.replies = [None]
         await self.bridge.grow_card_step()
         self.assertIsNone(self.bridge.grow_card)

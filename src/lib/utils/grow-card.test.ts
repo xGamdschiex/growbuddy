@@ -13,23 +13,28 @@ function ci(day: number, extra: Partial<CheckIn>): CheckIn {
 }
 
 describe('buildGrowCard', () => {
-	it('nimmt das letzte Gießen und nur gemessene EC-Werte, in der gewählten Einheit', () => {
+	it('nimmt das letzte Gießen und EC nur vom Gießen (gemessen, sonst Soll), in der gewählten Einheit', () => {
 		const card = buildGrowCard(grow, [
 			ci(2, { watered: true, water_ml: 1500, nutrients_given: true, ec_measured: 1.6, ph_measured: 5.9 }),
+			ci(3, { watered: true, nutrients_given: true, ec_target: 1.8 }),
 			ci(4, { ec_measured: 1.82 }),
 			ci(5, { watered: true, water_ml: 1000 }),
 			ci(6, {}),
-			{ ...ci(7, { ec_measured: 9 }), grow_id: 'anderer' },
+			{ ...ci(7, { watered: true, ec_measured: 9 }), grow_id: 'anderer' },
 		], 'ppm500');
 		expect(card.water).toEqual({ t: Date.parse('2026-10-05T12:00:00Z') / 1000, ml: 1000, mode: 'hand', nutrients: false, ec: null, ph: null });
-		expect(card.ec).toEqual([[Date.parse('2026-10-02T12:00:00Z') / 1000, 800], [Date.parse('2026-10-04T12:00:00Z') / 1000, 910]]);
+		expect(card.ec).toEqual([[Date.parse('2026-10-02T12:00:00Z') / 1000, 800, 0], [Date.parse('2026-10-03T12:00:00Z') / 1000, 900, 1]]);
 		expect(card.unit).toBe('ppm500');
 		expect(JSON.stringify(card)).not.toContain('privat'); // keine Notizen
 	});
-	it('ohne Gießen → water null; EC auf die letzten Punkte begrenzt', () => {
-		const many = Array.from({ length: 60 }, (_, i) => ci(1, { id: `x${i}`, ec_measured: 1 + i / 100, created_at: new Date(Date.UTC(2026, 9, 1, 0, i)).toISOString() }));
-		const card = buildGrowCard(grow, many, 'mS/cm');
+	it('ohne Gießen → water null, kein EC', () => {
+		const card = buildGrowCard(grow, [ci(3, { ec_measured: 1.5 })], 'mS/cm');
 		expect(card.water).toBeNull();
+		expect(card.ec).toEqual([]);
+	});
+	it('EC auf die letzten Punkte begrenzt', () => {
+		const many = Array.from({ length: 60 }, (_, i) => ci(1, { id: `x${i}`, watered: true, ec_measured: 1 + i / 100, created_at: new Date(Date.UTC(2026, 9, 1, 0, i)).toISOString() }));
+		const card = buildGrowCard(grow, many, 'mS/cm');
 		expect(card.ec.length).toBe(EC_POINTS);
 		expect(card.ec[card.ec.length - 1][1]).toBe(1.59);
 	});

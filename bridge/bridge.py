@@ -1225,8 +1225,8 @@ def clean_grow_card(card: Any) -> dict | None:
         out["water"] = {"t": num(w.get("t")), "ml": num(w.get("ml")), "mode": "reservoir" if w.get("mode") == "reservoir" else "hand",
                         "nutrients": w.get("nutrients") is True, "ec": num(w.get("ec")), "ph": num(w.get("ph"))}
     for p in card.get("ec") or []:
-        if isinstance(p, list) and len(p) == 2 and num(p[0]) is not None and num(p[1]) is not None:
-            out["ec"].append([p[0], p[1]])
+        if isinstance(p, list) and len(p) in (2, 3) and num(p[0]) is not None and num(p[1]) is not None:
+            out["ec"].append([p[0], p[1], 1 if len(p) == 3 and p[2] == 1 else 0])  # 3. Feld: 1 = Sollwert
     out["ec"] = out["ec"][-60:]
     return out
 
