@@ -34,7 +34,7 @@ WINDOW_S = 24 * 3600
 SAMPLE_S = 60
 GAP_S = 6 * SAMPLE_S
 W, H = 480, 320
-TOP, TABS = 30, 46  # Kopfzeile, Reiterleiste unten
+TOP, TABS = 22, 46  # Kopfzeile (schmal), Reiterleiste unten
 ROW, STEP = 40, 44  # Einstellungszeilen
 IDLE_S = 120  # ohne Berührung zurück zur Übersicht
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
@@ -370,7 +370,7 @@ class App:
         d.ellipse((tx - 5, ty - 5, tx + 5, ty + 5), outline=C["ok"], width=2)
 
     def draw_header(self, d: ImageDraw.ImageDraw, st: dict | None, now: float) -> None:
-        d.text((10, 6), "GrowBuddy", font=F["hb"], fill=C["fg"])
+        d.text((10, 3), "GrowBuddy", font=F["sb"], fill=C["mut"])
         if st is None or st["age"] > 30:
             dot, msg = C["bad"], "Bridge läuft nicht"
         elif st.get("paused"):
@@ -385,10 +385,10 @@ class App:
             if issue:  # VPD-Steuerung hält ihr Ziel seit ≥ 20 min nicht
                 mins = max(1, int((time.time() - issue.get("since", time.time())) / 60))
                 dot, msg = C["warn"], f"VPD {'zu feucht' if issue.get('kind') == 'humid' else 'sehr trocken'} seit {mins} min"
-        x = 10 + int(d.textlength("GrowBuddy", font=F["hb"])) + 10
-        d.ellipse((x, 11, x + 10, 21), fill=dot)
-        d.text((x + 16, 8), msg, font=F["s"], fill=C["mut"])
-        d.text((W - 10, 6), time.strftime("%H:%M", time.localtime(now)), font=F["hb"], fill=C["fg"], anchor="ra")
+        x = 10 + int(d.textlength("GrowBuddy", font=F["sb"])) + 8
+        d.ellipse((x, 7, x + 8, 15), fill=dot)
+        d.text((x + 13, 4), fit(d, msg, F["xs"], W - x - 70), font=F["xs"], fill=C["mut"])
+        d.text((W - 10, 3), time.strftime("%H:%M", time.localtime(now)), font=F["sb"], fill=C["fg"], anchor="ra")
 
     def draw_tabs(self, d: ImageDraw.ImageDraw) -> None:
         tabs = [("klima", "Übersicht", "chart"), ("luefter", "Abluft", "fan"), ("lampe", "Lampe", "bulb"), ("system", "System", "gear")]
@@ -507,46 +507,74 @@ class App:
             "ec": ("EC", unit_ec, ec_digits, C["ec"], series["ec"][-1][1] if series["ec"] else None),
         }
 
+        # Kopf wie die Handy-Übersicht: Grow-Zeile, darunter 4 Werte (innen groß, außen/Bestwert klein) – Tippen
+        # wählt den großen Verlauf. Unten eine Zeile Abluft/Lampe.
         title, detail = grow_line(card, now)
-        out = (st or {}).get("outdoor")  # Außensensor (passiv von der Bridge mitgelesen)
-        if isinstance(out, dict) and (out.get("temp") is not None or out.get("rh") is not None):
-            parts = [f"{out['temp']:.1f} °C" if out.get("temp") is not None else None, f"{out['rh']:.0f} %" if out.get("rh") is not None else None]
-            detail = f"Außen {' · '.join(p for p in parts if p)}" + (f"  |  {detail}" if detail else "")
-        d.text((10, TOP + 1), fit(d, title, F["sb"], W - 20), font=F["sb"], fill=C["fg"] if card else C["mut"])
-        d.text((10, TOP + 18), fit(d, detail, F["xs"], W - 20), font=F["xs"], fill=C["mut"])
-
-        top, bottom = TOP + 36, H - TABS - 6
-        side_x = W - 142
-        gap = 4
-        th = (bottom - top - 3 * gap) // 4
+        line = f"{title}  ·  {detail}" if title else detail
+        d.text((10, TOP), fit(d, line, F["xs"], W - 20), font=F["xs"], fill=C["fg"] if card else C["mut"])
+        vpd_label = "VPD"
+        if best.get("vpd") is not None:
+            sub2["vpd"] = f"{best['level']} % → {best['vpd']:.2f}"
+            vpd_label = "VPD · gemessen" if best.get("src") == "measured" else "VPD · Schätzung"
+        top = TOP + 18
+        vh = 58
+        cw = (W - 12 - 3 * 4) / 4
         for i, key in enumerate(("temp", "rh", "vpd", "ec")):
             label, unit, digits, color, cur = meta[key]
-            y = top + i * (th + gap)
-            box = (side_x, y, W - 6, y + th)
+            x0 = 6 + i * (cw + 4)
+            box = (int(x0), top, int(x0 + cw), top + vh)
             sel = self.metric == key
             d.rounded_rectangle(box, radius=9, fill=C["card2"] if sel else C["card"])
             if sel:
-                d.rounded_rectangle((box[0], box[1] + 6, box[0] + 4, box[3] - 6), radius=2, fill=color)
-            d.text((box[0] + 10, y + 5), label, font=F["xs"], fill=C["mut"])
-            vals = [v for _, v in series[key]]
+                d.rounded_rectangle((box[0] + 14, box[3] - 3, box[2] - 14, box[3]), radius=1, fill=color)
+            cx = (box[0] + box[2]) / 2
+            val = "–" if cur is None else f"{cur:.{digits}f}"
+            vw = d.textlength(val, font=F["l"])
+            uw = d.textlength(unit, font=F["xs"])
+            vx = cx - (vw + 2 + uw) / 2
+            d.text((vx, top + 21), val, font=F["l"], fill=color, anchor="ls")
+            d.text((vx + vw + 2, top + 21), unit, font=F["xs"], fill=color, anchor="ls")
             if key == "ec":
-                sub = f"vor {ago(series['ec'][-1][0], now)}" if series["ec"] else ""
+                sub = f"vor {ago(series['ec'][-1][0], now)}" if series["ec"] else "keine Messung"
+                sub_col = C["mut"]
             else:
-                sub = f"Ø {sum(vals) / len(vals):.{digits}f}" if vals else ""
-            d.text((box[2] - 8, y + 5), sub, font=F["xs"], fill=C["mut"], anchor="ra")
-            d.text((box[0] + 10, box[3] - 5), "–" if cur is None else f"{cur:.{digits}f}", font=F["mb"], fill=color, anchor="ls")
-            if sub2.get(key):
-                d.text((box[2] - 8, box[3] - 6), sub2[key], font=F["xs"], fill=C["out"], anchor="rs")
-            else:
-                d.text((box[2] - 8, box[3] - 6), unit, font=F["xs"], fill=C["mut"], anchor="rs")
+                sub, sub_col = (sub2.get(key), C["out"]) if sub2.get(key) else ("", C["mut"])
+            d.text((cx, top + 32), fit(d, vpd_label if key == "vpd" else label, F["xs"], cw - 6), font=F["xs"], fill=C["mut"], anchor="mm")
+            if sub:
+                d.text((cx, top + 45), fit(d, sub, F["xs"], cw - 6), font=F["xs"], fill=sub_col, anchor="mm")
 
             def choose(_x, _y, k=key):
                 self.metric, self.cursor = k, None
 
             self.buttons.append((box, choose))
 
+        # Unten: Abluft + Lampe in einer Zeile (wie Ventilator-Kachel/Lampenzeile der App)
+        bottom = H - TABS - 20
+        parts = []
+        if fan.get("online") is True:
+            ftxt = f"Abluft {fan.get('level', '–')} %"
+            if fan.get("rpm"):
+                ftxt += f" · {fan['rpm']} U/min"
+            if fr:
+                ph = {"measure": "misst", "search": "sucht", "hold": "hält"}.get(fr.get("phase") or "", "")
+                ftxt += f" · Regelung {ph}".rstrip()
+            parts.append((ftxt, C["fg"]))
+        if lamp.get("online") is True:
+            parts.append((f"Lampe {'an ' + str(lamp.get('level', '–')) + ' %' if lamp.get('on') else 'aus'}",
+                          C["warn"] if lamp.get("on") else C["mut"]))
+        x = 10
+        for i, (txt, col) in enumerate(parts):
+            if i:
+                d.text((x, bottom + 9), "·", font=F["xs"], fill=C["mut"], anchor="lm")
+                x += 12
+            txt = fit(d, txt, F["xs"], W - 10 - x)
+            d.text((x, bottom + 9), txt, font=F["xs"], fill=col, anchor="lm")
+            x += d.textlength(txt, font=F["xs"]) + 6
+        bottom -= 3
+        top += vh + 4
+
         label, unit, digits, color, _cur = meta[self.metric]
-        box = (6, top, side_x - 6, bottom)
+        box = (6, top, W - 6, bottom)
         cur = self.cursor if self.cursor and self.cursor[1] > now else None
         if self.metric == "ec":
             pts_ec = series["ec"]
@@ -574,7 +602,7 @@ class App:
                 tline.append((now, target))
             sec = second.get(self.metric) or []
             self.big_chart(d, box, series[self.metric], lights, now, span, color, title, digits, cur, band=band, target=tline,
-                           second=sec, second_label=("grau: beste Stufe (Schätzung)" if self.metric == "vpd" else "grau: außen"))
+                           second=sec, second_label=("grau: beste Stufe" if self.metric == "vpd" else "grau: außen"))
             # Zeitraum oben rechts im Verlauf
             for i, hrs in enumerate((24, 12, 6)):
                 bx1 = box[2] - 6 - i * 42
