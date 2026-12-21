@@ -85,16 +85,21 @@ FANREG_STEP_S = 60.0  # Messwert je Minute
 FANREG_STEP_PCT = 5  # grober Schritt (weit vom Ziel) und Mindestabstand für Sprünge zur Schätzung
 # Schrittweite nach Abstand zum Ziel: Bewertung > 0,1 → 5 %, darunter 2 %, im VPD-Band 1 % (Feinabstimmung)
 FANREG_FINE_COST = 0.1
+# Gelernte Wirkung: je Lichtzustand und 5-%-Bereich gleitendes Mittel aus VPD, °C und Außenfeuchte jeder
+# eingeschwungenen Messung. Außenfeuchte wird herausgerechnet (feuchtere Raumluft → innen genauso viel feuchter).
+FANREG_LEARN_BUCKET = 5
+FANREG_LEARN_ALPHA = 0.3
+FANREG_LEARN_MIN_N = 2  # so viele Messungen je Bereich, bevor er zählt
 LAMP_GUARD_WAIT_S = 600.0  # Lampe so lange falsch (aus in der Lichtphase / an im Dunkeln) → Zeitschaltung neu setzen
 LAMP_GUARD_GAP_S = 300.0  # danach höchstens alle 5 min erneut
 FANREG_DARK_OFFSET = 0.2  # kPa: VPD-Ziel in der Dunkelphase niedriger
 # Suche nach dem „Sweet Spot“ (Perturb & Observe): Stufe ändern, Wirkung abwarten, bewerten, weiter/zurück.
 # Mehr Abluft trocknet, kühlt aber auch – und kühlere Luft senkt den VPD. Welche Wirkung überwiegt, hängt von Lampe,
 # Pflanzen und Außenluft ab; deshalb wird gemessen statt gerechnet.
-FANREG_CYCLE_S = 600.0  # nach jeder Änderung so lange warten, dann bewerten
+FANREG_CYCLE_S = 900.0  # nach jeder Änderung so lange warten, dann bewerten (Zelt braucht >10 min zum Einschwingen)
 FANREG_WINDOW_S = 300.0  # bewertet wird das Mittel der letzten 5 min davon (eingeschwungen)
 FANREG_HOLD_S = 1800.0  # Optimum gefunden (zurück nach Verschlechterung) → halten, dann erneut prüfen
-FANREG_EPS = 0.02  # Bewertungs-Unterschied darunter = gleich gut → weniger Lüfter
+FANREG_EPS = 0.04  # Bewertungs-Unterschied darunter = gleich gut (Messrauschen ~0,02–0,05 kPa) → weniger Lüfter
 FANREG_DRY_MARGIN = 0.15  # kPa über dem VPD-Ziel = zu trocken
 FANREG_COLD_C = 18.0  # darunter zählt Kälte als Nachteil
 # Außenluft ändert sich (Fenster auf/zu, Wetter) → Messung ungültig, neu ansetzen an der Schätzung
@@ -644,16 +649,43 @@ def fanreg_cost(vpd: float, temp_c: float, target: float | None) -> float:
     return c
 
 
+def learn_light(light: bool | None) -> str:
+    return "on" if light is True else "off" if light is False else "?"
+
+
+def vpd_shift_for_outdoor(vpd: float, temp_c: float, ah_then: float | None, ah_now: float | None) -> float:
+    """VPD bei anderer Außenfeuchte: innen ändert sich die absolute Feuchte um gleich viel (e = ah·T/216,7)."""
+    if ah_then is None or ah_now is None:
+        return vpd
+    return vpd - (ah_now - ah_then) * (273.15 + temp_c) / 2167.4
+
+
+def check_learn(data: object) -> dict:
+    """Gespeicherte Lerntabelle prüfen: {"on"|"off": {"40": [vpd, °C, außen g/m³|None, n]}}."""
+    out: dict = {}
+    if not isinstance(data, dict):
+        return out
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)  # noqa: E731
+    for light, rows in data.items():
+        if light not in ("on", "off") or not isinstance(rows, dict):
+            continue
+        for lv, r in rows.items():
+            if (isinstance(lv, str) and lv.isdigit() and isinstance(r, list) and len(r) == 4 and num(r[0]) and num(r[1])
+                    and (r[2] is None or num(r[2])) and num(r[3]) and 0 < r[0] < 5 and -10 < r[1] < 60):
+                out.setdefault(light, {})[lv] = [float(r[0]), float(r[1]), None if r[2] is None else float(r[2]), int(r[3])]
+    return out
+
+
 class FanTuner:
     """Sucht die Lüfterstufe mit dem besten Klima (Perturb & Observe, wie MPPT bei Solarreglern).
 
-    Ablauf: Stufe um 5/2/1 % ändern (je näher am Ziel, desto feiner) → 10 min warten → Mittel der letzten 5 min bewerten (fanreg_cost) →
+    Ablauf: Stufe um 5/2/1 % ändern (je näher am Ziel, desto feiner) → 15 min warten → Mittel der letzten 5 min bewerten (fanreg_cost) →
     besser: weiter in dieselbe Richtung; schlechter: zurück und 30 min halten (Optimum), dann erneut prüfen;
     gleich gut: weniger Lüfter (wärmer, leiser, weniger Stress). Messungen über einen Licht-Wechsel werden verworfen.
     Ändert sich die Außenluft spürbar (Fenster, Wetter), gilt keine alte Messung mehr: Sprung zur Schätzung, neu suchen.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, learn: dict | None = None, best: dict | None = None) -> None:
         self.samples: deque[tuple] = deque(maxlen=60)  # (t, vpd, °C, Licht, außen °C, außen g/m³)
         self.out_ref: tuple[float, float] | None = None  # Außenluft beim letzten Ansetzen
         self.changed_at: float | None = None
@@ -661,9 +693,12 @@ class FanTuner:
         self.hold_until = -1e9
         self.cost: float | None = None
         self.phase = "start"
-        self.best: dict = {}  # gefundenes Optimum je Lichtzustand (an/aus) → Startpunkt nach dem Licht-Wechsel
+        self.best: dict = dict(best or {})  # Optimum je Lichtzustand ("on"/"off") → Startpunkt nach dem Licht-Wechsel
         self.checked_at: float | None = None  # letzte Bewertung (Monotonzeit)
         self.ref: dict | None = None  # beste Messung im jetzigen Licht-/Außenzustand: {cost, level, key}
+        self.learn: dict = learn if learn is not None else {}  # gelernte Wirkung, siehe check_learn
+        self.learned_at = -1e9
+        self.learn_changed = False
 
     def add(self, t: float, vpd: float, temp_c: float, key: tuple, out: dict | None = None) -> None:
         o_t = o_ah = None
@@ -684,12 +719,51 @@ class FanTuner:
             return False
         return abs(cur[0] - self.out_ref[0]) > FANREG_OUT_DT or abs(cur[1] - self.out_ref[1]) > FANREG_OUT_DAH
 
-    def _window(self, t: float) -> tuple[float, float, tuple] | None:
+    def _window(self, t: float) -> tuple[float, float, tuple, float | None] | None:
         start = max(t - FANREG_WINDOW_S, (t if self.changed_at is None else self.changed_at) + FANREG_CYCLE_S - FANREG_WINDOW_S)
         xs = [x for x in self.samples if x[0] >= start - 1]
         if len(xs) < 4 or len({x[3] for x in xs}) > 1:
             return None
-        return sum(x[1] for x in xs) / len(xs), sum(x[2] for x in xs) / len(xs), xs[0][3]
+        ah = [x[5] for x in xs if x[5] is not None]
+        return (sum(x[1] for x in xs) / len(xs), sum(x[2] for x in xs) / len(xs), xs[0][3],
+                sum(ah) / len(ah) if ah else None)
+
+    def _learn(self, t: float, level: int, w: tuple) -> None:
+        """Eingeschwungene Messung in die Lerntabelle (gleitendes Mittel je Lichtzustand und 5-%-Bereich)."""
+        vpd, temp, key, ah = w
+        light = learn_light(key[0])
+        if light == "?":
+            return
+        lv = str(int(round(level / FANREG_LEARN_BUCKET)) * FANREG_LEARN_BUCKET)
+        row = self.learn.setdefault(light, {}).get(lv)
+        if row is None or row[2] is None or ah is None:
+            row = [vpd, temp, ah, 0] if row is None else [vpd, temp, ah, row[3]]
+        else:
+            a = FANREG_LEARN_ALPHA
+            v_then = vpd_shift_for_outdoor(row[0], row[1], row[2], ah)  # alten Wert auf heutige Außenfeuchte umrechnen
+            row = [v_then + a * (vpd - v_then), row[1] + a * (temp - row[1]), ah, row[3]]
+        row[3] = min(99, row[3] + 1)
+        self.learn[light][lv] = [round(row[0], 3), round(row[1], 2), None if row[2] is None else round(row[2], 2), row[3]]
+        self.learned_at, self.learn_changed = t, True
+
+    def measured_best(self, light: bool | None, lo: int, hi: int, target: float | None) -> dict | None:
+        """Beste Stufe aus den Messungen (heutige Außenfeuchte eingerechnet); bei Gleichstand die niedrigere.
+        None, solange weniger als zwei Bereiche genug Messungen haben."""
+        rows = self.learn.get(learn_light(light), {})
+        now = self._out_now()
+        ah_now = None if now is None else now[1]
+        cand = []
+        for lv, (vpd, temp, ah, n) in rows.items():
+            if n >= FANREG_LEARN_MIN_N and lo <= int(lv) <= hi:
+                v = vpd_shift_for_outdoor(vpd, temp, ah, ah_now)
+                cand.append((fanreg_cost(v, temp, target), int(lv), v, temp))
+        if len(cand) < 2:
+            return None
+        low = min(c[0] for c in cand)
+        c = min((c for c in cand if c[0] <= low + FANREG_EPS / 2), key=lambda c: c[1])
+        top = max(cand, key=lambda c: c[2])
+        return {"level": c[1], "vpd": round(c[2], 2), "temp": round(c[3], 1), "src": "measured",
+                "reach": round(top[2], 2), "levels": len(cand)}
 
     def _moved(self, t: float) -> None:
         self.changed_at = t
@@ -714,6 +788,10 @@ class FanTuner:
             return level, "Außenluft geändert (Fenster?) – misst neu"
         if t < self.hold_until:
             self.phase = "hold"
+            if t - self.changed_at >= FANREG_CYCLE_S and t - self.learned_at >= FANREG_CYCLE_S:
+                w = self._window(t)  # beim Halten weiter lernen (je Zyklus eine Messung)
+                if w is not None:
+                    self._learn(t, level, w)
             return level, "Optimum gefunden – hält"
         if t - self.changed_at < FANREG_CYCLE_S:
             return level, "wartet auf Wirkung" if self.phase == "search" else "misst"
@@ -722,11 +800,15 @@ class FanTuner:
             self.prev, self.phase = None, "measure"
             self._moved(t)
             light = self.samples[-1][3][0] if self.samples else None
-            jump = self.best.get(light)
+            jump = self.best.get(learn_light(light))
+            mb = self.measured_best(light, lo, hi, target)
+            if mb is not None:
+                jump = mb["level"]
             if jump is not None and lo <= jump <= hi and jump != level:
                 return jump, "Licht gewechselt – zum letzten Optimum"
             return level, "Licht gewechselt – misst neu"
-        vpd, temp, key = w
+        vpd, temp, key, _ah = w
+        self._learn(t, level, w)
         self.checked_at = t
         cost = fanreg_cost(vpd, temp, target)
         self.cost = round(cost, 3)
@@ -765,7 +847,7 @@ class FanTuner:
         self._moved(t)
         if peak:
             self.hold_until = t + FANREG_CYCLE_S + FANREG_HOLD_S
-            self.best[key[0]] = new
+            self.best[learn_light(key[0])] = new
         if new == level:
             self.phase = "hold"
             self.hold_until = max(self.hold_until, t + FANREG_HOLD_S)
@@ -1535,6 +1617,10 @@ class Bridge:
                 prev = s.get("fanreg_prev")
                 if isinstance(prev, dict) and mh.check_auto(prev.get("auto")) and isinstance(prev.get("level"), int):
                     link.fanreg_prev = {"auto": mh.check_auto(prev["auto"]), "level": prev["level"]}
+                fb = s.get("fanreg_best")
+                best = {k: v for k, v in fb.items() if k in ("on", "off") and isinstance(v, int) and not isinstance(v, bool)
+                        and mh.LEVEL_MIN["fan"] <= v <= mh.LEVEL_MAX} if isinstance(fb, dict) else {}
+                link.fanreg_tuner = FanTuner(check_learn(s.get("fanreg_learn")), best)
         if link.timer_cfg is not None:
             saved = mh.check_timer(s.get("timer"))
             if saved:
@@ -1570,7 +1656,8 @@ class Bridge:
                 if l.vpd_auto is not None:
                     entry.update(vpd_auto=l.vpd_auto)
                 if l.fanreg is not None:
-                    entry.update(fanreg=l.fanreg, fanreg_prev=l.fanreg_prev)
+                    entry.update(fanreg=l.fanreg, fanreg_prev=l.fanreg_prev, fanreg_learn=l.fanreg_tuner.learn,
+                                 fanreg_best={k: v for k, v in l.fanreg_tuner.best.items() if k in ("on", "off")})
             if l.timer_cfg is not None:
                 entry.update(timer=l.timer_cfg, timer_utc=l.timer_utc)
             if l.ramp_cfg is not None:
@@ -1633,9 +1720,16 @@ class Bridge:
             tuner = link.fanreg_tuner
             tuner.add(now, vpd_now, st.temp_c, key, out)
             target = fanreg_target(link.vpd_min, key[0])
-            guess = best_level(st.temp_c, st.rh, out, st.level, fr["min"], fr["max"], target)
+            guess = tuner.measured_best(key[0], fr["min"], fr["max"], target)
+            if guess is None:  # noch zu wenig gemessen → grobe Modell-Schätzung
+                guess = best_level(st.temp_c, st.rh, out, st.level, fr["min"], fr["max"], target)
+                if guess is not None:
+                    guess["src"] = "model"
             want, why = tuner.decide(now, st.level, fr["min"], fr["max"], target, st.temp_c, out,
                                      None if guess is None else guess["level"])
+            if tuner.learn_changed:
+                tuner.learn_changed = False
+                self._save_settings()
             nxt = max(tuner.hold_until, (now if tuner.changed_at is None else tuner.changed_at) + FANREG_CYCLE_S) - now
             link.fanreg_info = {"reason": why, "phase": tuner.phase, "vpd": round(vpd_now, 2), "score": tuner.cost,
                                 "best": guess,
@@ -1663,7 +1757,8 @@ class Bridge:
             st = link.status
             link.fanreg_prev = {"auto": dict(link.auto_cfg), "level": st.level if st and st.level else 40}
         if new != link.fanreg:
-            link.fanreg_tuner = FanTuner()  # neu suchen
+            old = link.fanreg_tuner
+            link.fanreg_tuner = FanTuner(old.learn, old.best)  # neu suchen, Gelerntes bleibt
         link.fanreg = new
         err = None
         if was_on and not new["on"] and link.fanreg_prev:

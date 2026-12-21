@@ -18,6 +18,7 @@
 	import ClimateChart from '$lib/components/ClimateChart.svelte';
 	import FanTile from '$lib/components/FanTile.svelte';
 	import { CHART_COLORS } from '$lib/utils/chart-colors';
+	import { vpdCeiling } from '$lib/utils/devices';
 
 	let tr = $state<(key: string, params?: Record<string, string | number>) => string>((k) => k);
 	let storeVal: any = $state({ grows: [] });
@@ -168,7 +169,7 @@
 				<div>
 					<p class="text-xl font-bold tabular-nums">{vpd !== null ? vpd.toFixed(2) : '–'}<span class="text-xs font-medium"> kPa</span></p>
 					<p class="text-[11px] text-gb-text-muted">VPD{fan?.vpdMin != null ? ` · ${tr('devices.fanreg_target', { t: fan.vpdMin.toFixed(2) })}` : ''}</p>
-					{#if best}<p class="text-[11px] tabular-nums" style="color: {CHART_COLORS.outdoor}">{tr('devices.vpd_best_short', { level: best.level, v: best.vpd.toFixed(2) })}</p>{/if}
+					{#if best}<p class="text-[11px] tabular-nums" style="color: {CHART_COLORS.outdoor}">{tr(best.src === 'measured' ? 'devices.vpd_best_measured_short' : 'devices.vpd_best_short', { level: best.level, v: best.vpd.toFixed(2) })}</p>{/if}
 				</div>
 			</div>
 			{#if o?.bat != null && o.bat < 15}
@@ -186,8 +187,10 @@
 				<a href="/grow/{tentGrow.id}" class="block text-[11px] text-gb-text-muted mt-1 truncate hover:text-gb-green">🌱 {tentGrow.name}</a>
 			{/if}
 			{#if fan?.vpdIssue}
+				{@const ceil = fan.vpdIssue.kind === 'humid' ? vpdCeiling(fan.fanReg, fan.vpdMin) : null}
 				<p class="text-xs bg-gb-warning/10 border border-gb-warning/30 text-gb-warning rounded-lg p-2 mt-2">
-					⚠️ {tr(fan.vpdIssue.kind === 'humid' ? 'tent.vpd_humid' : 'tent.vpd_dry', { since: `${Math.max(1, Math.round((dev.now - fan.vpdIssue.since) / 60))} min` })}
+					⚠️ {ceil ? tr('tent.vpd_humid_reach', { reach: ceil.reach.toFixed(2), level: ceil.level, target: (fan.vpdMin ?? 0).toFixed(2) })
+						: tr(fan.vpdIssue.kind === 'humid' ? 'tent.vpd_humid' : 'tent.vpd_dry', { since: `${Math.max(1, Math.round((dev.now - fan.vpdIssue.since) / 60))} min` })}
 				</p>
 			{/if}
 			<div class="mt-3 pt-3 border-t border-gb-border">

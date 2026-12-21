@@ -17,7 +17,7 @@
 	import type { MetricKey } from '$lib/utils/phase-targets';
 	import { currentPhasePosition } from '$lib/utils/phase';
 	import { hapticLight, hapticSuccess, hapticError } from '$lib/utils/haptic';
-	import { formatPairCode, normalizePairCode } from '$lib/utils/devices';
+	import { formatPairCode, normalizePairCode, vpdCeiling } from '$lib/utils/devices';
 	import Skeleton from '$lib/components/Skeleton.svelte';
 	import ClimateChart from '$lib/components/ClimateChart.svelte';
 	import { followEnabled, followTarget, setFollowEnabled } from '$lib/utils/vpd-follow';
@@ -333,7 +333,7 @@
 							<p class="text-xs text-gb-text-muted">{tr('devices.fanreg_last', { time: new Date(fr.last.t * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }), from: fr.last.from, to: fr.last.to, why: fr.last.why })}</p>
 						{/if}
 						{#if fr.best}
-							<p class="text-xs {d.vpdMin !== null && fr.best.vpd < d.vpdMin - 0.05 ? 'text-gb-warning' : 'text-gb-text-muted'}">{tr('devices.fanreg_best', { level: fr.best.level, v: fr.best.vpd.toFixed(2), t: fr.best.temp.toFixed(1) })}{#if d.vpdMin !== null && fr.best.vpd < d.vpdMin - 0.05} – {tr('devices.fanreg_unreachable')}{/if}</p>
+							<p class="text-xs {d.vpdMin !== null && fr.best.vpd < d.vpdMin - 0.05 ? 'text-gb-warning' : 'text-gb-text-muted'}">{tr(fr.best.src === 'measured' ? 'devices.fanreg_best_measured' : 'devices.fanreg_best', { level: fr.best.level, v: fr.best.vpd.toFixed(2), t: fr.best.temp.toFixed(1) })}{#if d.vpdMin !== null && fr.best.vpd < d.vpdMin - 0.05} – {tr('devices.fanreg_unreachable')}{/if}</p>
 						{/if}
 						<p class="text-[11px] text-gb-text-muted">{tr('devices.fanreg_hint')}</p>
 					{:else}
@@ -342,8 +342,10 @@
 				</div>
 			{/if}
 			{#if d.kind === 'fan' && d.vpdIssue}
+				{@const ceil = d.vpdIssue.kind === 'humid' ? vpdCeiling(d.fanReg, d.vpdMin) : null}
 				<p class="text-sm bg-gb-warning/10 border border-gb-warning/30 text-gb-warning rounded-lg p-3">
-					⚠️ {tr(d.vpdIssue.kind === 'humid' ? 'tent.vpd_humid' : 'tent.vpd_dry', { since: `${Math.max(1, Math.round((dev.now - d.vpdIssue.since) / 60))} min` })}
+					⚠️ {ceil ? tr('tent.vpd_humid_reach', { reach: ceil.reach.toFixed(2), level: ceil.level, target: (d.vpdMin ?? 0).toFixed(2) })
+						: tr(d.vpdIssue.kind === 'humid' ? 'tent.vpd_humid' : 'tent.vpd_dry', { since: `${Math.max(1, Math.round((dev.now - d.vpdIssue.since) / 60))} min` })}
 				</p>
 			{/if}
 

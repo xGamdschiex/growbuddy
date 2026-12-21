@@ -502,10 +502,10 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res, {"ok": True, "error": None})
         self.assertEqual(conn.written[-1], f"55|0|32527|{FAN_ID}|1|0,100|20,22|0".encode())  # Dauerlauf
         self.assertEqual(fan.fanreg_prev, {"auto": before, "level": 40})
-        # zu feucht (VPD ~0,95 < 1,2): erst messen (10 min), dann mehr Abluft probieren
+        # zu feucht (VPD ~0,95 < 1,2): erst messen (15 min), dann mehr Abluft probieren
         self.bridge.outdoor = {"temp": 21.5, "rh": 65.0, "t": time.time()}
         n = len(conn.written)
-        for _ in range(10):
+        for _ in range(15):
             conn.on_data(status(FAN_ID, level=40, temp="27.5", rh="63"))
             await self.bridge.fanreg_step()
             self.mono.t += 60
@@ -911,22 +911,22 @@ class FanTunerTest(unittest.TestCase):
 
     def test_light_change_discards_measurement(self):
         tuner = br.FanTuner()
-        for i in range(11):
-            tuner.add(i * 60.0, 0.9, 27.0, (True, 60) if i < 8 else (False, None))
+        for i in range(16):
+            tuner.add(i * 60.0, 0.9, 27.0, (True, 60) if i < 13 else (False, None))
             level, why = tuner.decide(i * 60.0, 40, 25, 60, 1.2, 27.0, None)
         self.assertEqual((level, why), (40, "Licht gewechselt – misst neu"))
-        tuner.best[False] = 30  # Optimum der Dunkelphase schon bekannt → direkt dorthin
+        tuner.best["off"] = 30  # Optimum der Dunkelphase schon bekannt → direkt dorthin
         tuner.changed_at = 0.0
-        self.assertEqual(tuner.decide(1200.0, 40, 25, 60, 1.2, 27.0, None), (30, "Licht gewechselt – zum letzten Optimum"))
+        self.assertEqual(tuner.decide(1800.0, 40, 25, 60, 1.2, 27.0, None), (30, "Licht gewechselt – zum letzten Optimum"))
 
     def test_heat_never_raises_fan(self):
         # Luftfeuchte vor Temperatur: Wärme zählt nicht, VPD im Band bei 31 °C → weniger Lüfter, nicht mehr
         self.assertEqual(br.fanreg_cost(1.2, 31.0, 1.2), br.fanreg_cost(1.2, 25.0, 1.2))
         tuner = br.FanTuner()
         self.assertEqual(tuner.decide(0.0, 40, 25, 60, 1.2, 31.0, {"temp": 22.0}), (40, "misst"))
-        for i in range(11):
+        for i in range(16):
             tuner.add(i * 60.0, 1.2, 31.0, (True, 60))
-        self.assertEqual(tuner.decide(600.0, 40, 25, 60, 1.2, 31.0, None), (39, "weniger Lüfter probieren"))  # im Band: 1 %
+        self.assertEqual(tuner.decide(900.0, 40, 25, 60, 1.2, 31.0, None), (39, "weniger Lüfter probieren"))  # im Band: 1 %
 
     def test_step_size_by_distance(self):
         self.assertEqual([br.fanreg_step_pct(c) for c in (0.0, 0.05, 0.3)], [1, 2, 5])
@@ -937,11 +937,11 @@ class FanTunerTest(unittest.TestCase):
         key = (True, 60)
         tuner.prev, tuner.changed_at = {"cost": 0.53, "level": 45, "key": key}, 0.0
         tuner.ref = {"cost": 0.45, "level": 55, "key": key}
-        for i in range(11):
+        for i in range(16):
             tuner.add(i * 60.0, 0.6, 26.0, key)
-        self.assertEqual(tuner.decide(600.0, 40, 25, 60, 1.2, 26.0, None), (55, "schleichend schlechter – zur besten Stufe"))
+        self.assertEqual(tuner.decide(900.0, 40, 25, 60, 1.2, 26.0, None), (55, "schleichend schlechter – zur besten Stufe"))
         self.assertEqual(tuner.phase, "search")
-        self.assertGreater(tuner.hold_until, 600.0 + br.FANREG_HOLD_S)
+        self.assertGreater(tuner.hold_until, 900.0 + br.FANREG_HOLD_S)
 
     def test_no_effect_goes_low_without_pingpong(self):
         # Dunkelphase 21.12.: Lüfter ohne messbare Wirkung (VPD ~0,40 bei 40 % wie bei 60 %) → nicht auf Max pendeln
@@ -1011,11 +1011,36 @@ class FanTunerTest(unittest.TestCase):
 
     def test_hint_sets_first_direction(self):
         tuner = br.FanTuner()
-        for i in range(11):
+        for i in range(16):
             tuner.add(i * 60.0, 0.9, 25.0, (True, 60))
             level, why = tuner.decide(i * 60.0, 55, 25, 60, 1.2, 25.0, None, hint=40)
         self.assertEqual(level, 50)
         self.assertIn("Schätzung", why)
+
+    def test_learns_measured_best_and_reach(self):
+        # Messungen wie am 21.12.: Optimum bei ~40 %, nach oben wird es kühler → VPD fällt
+        tuner = br.FanTuner()
+        out = {"temp": 20.2, "rh": 60.0}
+        t = 0.0
+        for level, vpd in ((30, 0.97), (35, 1.00), (40, 1.06), (45, 1.02), (55, 0.96)):
+            for _ in range(2):
+                tuner.changed_at = t
+                for i in range(16):
+                    tuner.add(t + i * 60, vpd, 26.5, (True, 66), out)
+                tuner._learn(t + 900, level, tuner._window(t + 900))
+                t += 1000
+        b = tuner.measured_best(True, 25, 60, 1.2)
+        self.assertEqual((b["level"], b["vpd"], b["reach"], b["src"]), (40, 1.06, 1.06, "measured"))
+        self.assertIsNone(tuner.measured_best(False, 25, 60, 1.2))  # Dunkelphase: noch nichts gelernt
+        # feuchtere Raumluft → gleiche Stufe, aber niedrigerer erreichbarer VPD
+        tuner.add(t, 1.0, 26.5, (True, 66), {"temp": 20.2, "rh": 70.0})
+        self.assertLess(tuner.measured_best(True, 25, 60, 1.2)["reach"], 1.0)
+        self.assertEqual(br.check_learn(tuner.learn), tuner.learn)  # übersteht Speichern/Laden
+        self.assertEqual(br.check_learn({"on": {"40": ["x", 1, 2, 3]}, "bad": {}}), {})
+
+    def test_noise_below_eps_is_equal(self):
+        self.assertGreaterEqual(br.FANREG_EPS, 0.04)
+        self.assertGreaterEqual(br.FANREG_CYCLE_S, 900)
 
     def test_check_fanreg(self):
         self.assertEqual(br.check_fanreg({"on": True, "min": 25, "max": 60}), {"on": True, "min": 25, "max": 60})

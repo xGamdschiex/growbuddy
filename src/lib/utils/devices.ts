@@ -162,6 +162,14 @@ export function climateAtLevel(
 	return { temp: t, vpd: vpdOf(t, Math.min(100, (ah / absHumidity(t, 100)) * 100)) };
 }
 
+/** Gemessen erreichbarer VPD, wenn er unter dem Ziel liegt (Lüfterregelung an) – sonst null. */
+export function vpdCeiling(fanReg: { on: boolean; best: { level: number; src: string; reach: number | null } | null } | null,
+	target: number | null): { reach: number; level: number } | null {
+	const b = fanReg?.on ? fanReg.best : null;
+	if (!b || b.src !== 'measured' || b.reach === null || target === null || b.reach >= target - 0.05) return null;
+	return { reach: b.reach, level: b.level };
+}
+
 /** Bewertung wie Bridge fanreg_cost (0 = ideal): Abstand zum VPD-Band + Kälte. Wärme zählt bewusst nicht (Luftfeuchte vor Temperatur). */
 export function fanregCost(vpd: number, temp: number, target: number | null): number {
 	let c = 0;

@@ -18,6 +18,7 @@
 	import { DEFAULT_PPF, PPF_KEY, areaFromSpace, estimateDLI, readNumber } from '$lib/utils/lamp-dli';
 	import { hapticLight, hapticSuccess, hapticError } from '$lib/utils/haptic';
 	import ClimateChart from '$lib/components/ClimateChart.svelte';
+	import { vpdCeiling } from '$lib/utils/devices';
 
 	type Tr = (key: string, params?: Record<string, string | number>) => string;
 	let { grow, phase }: { grow: Grow; phase: string | null } = $props();
@@ -124,8 +125,10 @@
 			{#if lightsOff}<p class="text-[11px] text-gb-text-muted text-center">{tr('devices.no_rating_night')}</p>{/if}
 
 			{#if fan?.vpdIssue}
+				{@const ceil = fan.vpdIssue.kind === 'humid' ? vpdCeiling(fan.fanReg, fan.vpdMin) : null}
 				<p class="text-sm bg-gb-warning/10 border border-gb-warning/30 text-gb-warning rounded-lg p-3">
-					⚠️ {tr(fan.vpdIssue.kind === 'humid' ? 'tent.vpd_humid' : 'tent.vpd_dry', { since: since(fan.vpdIssue.since) })}
+					⚠️ {ceil ? tr('tent.vpd_humid_reach', { reach: ceil.reach.toFixed(2), level: ceil.level, target: (fan.vpdMin ?? 0).toFixed(2) })
+						: tr(fan.vpdIssue.kind === 'humid' ? 'tent.vpd_humid' : 'tent.vpd_dry', { since: since(fan.vpdIssue.since) })}
 				</p>
 			{/if}
 
