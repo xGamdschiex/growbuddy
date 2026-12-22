@@ -9,6 +9,7 @@ WLAN-Zugangsdaten sind erfunden (das Repo ist öffentlich).
 import asyncio
 import json
 import logging
+import tempfile
 import time
 import unittest
 from unittest import mock
@@ -491,6 +492,18 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fan.fanreg, {"on": True, "min": 30, "max": 55})
         await self.bridge.run_commands([{"id": "c2", "device_key": FAN_ID, "action": "fanreg", "value": 0, "params": {"on": True, "min": 10, "max": 55}}])
         self.assertEqual(self.bridge.acks[-1]["ok"], False)
+
+    async def test_fanreg_learning_survives_restart(self):
+        await self.connect_all()
+        fan = self.bridge.links[FAN_ID]
+        learned = {"on": {"35": [1.04, 27.3, 9.5, 4], "40": [1.06, 27.0, 9.6, 3]}}
+        fan.fanreg_tuner = br.FanTuner(learned, {"on": 35})
+        with tempfile.TemporaryDirectory() as tmp:
+            self.bridge.cfg.path = br.Path(tmp) / "config.json"
+            self.bridge._save_settings()
+            fan.fanreg_tuner = br.FanTuner()
+            self.bridge._restore_settings(fan)
+        self.assertEqual((fan.fanreg_tuner.learn, fan.fanreg_tuner.best), (learned, {"on": 35}))
 
     async def test_fanreg_flow(self):
         await self.connect_all()

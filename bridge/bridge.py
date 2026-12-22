@@ -1661,7 +1661,7 @@ class Bridge:
                 fb = s.get("fanreg_best")
                 best = {k: v for k, v in fb.items() if k in ("on", "off") and isinstance(v, int) and not isinstance(v, bool)
                         and mh.LEVEL_MIN["fan"] <= v <= mh.LEVEL_MAX} if isinstance(fb, dict) else {}
-                link.fanreg_tuner = FanTuner(check_learn(s.get("fanreg_learn")), best)
+                link.fanreg_tuner = FanTuner(check_learn(s.get("fanreg_learn2")), best)
         if link.timer_cfg is not None:
             saved = mh.check_timer(s.get("timer"))
             if saved:
@@ -1697,7 +1697,7 @@ class Bridge:
                 if l.vpd_auto is not None:
                     entry.update(vpd_auto=l.vpd_auto)
                 if l.fanreg is not None:
-                    entry.update(fanreg=l.fanreg, fanreg_prev=l.fanreg_prev, fanreg_learn=l.fanreg_tuner.learn,
+                    entry.update(fanreg=l.fanreg, fanreg_prev=l.fanreg_prev, fanreg_learn2=l.fanreg_tuner.learn,
                                  fanreg_best={k: v for k, v in l.fanreg_tuner.best.items() if k in ("on", "off")})
             if l.timer_cfg is not None:
                 entry.update(timer=l.timer_cfg, timer_utc=l.timer_utc)
