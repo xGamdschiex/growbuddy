@@ -22,6 +22,7 @@ import threading
 import time
 from functools import lru_cache
 from pathlib import Path
+from statistics import median
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -34,6 +35,7 @@ LOCAL = ("127.0.0.1", int(os.environ.get("GB_LOCAL_PORT", "8765")))
 WINDOW_S = 24 * 3600
 SAMPLE_S = 60
 GAP_S = 6 * SAMPLE_S
+SPIKE = {1: 2.0, 2: 6.0, 5: 2.0, 6: 6.0}  # Spalte (°C, rF innen/außen): so weit neben dem Median der Nachbarn = Sensor-Ausreißer
 W, H = 480, 320
 TOP, TABS = 22, 46  # Kopfzeile (schmal), Reiterleiste unten
 ROW, STEP = 40, 44  # Einstellungszeilen
@@ -148,6 +150,7 @@ class History:
     def __init__(self, path: Path):
         self.path = path
         self.points: list[list] = []
+        self._shown: tuple[tuple, list[list]] | None = None
         self.saved_at = 0.0
         try:
             self.points = [p for p in json.loads(path.read_text(encoding="utf-8"))
@@ -182,8 +185,24 @@ class History:
         except OSError:
             pass
 
+    def shown(self) -> list[list]:
+        """Punkte für die Graphen ohne einzelne Sensor-Ausreißer (Median über ±3 Minutenwerte). Echte Änderungen wie Lüften
+        halten länger an und bleiben. Die gespeicherten Rohwerte werden nicht verändert."""
+        key = (len(self.points), self.points[0][0], self.points[-1][0]) if self.points else (0,)
+        if self._shown is None or self._shown[0] != key:
+            pts = [list(p) for p in self.points]
+            for col, limit in SPIKE.items():
+                rows = [p for p in pts if len(p) > col and p[col] is not None]
+                vals = [p[col] for p in rows]
+                for i, p in enumerate(rows):
+                    near = vals[max(0, i - 3):i + 4]
+                    if len(near) >= 5 and abs(vals[i] - median(near)) > limit:
+                        p[col] = None
+            self._shown = (key, pts)
+        return self._shown[1]
+
     def vpd_avg(self, now: float, span: float = 24 * 3600) -> float | None:
-        vals = [vpd(p[1], p[2]) for p in self.points if p[0] > now - span and p[1] is not None and p[2] is not None]
+        vals = [vpd(p[1], p[2]) for p in self.shown() if p[0] > now - span and p[1] is not None and p[2] is not None]
         return sum(vals) / len(vals) if vals else None
 
 
@@ -615,7 +634,7 @@ class App:
 
     def paint_rows(self, d, y0: int, rh_px: int, gap: int, now: float) -> None:
         span = 24 * 3600
-        pts = [p for p in self.hist.points if now - span < p[0] <= now]
+        pts = [p for p in self.hist.shown() if now - span < p[0] <= now]
         gx0, gx1 = 122, 438
         gx = lambda t: gx0 + (t - now + span) / span * (gx1 - gx0)  # noqa: E731
         col = lambda i: [(p[0], p[i]) for p in pts if len(p) > i and p[i] is not None]  # noqa: E731
@@ -704,10 +723,11 @@ class App:
         span = 12 * 3600
 
         def paint(c) -> None:
-            pts = [p for p in self.hist.points if now - span < p[0] <= now]
+            pts = [p for p in self.hist.shown() if now - span < p[0] <= now]
             lights = [(p[0], p[3]) for p in pts]
             self.big_chart(c, (box[0], box[1], box[2], mid - 2), [(p[0], p[1]) for p in pts if p[1] is not None],
-                           lights, now, span, C["temp"], "Temp 12 h", 1, None)
+                           lights, now, span, C["temp"], "Temp 12 h", 1, None,
+                           second=[(p[0], p[5]) for p in pts if len(p) > 5 and p[5] is not None], second_label="grau: außen")
             self.big_chart(c, (box[0], mid + 2, box[2], box[3]),
                            [(p[0], vpd(p[1], p[2])) for p in pts if p[1] is not None and p[2] is not None],
                            lights, now, span, C["vpd"], "VPD 12 h", 2, None,
@@ -721,7 +741,7 @@ class App:
         v_cur = vpd(t_cur, rh_cur) if t_cur is not None and rh_cur is not None else None
         card = (st or {}).get("grow")
         span = self.range_h * 3600
-        pts = [p for p in self.hist.points if now - span < p[0] <= now]
+        pts = [p for p in self.hist.shown() if now - span < p[0] <= now]
         lights = [(p[0], p[3]) for p in pts]
         series = {
             "temp": [(p[0], p[1]) for p in pts if p[1] is not None],
