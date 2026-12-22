@@ -280,6 +280,9 @@ def send_local(req: dict) -> dict:
         return {"ok": False, "error": type(e).__name__}
 
 
+LAMP_FPS = 6  # Bilder/s der Lampen-Animation
+
+
 class App:
     def __init__(self, hist: History, calib: Calibration):
         self.hist, self.calib = hist, calib
@@ -551,7 +554,8 @@ class App:
             self.buttons.append((box, choose))
 
         # Unten: Abluft + Lampe in einer Zeile (wie Ventilator-Kachel/Lampenzeile der App)
-        bottom = H - TABS - 20
+        bottom = H - TABS - 28
+        lamp_w = 0
         parts = []
         if fan.get("online") is True:
             ftxt = f"Abluft {fan.get('level', '–')} %"
@@ -564,13 +568,15 @@ class App:
         if lamp.get("online") is True:
             parts.append((f"Lampe {'an ' + str(lamp.get('level', '–')) + ' %' if lamp.get('on') else 'aus'}",
                           C["warn"] if lamp.get("on") else C["mut"]))
+            lamp_w = 62
+            grow_lamp(d, (W - 8 - lamp_w, bottom + 1, W - 8, H - TABS - 1), lamp.get("on") is True, lamp.get("level"), now, C["bg"])
         x = 10
         for i, (txt, col) in enumerate(parts):
             if i:
-                d.text((x, bottom + 9), "·", font=F["xs"], fill=C["mut"], anchor="lm")
+                d.text((x, bottom + 14), "·", font=F["xs"], fill=C["mut"], anchor="lm")
                 x += 12
-            txt = fit(d, txt, F["xs"], W - 10 - x)
-            d.text((x, bottom + 9), txt, font=F["xs"], fill=col, anchor="lm")
+            txt = fit(d, txt, F["xs"], W - 14 - lamp_w - x)
+            d.text((x, bottom + 14), txt, font=F["xs"], fill=col, anchor="lm")
             x += d.textlength(txt, font=F["xs"]) + 6
         bottom -= 3
         top += vh + 4
@@ -864,10 +870,11 @@ class App:
         cx = (lp[0] + lp[2]) / 2
         on = lamp.get("on") is True
         lvl = lamp.get("level")
-        self.gauge(d, cx, lp[1] + 62, 46, (lvl or 0) / 100 if on else 0, C["warn"],
-                   f"{lvl} %" if on and lvl is not None else "AUS", "Helligkeit" if on else "Dunkelphase")
+        grow_lamp(d, (lp[0] + 10, lp[1] + 6, lp[2] - 10, lp[1] + 94), on, lvl, now, C["card"])
+        d.text((cx, lp[1] + 108), f"{lvl} %" if on and lvl is not None else "AUS", font=F["l"],
+               fill=C["warn"] if on else C["mut"], anchor="mm")
+        d.text((cx, lp[1] + 128), "Helligkeit" if on else "Dunkelphase", font=F["xs"], fill=C["mut"], anchor="mm")
         manual = lamp.get("mode") != "auto"
-        d.text((cx, lp[1] + 128), "AN" if on else "AUS", font=F["mb"], fill=C["warn"] if on else C["mut"], anchor="mm")
         d.text((cx, lp[1] + 150), "Handbetrieb" if manual else "Zeitschaltung", font=F["sb"],
                fill=C["warn"] if manual else C["ok"], anchor="mm")
         d.text((cx, lp[1] + 172), f"{timer['start']}–{end // 60:02d}:{end % 60:02d} · {timer['minutes'] / 60:g} h",
@@ -982,6 +989,45 @@ class App:
                         lambda _x, _y: self.submit("Test-Alarm", [{"action": "ntfy_test"}]), active=not self.busy, f="sb")
 
 
+def grow_lamp(d, box, on: bool, level: float | None, now: float, bg) -> None:
+    """Pflanzenlampe: Leuchtbalken mit LEDs. An → Lichtkegel (Helligkeit nach Stufe), sanftes Pulsieren und
+    fallende Lichtpunkte; aus → nur das dunkle Gehäuse, keine Bewegung."""
+    x0, y0, x1, y1 = box
+    w, h = x1 - x0, y1 - y0
+    cx = (x0 + x1) / 2
+    now = int(now * LAMP_FPS) / LAMP_FPS
+    mix = lambda a, b, f: tuple(int(a[k] + (b[k] - a[k]) * max(0.0, min(1.0, f))) for k in range(3))  # noqa: E731
+    bar = max(4, int(h * 0.13))  # Gehäusehöhe
+    cord = max(2, int(h * 0.1))
+    by = y0 + cord
+    half = w * 0.32
+    top = by + bar + 1
+    lvl = max(0.0, min(1.0, (level or 0) / 100))
+    if on:
+        power = (0.3 + 0.35 * lvl) * (1 + 0.12 * math.sin(now * 2.2))
+        n = max(1, int(y1 - top))
+        for i in range(n):  # Lichtkegel: nach unten breiter und schwächer
+            f = i / n
+            hw = half + (w / 2 - half) * f
+            d.line((cx - hw, top + i, cx + hw, top + i), fill=mix(bg, C["warn"], power * (1 - f) ** 1.3))
+        count = max(3, int(w / 11))
+        for k in range(count):  # Lichtpunkte
+            p = (now * (0.35 + 0.05 * (k % 3)) + k * 0.618) % 1
+            spread = (k + 0.5) / count * 2 - 1
+            px = cx + spread * (half + (w / 2 - half) * p) * 0.92
+            py = top + p * (n - 2)
+            rad = 1 if h > 50 else 0.5
+            d.ellipse((px - rad, py - rad, px + rad, py + rad), fill=mix(bg, (255, 244, 200), (1 - p) * (0.5 + 0.5 * lvl)))
+    metal = (150, 160, 155) if on else C["dis"]
+    d.line((cx - half * 0.6, y0, cx - half * 0.6, by), fill=metal)
+    d.line((cx + half * 0.6, y0, cx + half * 0.6, by), fill=metal)
+    d.rounded_rectangle((cx - half, by, cx + half, by + bar), radius=2, fill=metal)
+    leds = max(5, int(half * 2 / 7))
+    for k in range(leds):
+        lx = cx - half + (k + 0.5) * 2 * half / leds
+        d.rectangle((lx - 1, by + bar - 1, lx + 1, by + bar), fill=(255, 244, 200) if on else C["card"])
+
+
 def icon(d, name: str, cx: float, cy: float, col) -> None:
     """Kleine Reiter-Symbole (ohne Symbol-Schrift)."""
     if name == "chart":
@@ -1036,6 +1082,7 @@ class Framebuffer:
         stride = sysfs / "stride"
         self.stride = int(stride.read_text().strip()) if stride.exists() else self.w * self.bpp // 8
         self.dev = f"/dev/{name}"
+        self.last: bytes | None = None
 
     def show(self, img: Image.Image) -> None:
         import numpy as np
@@ -1048,14 +1095,16 @@ class Framebuffer:
             raw = v.astype("<u2").tobytes()
         else:
             raw = np.dstack([a[..., 2], a[..., 1], a[..., 0], np.zeros_like(a[..., 0])]).astype(np.uint8).tobytes()
+        # Nur geänderte Zeilen schreiben: der SPI-Treiber überträgt auch nur diese (Animation bleibt flüssig)
         row = len(raw) // self.h
+        old, self.last = self.last, None  # bei einem Schreibfehler nächstes Mal alles
         with open(self.dev, "r+b") as f:
-            if row == self.stride:
-                f.write(raw)
-            else:
-                for y in range(self.h):
+            for y in range(self.h):
+                line = raw[y * row:(y + 1) * row]
+                if old is None or old[y * row:(y + 1) * row] != line:
                     f.seek(y * self.stride)
-                    f.write(raw[y * row:(y + 1) * row])
+                    f.write(line)
+        self.last = raw
 
 
 def main() -> int:
