@@ -20,6 +20,7 @@ import socket
 import subprocess
 import threading
 import time
+from functools import lru_cache
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
@@ -280,7 +281,7 @@ def send_local(req: dict) -> dict:
         return {"ok": False, "error": type(e).__name__}
 
 
-LAMP_FPS = 6  # Bilder/s der Lampen-Animation
+LAMP_FPS = 6  # Bilder/s der Animationen (Lampe, Ventilator)
 
 
 class App:
@@ -298,6 +299,7 @@ class App:
         self.buttons: list[tuple[tuple[int, int, int, int], callable]] = []
         self.cal_raws: list[tuple[int, int]] | None = None if calib.m else []
         self._ip = ("–", 0.0)
+        self.fan_angle, self.fan_t = 0.0, 0.0
 
     # Befehle laufen im Hintergrund, die Oberfläche bleibt bedienbar
     def submit(self, label: str, reqs: list[dict]) -> None:
@@ -354,6 +356,7 @@ class App:
             self.draft.clear()
         self.draw_header(d, st, now)
         lamp, fan, lk, fk = devices(st)
+        self.spin(fan, now)
         getattr(self, f"draw_{self.tab}")(d, st, lamp, fan, lk, fk, now)
         self.draw_tabs(d)
         if self.msg and self.msg[2] > now:
@@ -362,6 +365,14 @@ class App:
             d.rounded_rectangle(((W - w) / 2, H - TABS - 34, (W + w) / 2, H - TABS - 6), radius=8, fill=C["card2"])
             d.text((W / 2, H - TABS - 20), text, font=F["sb"], fill=col, anchor="mm")
         return img
+
+    def spin(self, fan: dict, now: float) -> None:
+        """Drehwinkel weiterführen: schneller bei mehr U/min, aber höchstens 30° je Bild (sonst scheint er rückwärts zu laufen)."""
+        t = int(now * LAMP_FPS) / LAMP_FPS
+        dt, self.fan_t = max(0.0, min(0.5, t - self.fan_t)), t
+        rpm = fan.get("rpm") or 0
+        if fan.get("online") is True and rpm > 0:
+            self.fan_angle = (self.fan_angle + dt * (40 + 140 * min(1.0, rpm / 3000))) % 360
 
     def draw_calibration(self, d: ImageDraw.ImageDraw) -> None:
         i = len(self.cal_raws or [])
@@ -558,7 +569,8 @@ class App:
         lamp_w = 0
         parts = []
         if fan.get("online") is True:
-            ftxt = f"Abluft {fan.get('level', '–')} %"
+            grow_fan(d, 20, bottom + 14, 12, self.fan_angle, (fan.get("rpm") or 0) > 0, fan.get("level"), C["bg"])
+            ftxt = f"{fan.get('level', '–')} %"
             if fan.get("rpm"):
                 ftxt += f" · {fan['rpm']} U/min"
             if fr:
@@ -570,7 +582,7 @@ class App:
                           C["warn"] if lamp.get("on") else C["mut"]))
             lamp_w = 62
             grow_lamp(d, (W - 8 - lamp_w, bottom + 1, W - 8, H - TABS - 1), lamp.get("on") is True, lamp.get("level"), now, C["bg"])
-        x = 10
+        x = 38 if fan.get("online") is True else 10
         for i, (txt, col) in enumerate(parts):
             if i:
                 d.text((x, bottom + 14), "·", font=F["xs"], fill=C["mut"], anchor="lm")
@@ -734,13 +746,14 @@ class App:
         self.panel(d, lp)
         cx = (lp[0] + lp[2]) / 2
         lvl = fan.get("level")
-        self.gauge(d, cx, lp[1] + 62, 46, (lvl or 0) / 100 if fan.get("on") else 0, C["ok"],
-                   f"{lvl} %" if lvl is not None else "–", "Stufe")
         fr = fan.get("fanreg") if isinstance(fan.get("fanreg"), dict) and fan["fanreg"].get("on") else None
         mode = "Handbetrieb" if fan.get("mode") == "cmd" else ("Automatik" if fan.get("on") else "Standby")
         if fr and mode != "Handbetrieb":
             mode = {"search": "Regelung: sucht", "hold": "Regelung: hält"}.get(fr.get("phase"), "Regelung: misst")
-        d.text((cx, lp[1] + 128), f"{fan.get('rpm') or 0} U/min", font=F["mb"], fill=C["fg"], anchor="mm")
+        spinning = (fan.get("rpm") or 0) > 0
+        grow_fan(d, cx, lp[1] + 52, 44, self.fan_angle, spinning, lvl, C["card"], (fr["min"], fr["max"]) if fr and "min" in fr and "max" in fr else None)
+        d.text((cx, lp[1] + 111), f"{lvl} %" if lvl is not None else "–", font=F["l"], fill=C["ok"] if spinning else C["mut"], anchor="mm")
+        d.text((cx, lp[1] + 131), f"{fan.get('rpm') or 0} U/min", font=F["s"], fill=C["fg"], anchor="mm")
         d.text((cx, lp[1] + 150), mode, font=F["sb"], fill=C["warn"] if mode == "Handbetrieb" else C["ok"], anchor="mm")
         t, rh = fan.get("temp_c"), fan.get("rh")
         d.text((cx, lp[1] + 180), f"{t:.1f} °C" if t is not None else "– °C", font=F["sb"], fill=C["temp"], anchor="mm")
@@ -1026,6 +1039,37 @@ def grow_lamp(d, box, on: bool, level: float | None, now: float, bg) -> None:
     for k in range(leds):
         lx = cx - half + (k + 0.5) * 2 * half / leds
         d.rectangle((lx - 1, by + bar - 1, lx + 1, by + bar), fill=(255, 244, 200) if on else C["card"])
+
+
+@lru_cache(maxsize=128)
+def fan_blades(size: int, step: int, col: tuple, hub: tuple, bg: tuple) -> Image.Image:
+    """Laufrad mit 5 Flügeln, 3-fach gezeichnet und verkleinert (glatte Kanten). step: Drehung in 3°-Schritten."""
+    n = size * 3
+    img = Image.new("RGB", (n, n), bg)
+    d = ImageDraw.Draw(img)
+    c, rr = n / 2, n / 2
+    # Flügelform (Radius, Winkel in °): vorne rund, hinten schmal – wie das Rad in der App
+    shape = [(0.12, -20), (0.45, -24), (0.8, -14), (0.97, 4), (0.96, 22), (0.75, 24), (0.45, 16), (0.12, 30)]
+    for b in range(5):
+        a0 = b * 72 + step * 3
+        d.polygon([(c + rr * f * math.cos(math.radians(a0 + a)), c + rr * f * math.sin(math.radians(a0 + a))) for f, a in shape], fill=col)
+    h = rr * 0.2
+    d.ellipse((c - h, c - h, c + h, c + h), fill=hub)
+    return img.resize((size, size), Image.LANCZOS)
+
+
+def grow_fan(d, cx: float, cy: float, r: int, angle: float, on: bool, level: float | None, bg, span: tuple | None = None) -> None:
+    """Ventilator im Stufen-Ring; span = Regelbereich (min, max) als blasser Bogen."""
+    size = int(r * 1.62)
+    img = fan_blades(size, int(angle % 72 / 3), C["out"] if on else C["dis"], C["fg"] if on else C["mut"], bg)
+    d._image.paste(img, (int(cx - size / 2), int(cy - size / 2)))
+    box = (cx - r, cy - r, cx + r, cy + r)
+    wd = max(2, r // 7)
+    d.arc(box, 0, 360, fill=C["grid"], width=wd)
+    if span:
+        d.arc(box, -90 + 3.6 * span[0], -90 + 3.6 * span[1], fill=C["dis"], width=wd)
+    if on and level:
+        d.arc(box, -90, -90 + 3.6 * min(100, level), fill=C["ok"], width=wd)
 
 
 def icon(d, name: str, cx: float, cy: float, col) -> None:
