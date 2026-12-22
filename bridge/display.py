@@ -37,6 +37,9 @@ GAP_S = 6 * SAMPLE_S
 W, H = 480, 320
 TOP, TABS = 22, 46  # Kopfzeile (schmal), Reiterleiste unten
 ROW, STEP = 40, 44  # Einstellungszeilen
+NIGHT = (22, 7)  # Uhrzeit: Ruhebild dunkler (die Beleuchtung des Displays lässt sich nicht dimmen → Bild abdunkeln)
+NIGHT_DIM = 0.35
+NO_STATUS_S = 120  # so lange kein Status der Bridge → Alarm
 IDLE_S = 120  # ohne Berührung → Ruhebild (Zelt); nächste Berührung → Übersicht
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 FONT_B = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
@@ -302,6 +305,7 @@ class App:
         self.fan_angle, self.fan_t = 0.0, 0.0
         self.detail = False  # Übersicht: False = alle Graphen, True = ein großer Verlauf (Tipp auf eine Zeile)
         self.asleep = False  # Ruhebild (Zelt)
+        self.status_at = time.time()  # letzter frischer Status der Bridge
         self._charts: dict[str, tuple[tuple, Image.Image]] = {}  # fertige Graphen, neu nur bei neuem Messwert
 
     # Befehle laufen im Hintergrund, die Oberfläche bleibt bedienbar
@@ -365,6 +369,10 @@ class App:
         self.spin(fan, now)
         if self.asleep:
             self.draw_zelt(d, st, lamp, fan, now)
+            hour = time.localtime(now).tm_hour
+            if hour >= NIGHT[0] or hour < NIGHT[1]:
+                img = img.point([int(v * NIGHT_DIM) for v in range(256)] * 3)
+            self.draw_alarm(ImageDraw.Draw(img), st, now)
             return img
         getattr(self, f"draw_{self.tab}")(d, st, lamp, fan, lk, fk, now)
         self.draw_tabs(d)
@@ -373,7 +381,27 @@ class App:
             w = d.textlength(text, font=F["sb"]) + 24
             d.rounded_rectangle(((W - w) / 2, H - TABS - 34, (W + w) / 2, H - TABS - 6), radius=8, fill=C["card2"])
             d.text((W / 2, H - TABS - 20), text, font=F["sb"], fill=col, anchor="mm")
+        self.draw_alarm(d, st, now)
         return img
+
+    def alarms(self, st: dict | None, now: float) -> list[str]:
+        """Dieselben Probleme wie per Push (Gerät weg, zu heiß/kalt, Lampe falsch) + Bridge liefert nichts mehr."""
+        if st is not None and st.get("age", 0) <= 30:
+            self.status_at = now
+        elif now - self.status_at > NO_STATUS_S:
+            return ["Bridge läuft nicht"]
+        return [str(a["title"]) for a in (st or {}).get("alerts") or [] if isinstance(a, dict) and a.get("title")]
+
+    def draw_alarm(self, d: ImageDraw.ImageDraw, st: dict | None, now: float) -> None:
+        """Roter Rand (blinkt langsam) und Alarmtext in der Kopfzeile – auch im Ruhebild und nachts in voller Helligkeit."""
+        al = self.alarms(st, now)
+        if not al:
+            return
+        col = C["bad"] if int(now) % 2 else (150, 40, 40)
+        d.rectangle((0, 0, W, 20), fill=(110, 24, 24))
+        d.text((10, 3), fit(d, "Alarm: " + " · ".join(al), F["sb"], W - 80), font=F["sb"], fill=C["fg"])
+        d.text((W - 10, 3), time.strftime("%H:%M", time.localtime(now)), font=F["sb"], fill=C["fg"], anchor="ra")
+        d.rectangle((0, 0, W - 1, H - 1), outline=col, width=4)
 
     def spin(self, fan: dict, now: float) -> None:
         """Drehwinkel weiterführen: schneller bei mehr U/min, aber höchstens 30° je Bild (sonst scheint er rückwärts zu laufen)."""
@@ -624,7 +652,9 @@ class App:
         spinning = fan.get("online") is True and (fan.get("rpm") or 0) > 0
         d.rectangle((tx0, ty0, tx1, ty1), fill=inn)
         grow_lamp(d, (tx0 + 6, ty0 + 2, tx1 - 6, ty1 - 40), on, lamp.get("level"), now, inn)
-        grow_plant(d, cx, ty1 - 20, 92, now, on)
+        kind = tg.phase_kind((card or {}).get("phase"))
+        days = tg.days_in_phase(card, now)
+        grow_plant(d, cx, ty1 - 20, 108, now, on, kind, 6.0 if days is None else days / 7)
         if spinning:  # Luftstrom: unten links rein, oben rechts zum Ventilator raus
             ta = int(now * LAMP_FPS) / LAMP_FPS
             for k in range(8):
@@ -1258,21 +1288,52 @@ def grow_fan(d, cx: float, cy: float, r: int, angle: float, on: bool, level: flo
         d.arc(box, -90, -90 + 3.6 * min(100, level), fill=C["ok"], width=wd)
 
 
-def grow_plant(d, cx: float, gy: float, h: float, now: float, lit: bool) -> None:
-    """Pflanze im Topf, wiegt sich leicht; im Dunkeln gedämpfte Farben."""
+def plant_stage(kind: str | None, weeks: float) -> tuple[float, float]:
+    """(Größe 0..1, Reife der Buds 0..1) nach Phase und Wochen in der Phase."""
+    if kind == "seedling":
+        return min(0.4, 0.2 + 0.08 * weeks), 0.0
+    if kind == "bloom":  # streckt sich noch, Buds bis Woche 8 voll
+        return min(1.0, 0.86 + 0.05 * weeks), min(1.0, max(0.1, weeks / 8))
+    if kind == "flush":
+        return 1.0, 1.0
+    return min(0.86, 0.4 + 0.075 * weeks), 0.0
+
+
+def grow_plant(d, cx: float, gy: float, h: float, now: float, lit: bool, kind: str | None = None, weeks: float = 6.0) -> None:
+    """Pflanze im Topf, wächst mit Phase und Woche, bekommt in der Blüte Buds; wiegt sich leicht, im Dunkeln gedämpft."""
+    size, bud = plant_stage(kind, weeks)
+    ripe = kind == "flush"
     dim = 1.0 if lit else 0.5
-    shade = lambda c, f=1.0: tuple(int(v * f * dim) for v in c)  # noqa: E731
-    sway = math.sin(int(now * LAMP_FPS) / LAMP_FPS * 1.3) * 2
-    for off, s in ((0, 1.0), (-28, 0.72), (28, 0.75), (-14, 0.88), (15, 0.9)):
-        top, x = gy - h * s, cx + off + sway * s
+    shade = lambda c, f=1.0: tuple(min(255, int(v * f * dim)) for v in c)  # noqa: E731
+    leaf = (150, 160, 70) if ripe else (70, 170, 95)
+    sway = math.sin(int(now * LAMP_FPS) / LAMP_FPS * 1.3) * 2 * size
+    lw = 0.45 + 0.55 * size  # Blattgröße
+    stems = ((0, 1.0),) if size < 0.38 else ((0, 1.0), (-28, 0.72), (28, 0.75)) if size < 0.55 else (
+        (-28, 0.72), (28, 0.75), (-14, 0.88), (15, 0.9), (0, 1.0))
+    for n, (off0, s) in enumerate(stems):
+        off, hs = off0 * (0.35 + 0.65 * size), h * size * s
+        top, x = gy - hs, cx + off + sway * s
         d.line((cx + off * 0.35, gy, x, top), fill=shade((60, 120, 70)), width=2)
         for j in range(4):
             f = 0.3 + 0.2 * j
-            y, w, xx = gy - h * s * f, (17 - 2.8 * j) * s, cx + off * (0.35 + 0.65 * f) + sway * s * f
+            y, w, xx = gy - hs * f, (17 - 2.8 * j) * s * lw, cx + off * (0.35 + 0.65 * f) + sway * s * f
             for sg in (-1, 1):
-                d.polygon([(xx, y), (xx + sg * w * 0.55, y - 6), (xx + sg * w, y - 1), (xx + sg * w * 0.5, y + 3)],
-                          fill=shade((70, 170, 95), 0.72 + 0.09 * j))
-        d.ellipse((x - 3, top - 5, x + 3, top + 4), fill=shade((120, 205, 125)))
+                d.polygon([(xx, y), (xx + sg * w * 0.55, y - 6 * lw), (xx + sg * w, y - 1), (xx + sg * w * 0.5, y + 3 * lw)],
+                          fill=shade(leaf, 0.72 + 0.09 * j))
+        if not bud:
+            d.ellipse((x - 3 * lw, top - 5 * lw, x + 3 * lw, top + 4 * lw), fill=shade((120, 205, 125)))
+            continue
+        # Bud: von der Spitze nach unten, wird mit der Reife länger und dicker; helle Härchen, reif bernsteinfarben
+        length, wide = (8 + 24 * bud) * s, (3 + 4.5 * bud) * s
+        body = (190, 190, 105) if ripe else (150, 215, 130)
+        k = max(2, int(length / 5))
+        for i in range(k, -1, -1):
+            q = i / k
+            r, by = wide * (0.5 + 0.5 * math.sin(math.pi * (0.2 + 0.65 * q))), top - 4 + length * q
+            d.ellipse((x - r, by - 4, x + r, by + 4), fill=shade(body, 0.8 + 0.2 * (i % 2)))
+        for i in range(k + 1):  # feste Lage, nur mit der Pflanze bewegt
+            hx, hy = x + wide * 0.75 * math.sin(i * 2.4 + n), top - 4 + length * i / k
+            d.line((hx, hy, hx + 2 * math.cos(i * 1.7), hy - 2), fill=shade((235, 150, 60) if ripe or bud > 0.7 else (255, 245, 225)))
     d.polygon([(cx - 26, gy - 2), (cx + 26, gy - 2), (cx + 21, gy + 17), (cx - 21, gy + 17)], fill=shade((92, 74, 60)))
 
 

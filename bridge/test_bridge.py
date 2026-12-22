@@ -626,6 +626,7 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(w[0].startswith(f"60|0|32527|{LAMP_ID}|1|".encode()))
         self.assertEqual([a[0] for a in self.bridge.sent_alerts], ["Lampe am Drehregler verstellt"])
         self.assertIn("24 %", self.bridge.sent_alerts[0][1])
+        self.assertEqual([a["title"] for a in self.bridge.local_status()["alerts"]], ["Lampe am Drehregler verstellt"])
 
     async def test_plateau_without_ramp_does_nothing_when_all_fine(self):
         await self.lamp_ready({"rise": 0, "set": 0, "level": 36})
@@ -645,6 +646,7 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.backend.conns[FAN].on_data(status(FAN_ID, temp="41"))
         await self.bridge.alert_step()
         self.assertEqual(self.bridge.sent_alerts, [])  # erst nach 10 min
+        self.assertEqual(self.bridge.local_status()["alerts"], [])
         self.mono.t += br.ALERT_CLIMATE_S
         self.backend.conns[FAN].on_data(status(FAN_ID, temp="41"))
         self.backend.conns[LAMP].on_data(status(LAMP_ID))
@@ -652,10 +654,12 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([a[0] for a in self.bridge.sent_alerts], ["Zelt zu heiß"])
         await self.bridge.alert_step()
         self.assertEqual(len(self.bridge.sent_alerts), 1)  # nicht doppelt
+        self.assertEqual([a["title"] for a in self.bridge.local_status()["alerts"]], ["Zelt zu heiß"])  # fürs Display
         fan.vpd_issue = {"kind": "humid", "since": 0}
         self.backend.conns[FAN].on_data(status(FAN_ID, temp="24"))
         await self.bridge.alert_step()
         self.assertEqual([a[0] for a in self.bridge.sent_alerts], ["Zelt zu heiß", "Wieder in Ordnung"])  # VPD nie per Push
+        self.assertEqual(self.bridge.local_status()["alerts"], [])
 
     async def test_offline_alert_not_during_pause(self):
         await self.connect_all()

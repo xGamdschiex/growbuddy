@@ -2009,6 +2009,7 @@ class Bridge:
             # „VPD nicht haltbar“ bewusst ohne Push (Nutzerwunsch) – nur Hinweis in App/Display
         for key, (min_s, title, text, prio) in active.items():
             a = self._alerts.setdefault(key, {"since": now, "sent": None})
+            a["title"], a["text"] = title, text  # aktuell halten (Display zeigt gemeldete Alarme)
             due = now - a["since"] >= min_s and (a["sent"] is None or now - a["sent"] >= ALERT_REPEAT_S)
             if due:
                 a["sent"] = now
@@ -2017,6 +2018,14 @@ class Bridge:
             a = self._alerts.pop(key)
             if a["sent"] is not None:
                 await self.push("Wieder in Ordnung", ALERT_RESOLVED.get(key.split(":")[0], "Problem behoben."), "low", "white_check_mark")
+
+    def alerts_view(self) -> list[dict]:
+        """Anhaltende Probleme fürs Display – dieselben, die auch als Push gemeldet wurden."""
+        out = [{"title": a["title"], "text": a["text"]} for a in self._alerts.values() if a["sent"] is not None]
+        what = {"light_off": "Lampe aus in der Lichtphase", "dark_on": "Lampe an in der Dunkelphase", "adc": "Lampe am Drehregler verstellt"}
+        out += [{"title": what[l.lamp_wrong], "text": "Zeitschaltung wird neu gesetzt."}
+                for l in self.links.values() if l.lamp_wrong and l.lamp_fix_tries]
+        return out
 
     def _watchdog(self) -> None:
         """systemd-Wächter: hängt die Bridge, startet systemd sie neu (danach setzt ramp_step die Lampe zurück)."""
@@ -2068,6 +2077,7 @@ class Bridge:
             "ntfy": self.notifier.topic if self.notifier is not None else None,
             "grow": self.grow_card,
             "outdoor": self.outdoor_view(),
+            "alerts": self.alerts_view(),
             "devices":[l.snapshot(self.clock_skew(l)) for l in self.links.values()],
         }
 
