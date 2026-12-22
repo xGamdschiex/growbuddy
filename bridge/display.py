@@ -727,7 +727,8 @@ class App:
             lights = [(p[0], p[3]) for p in pts]
             self.big_chart(c, (box[0], box[1], box[2], mid - 2), [(p[0], p[1]) for p in pts if p[1] is not None],
                            lights, now, span, C["temp"], "Temp 12 h", 1, None,
-                           second=[(p[0], p[5]) for p in pts if len(p) > 5 and p[5] is not None], second_label="grau: außen")
+                           second=[(p[0], p[5]) for p in pts if len(p) > 5 and p[5] is not None])
+            c.text((box[2] - 8, box[1] + 9), "weiß: außen", font=F["xs"], fill=C["out"], anchor="ra")
             self.big_chart(c, (box[0], mid + 2, box[2], box[3]),
                            [(p[0], vpd(p[1], p[2])) for p in pts if p[1] is not None and p[2] is not None],
                            lights, now, span, C["vpd"], "VPD 12 h", 2, None,
