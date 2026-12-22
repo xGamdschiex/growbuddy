@@ -37,7 +37,7 @@ GAP_S = 6 * SAMPLE_S
 W, H = 480, 320
 TOP, TABS = 22, 46  # Kopfzeile (schmal), Reiterleiste unten
 ROW, STEP = 40, 44  # Einstellungszeilen
-IDLE_S = 120  # ohne Berührung zurück zur Übersicht
+IDLE_S = 120  # ohne Berührung → Ruhebild (Zelt); nächste Berührung → Übersicht
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 FONT_B = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 
@@ -300,6 +300,9 @@ class App:
         self.cal_raws: list[tuple[int, int]] | None = None if calib.m else []
         self._ip = ("–", 0.0)
         self.fan_angle, self.fan_t = 0.0, 0.0
+        self.detail = False  # Übersicht: False = alle Graphen, True = ein großer Verlauf (Tipp auf eine Zeile)
+        self.asleep = False  # Ruhebild (Zelt)
+        self._charts: dict[str, tuple[tuple, Image.Image]] = {}  # fertige Graphen, neu nur bei neuem Messwert
 
     # Befehle laufen im Hintergrund, die Oberfläche bleibt bedienbar
     def submit(self, label: str, reqs: list[dict]) -> None:
@@ -329,6 +332,9 @@ class App:
                 self.cal_raws = None if ok else []
                 self.msg = ("Touch eingemessen ✓" if ok else "Einmessen fehlgeschlagen – nochmal", C["ok"] if ok else C["bad"], time.time() + 5)
             return
+        if self.asleep:  # erste Berührung weckt nur auf, löst nichts aus
+            self.asleep = False
+            return
         x, y = self.calib.map(raw)
         for (x0, y0, x1, y1), fn in reversed(self.buttons):
             if x0 - 6 <= x <= x1 + 6 and y0 - 6 <= y <= y1 + 6:
@@ -350,13 +356,16 @@ class App:
         if self.cal_raws is not None:
             self.draw_calibration(d)
             return img
-        # 2 min ohne Berührung → zurück zur Übersicht, nicht übernommene Änderungen verwerfen
-        if now - self.last_touch > IDLE_S and not self.busy and (self.tab != "klima" or self.draft):
-            self.tab, self.cursor = "klima", None
+        # 2 min ohne Berührung → Ruhebild, nicht übernommene Änderungen verwerfen
+        if now - self.last_touch > IDLE_S and not self.busy and not self.asleep:
+            self.tab, self.cursor, self.detail, self.asleep = "klima", None, False, True
             self.draft.clear()
         self.draw_header(d, st, now)
         lamp, fan, lk, fk = devices(st)
         self.spin(fan, now)
+        if self.asleep:
+            self.draw_zelt(d, st, lamp, fan, now)
+            return img
         getattr(self, f"draw_{self.tab}")(d, st, lamp, fan, lk, fk, now)
         self.draw_tabs(d)
         if self.msg and self.msg[2] > now:
@@ -423,7 +432,7 @@ class App:
             d.text((x_ic + 15, (box[1] + box[3]) / 2 - 1), label, font=F["sb"], fill=col, anchor="lm")
 
             def go(_x, _y, k=key):
-                self.tab, self.cursor = k, None
+                self.tab, self.cursor, self.detail = k, None, False
 
             self.buttons.append((box, go))
 
@@ -485,6 +494,179 @@ class App:
     # Kopf: Phase + letztes Gießen. Groß: Verlauf der gewählten Messgröße (Standard VPD), Zeitraum im Verlauf.
     # Rechts 4 Kacheln (Temp, rF, VPD, EC) mit aktuellem Wert + Ø – Tippen wechselt den großen Verlauf.
     def draw_klima(self, d, st, lamp, fan, lk, fk, now) -> None:
+        (self.draw_verlauf if self.detail else self.draw_graphen)(d, st, lamp, fan, lk, fk, now)
+
+    def cached(self, d, name: str, box, bg, now: float, paint, extra=None) -> None:
+        """Graph nur neu zeichnen, wenn ein Messwert dazukam (die Animation daneben läuft mit 6 Bildern/s)."""
+        pts = self.hist.points
+        key = (len(pts), pts[-1][0] if pts else 0, int(now // 60), box, extra)
+        hit = self._charts.get(name)
+        if hit is None or hit[0] != key:
+            img = Image.new("RGB", (W, H), bg)
+            paint(ImageDraw.Draw(img))
+            hit = self._charts[name] = (key, img.crop(box))
+        d._image.paste(hit[1], (box[0], box[1]))
+
+    @staticmethod
+    def climate(st, fan) -> tuple:
+        """(°C, rF, VPD, außen °C, außen rF) – None, wo gerade nichts vorliegt."""
+        ok = fan.get("online") is True
+        t, rh = (fan.get("temp_c"), fan.get("rh")) if ok else (None, None)
+        out = (st or {}).get("outdoor") if isinstance((st or {}).get("outdoor"), dict) else {}
+        return t, rh, vpd(t, rh) if t is not None and rh is not None else None, out.get("temp"), out.get("rh")
+
+    @staticmethod
+    def ec_text(card: dict | None) -> tuple[str, str, float | None]:
+        """EC vom letzten Gießen: (Wert, Einheit, Zeitpunkt)."""
+        ec = (card or {}).get("ec") or []
+        unit = (card or {}).get("unit") or "mS/cm"
+        if not ec:
+            return "–", ec_unit_label(unit), None
+        return f"{ec[-1][1]:.{2 if unit == 'mS/cm' else 0}f}", ec_unit_label(unit), ec[-1][0]
+
+    def draw_graphen(self, d, st, lamp, fan, lk, fk, now) -> None:
+        """Übersicht: Temperatur, Feuchte und VPD der letzten 24 h untereinander. Tipp auf eine Zeile → großer Verlauf."""
+        card = (st or {}).get("grow")
+        title, detail = grow_line(card, now)
+        d.text((10, TOP), fit(d, f"{title}  ·  {detail}" if title else detail, F["xs"], W - 20), font=F["xs"],
+               fill=C["fg"] if card else C["mut"])
+        t, rh, v, out_t, out_rh = self.climate(st, fan)
+        target = fan.get("vpd_min")
+        rows = (("temp", "Temperatur", "°C", 1, t, f"außen {out_t:.1f}" if out_t is not None else ""),
+                ("rh", "Luftfeuchte", "%", 1, rh, f"außen {out_rh:.0f}" if out_rh is not None else ""),
+                ("vpd", "VPD", "kPa", 2, v, f"Ziel {target:.2f}" if target is not None else ""))
+        y0, rh_px, gap = TOP + 18, 61, 2
+        y_axis = y0 + 3 * (rh_px + gap)
+        self.cached(d, "rows", (0, y0, W, y_axis + 13), C["bg"], now, lambda c: self.paint_rows(c, y0, rh_px, gap, now))
+        for i, (key, label, unit, digits, val, sub) in enumerate(rows):
+            y = y0 + i * (rh_px + gap)
+            txt = "–" if val is None else f"{val:.{digits}f}"
+            d.text((16, y + 4), label, font=F["xs"], fill=C["mut"])
+            d.text((16, y + 41), txt, font=F["l"], fill=C[key], anchor="ls")
+            d.text((19 + d.textlength(txt, font=F["l"]), y + 41), unit, font=F["xs"], fill=C[key], anchor="ls")
+            d.text((16, y + 44), sub, font=F["xs"], fill=C["out"])
+            self.buttons.append(((6, y, W - 6, y + rh_px), self.opener(key)))
+        # Unten: Ventilator, EC, Lampe
+        y = H - TABS - 28
+        if fan.get("online") is True:
+            grow_fan(d, 20, y + 14, 12, self.fan_angle, (fan.get("rpm") or 0) > 0, fan.get("level"), C["bg"])
+            fr = fan.get("fanreg") if isinstance(fan.get("fanreg"), dict) and fan["fanreg"].get("on") else {}
+            ph = {"measure": "misst", "search": "sucht", "hold": "hält"}.get(fr.get("phase") or "")
+            d.text((38, y + 14), f"{fan.get('level', '–')} %" + (f" · {ph}" if ph else ""), font=F["xs"], fill=C["fg"], anchor="lm")
+        else:
+            d.text((10, y + 14), "Abluft offline", font=F["xs"], fill=C["bad"], anchor="lm")
+        ec, unit, ec_t = self.ec_text(card)
+        d.text((W / 2 + 6, y + 14), f"EC {ec} {unit}" + (f" · vor {ago(ec_t, now)}" if ec_t else ""), font=F["xs"], fill=C["ec"], anchor="mm")
+        self.buttons.append(((W // 2 - 90, y + 6, W // 2 + 100, y + 26), self.opener("ec")))
+        if lamp.get("online") is True:
+            on = lamp.get("on") is True
+            grow_lamp(d, (W - 70, y + 1, W - 8, y + 27), on, lamp.get("level"), now, C["bg"])
+            d.text((W - 74, y + 14), f"{lamp.get('level', '–')} %" if on else "aus", font=F["xs"], fill=C["warn"] if on else C["mut"], anchor="rm")
+        else:
+            d.text((W - 10, y + 14), "Lampe offline", font=F["xs"], fill=C["bad"], anchor="rm")
+
+    def opener(self, key: str) -> callable:
+        def fn(_x, _y):
+            self.metric, self.cursor, self.detail = key, None, True
+
+        return fn
+
+    def paint_rows(self, d, y0: int, rh_px: int, gap: int, now: float) -> None:
+        span = 24 * 3600
+        pts = [p for p in self.hist.points if p[0] > now - span]
+        gx0, gx1 = 122, 438
+        gx = lambda t: gx0 + (t - now + span) / span * (gx1 - gx0)  # noqa: E731
+        col = lambda i: [(p[0], p[i]) for p in pts if len(p) > i and p[i] is not None]  # noqa: E731
+        vp = [(p[0], vpd(p[1], p[2])) for p in pts if p[1] is not None and p[2] is not None]
+        lt = time.localtime(now)
+        midnight = now - (lt.tm_hour * 3600 + lt.tm_min * 60 + lt.tm_sec)
+        ticks = [t for t in (midnight + h * 3600 for h in range(-24, 25, 6)) if now - span < t < now]
+        # (Hauptlinie, Farbe, zweite Linie: außen bzw. VPD-Ziel, Stellen)
+        for i, (main, color, sec, digits) in enumerate(((col(1), C["temp"], col(5), 0), (col(2), C["rh"], col(6), 0), (vp, C["vpd"], col(4), 2))):
+            y = y0 + i * (rh_px + gap)
+            d.rounded_rectangle((6, y, W - 6, y + rh_px), radius=9, fill=C["card"])
+            g0, g1 = y + 5, y + rh_px - 5
+            for a, b in zip(pts, pts[1:]):
+                if a[3] and b[0] - a[0] < GAP_S:
+                    d.rectangle((gx(a[0]), g0, gx(b[0]), g1), fill=C["light"])
+            for t in ticks:
+                d.line((gx(t), g0, gx(t), g1), fill=C["grid"])
+            if len(main) < 2:
+                d.text(((gx0 + gx1) / 2, (g0 + g1) / 2), "Verlauf wird gesammelt …", font=F["xs"], fill=C["mut"], anchor="mm")
+                continue
+            vals = [v for _, v in main + sec]
+            lo, hi = min(vals), max(vals)
+            gy = lambda v: g1 - 1 - (v - lo) / ((hi - lo) or 1) * (g1 - g0 - 2)  # noqa: B023, E731
+            for ser, c, wd in ((sec, C["out"] if i < 2 else C["mut"], 1), (main, color, 2)):
+                for (ta, va), (tb, vb) in zip(ser, ser[1:]):
+                    if tb - ta < GAP_S:
+                        d.line((gx(ta), gy(va), gx(tb), gy(vb)), fill=c, width=wd)
+            d.text((W - 11, g0 + 6), f"{hi:.{digits}f}", font=F["xs"], fill=C["mut"], anchor="rm")
+            d.text((W - 11, g1 - 6), f"{lo:.{digits}f}", font=F["xs"], fill=C["mut"], anchor="rm")
+        y = y0 + 3 * (rh_px + gap)
+        for t in ticks:
+            if gx0 + 12 < gx(t) < gx1 - 62:
+                d.text((gx(t), y - 1), time.strftime("%H Uhr", time.localtime(t)), font=F["xs"], fill=C["mut"], anchor="ma")
+        d.text((gx1, y - 1), "jetzt", font=F["xs"], fill=C["mut"], anchor="ra")
+
+    def draw_zelt(self, d, st, lamp, fan, now) -> None:
+        """Ruhebild: das Zelt mit Lampe, Pflanze, Ventilator und Luftstrom, daneben VPD, EC und der Verlauf (12 h)."""
+        card = (st or {}).get("grow")
+        title, detail = grow_line(card, now)
+        d.text((10, TOP), fit(d, f"{title}  ·  {detail}" if title else detail, F["xs"], W - 20), font=F["xs"],
+               fill=C["fg"] if card else C["mut"])
+        t, rh, v, out_t, out_rh = self.climate(st, fan)
+        x0, y0, x1, y1 = 6, TOP + 20, 238, H - 6
+        d.rounded_rectangle((x0, y0, x1, y1), radius=9, fill=C["card"])
+        tx0, ty0, tx1, ty1 = x0 + 32, y0 + 10, x1 - 42, y1 - 28
+        cx, inn = (tx0 + tx1) / 2, (17, 26, 22)
+        on = lamp.get("online") is True and lamp.get("on") is True
+        spinning = fan.get("online") is True and (fan.get("rpm") or 0) > 0
+        d.rectangle((tx0, ty0, tx1, ty1), fill=inn)
+        grow_lamp(d, (tx0 + 6, ty0 + 2, tx1 - 6, ty1 - 40), on, lamp.get("level"), now, inn)
+        grow_plant(d, cx, ty1 - 20, 92, now, on)
+        if spinning:  # Luftstrom: unten links rein, oben rechts zum Ventilator raus
+            ta = int(now * LAMP_FPS) / LAMP_FPS
+            for k in range(8):
+                p = (ta * (0.12 + 0.2 * min(1.0, fan["rpm"] / 3000)) + k / 8) % 1
+                ax, ay = tx0 - 26 + (tx1 - tx0 + 40) * p, ty1 - 14 - (ty1 - ty0 - 32) * p ** 1.7
+                d.ellipse((ax - 1.5, ay - 1.5, ax + 1.5, ay + 1.5), fill=C["rh"] if p < 0.5 else C["temp"])
+        d.rectangle((tx0, ty0, tx1, ty1), outline=C["mut"], width=2)
+        fx, fy = tx1 + 20, ty0 + 20
+        grow_fan(d, fx, fy, 17, self.fan_angle, spinning, fan.get("level"), C["card"])
+        d.text((fx, fy + 27), f"{fan.get('level', '–')} %" if fan.get("online") is True else "offline", font=F["xs"],
+               fill=C["ok"] if spinning else C["mut"], anchor="mm")
+        d.text((cx, ty0 + 60), f"{t:.1f} °C" if t is not None else "– °C", font=F["l"], fill=C["fg"], anchor="mm")
+        d.text((cx, ty0 + 84), f"{rh:.1f} %" if rh is not None else "– %", font=F["hb"], fill=C["rh"], anchor="mm")
+        parts = ([f"außen {out_t:.1f} °C"] if out_t is not None else []) + ([f"{out_rh:.0f} %"] if out_rh is not None else [])
+        parts.append("Lampe offline" if lamp.get("online") is not True else f"Lampe {lamp.get('level', '–')} %" if on else "Lampe aus")
+        d.text(((x0 + x1) / 2, y1 - 13), fit(d, " · ".join(parts), F["xs"], x1 - x0 - 12), font=F["xs"], fill=C["out"], anchor="mm")
+        # Rechts: VPD + EC groß, darunter der Verlauf
+        target = fan.get("vpd_min")
+        ec, unit, ec_t = self.ec_text(card)
+        rx = x1 + 6
+        cw = (W - 6 - rx - 4) // 2
+        for i, (big, u, sub, color) in enumerate((("–" if v is None else f"{v:.2f}", "kPa", f"VPD · Ziel {target:.2f}" if target is not None else "VPD", C["vpd"]),
+                                                  (ec, unit, "EC" + (f" · vor {ago(ec_t, now)}" if ec_t else ""), C["ec"]))):
+            b = (rx + i * (cw + 4), y0, rx + i * (cw + 4) + cw, y0 + 52)
+            d.rounded_rectangle(b, radius=9, fill=C["card"])
+            bw, uw = d.textlength(big, font=F["l"]), d.textlength(u, font=F["xs"])
+            bx = (b[0] + b[2]) / 2 - (bw + 2 + uw) / 2
+            d.text((bx, y0 + 26), big, font=F["l"], fill=color, anchor="ls")
+            d.text((bx + bw + 2, y0 + 26), u, font=F["xs"], fill=color, anchor="ls")
+            d.text(((b[0] + b[2]) / 2, y0 + 40), fit(d, sub, F["xs"], cw - 6), font=F["xs"], fill=C["mut"], anchor="mm")
+        box = (rx, y0 + 56, W - 6, y1)
+        span = 12 * 3600
+
+        def paint(c) -> None:
+            pts = [p for p in self.hist.points if p[0] > now - span]
+            self.big_chart(c, box, [(p[0], vpd(p[1], p[2])) for p in pts if p[1] is not None and p[2] is not None],
+                           [(p[0], p[3]) for p in pts], now, span, C["vpd"], "VPD 12 h", 2, None,
+                           target=[(p[0], p[4]) for p in pts if len(p) > 4 and p[4] is not None])
+
+        self.cached(d, "zelt", (box[0], box[1], box[2] + 1, box[3] + 1), C["bg"], now, paint)
+
+    def draw_verlauf(self, d, st, lamp, fan, lk, fk, now) -> None:
         fan_on = fan.get("online") is True and st is not None and st["age"] <= 30
         t_cur, rh_cur = (fan.get("temp_c"), fan.get("rh")) if fan_on else (None, None)
         v_cur = vpd(t_cur, rh_cur) if t_cur is not None and rh_cur is not None else None
@@ -560,6 +742,7 @@ class App:
                 d.text((cx, top + 45), fit(d, sub, F["xs"], cw - 6), font=F["xs"], fill=sub_col, anchor="mm")
 
             def choose(_x, _y, k=key):
+                self.detail = k != self.metric  # nochmal auf die gewählte Kachel → zurück zu allen Graphen
                 self.metric, self.cursor = k, None
 
             self.buttons.append((box, choose))
@@ -709,8 +892,11 @@ class App:
         if dots:
             for t, v in pts:
                 d.ellipse((gx(t) - 3, gy(v) - 3, gx(t) + 3, gy(v) + 3), fill=color)
-        d.text((x1 - 6, gy0), f"{max(vals):.{digits}f}", font=F["xs"], fill=C["mut"], anchor="ra")
-        d.text((x1 - 6, gy1), f"{min(vals):.{digits}f}", font=F["xs"], fill=C["mut"], anchor="rd")
+        ty = gy(target[-1][1]) if target else None  # Zielbeschriftung hat Vorrang vor Max/Min
+        if ty is None or ty - gy0 > 20:
+            d.text((x1 - 6, gy0), f"{max(vals):.{digits}f}", font=F["xs"], fill=C["mut"], anchor="ra")
+        if ty is None or gy1 - ty > 20:
+            d.text((x1 - 6, gy1), f"{min(vals):.{digits}f}", font=F["xs"], fill=C["mut"], anchor="rd")
 
         def pick(x, _y):
             self.cursor = (min(1, max(0, (x - gx0) / (gx1 - gx0))), time.time() + 15)
@@ -1010,8 +1196,8 @@ def grow_lamp(d, box, on: bool, level: float | None, now: float, bg) -> None:
     cx = (x0 + x1) / 2
     now = int(now * LAMP_FPS) / LAMP_FPS
     mix = lambda a, b, f: tuple(int(a[k] + (b[k] - a[k]) * max(0.0, min(1.0, f))) for k in range(3))  # noqa: E731
-    bar = max(4, int(h * 0.13))  # Gehäusehöhe
-    cord = max(2, int(h * 0.1))
+    bar = max(4, min(12, int(h * 0.13)))  # Gehäusehöhe
+    cord = max(2, min(12, int(h * 0.1)))
     by = y0 + cord
     half = w * 0.32
     top = by + bar + 1
@@ -1070,6 +1256,24 @@ def grow_fan(d, cx: float, cy: float, r: int, angle: float, on: bool, level: flo
         d.arc(box, -90 + 3.6 * span[0], -90 + 3.6 * span[1], fill=C["dis"], width=wd)
     if on and level:
         d.arc(box, -90, -90 + 3.6 * min(100, level), fill=C["ok"], width=wd)
+
+
+def grow_plant(d, cx: float, gy: float, h: float, now: float, lit: bool) -> None:
+    """Pflanze im Topf, wiegt sich leicht; im Dunkeln gedämpfte Farben."""
+    dim = 1.0 if lit else 0.5
+    shade = lambda c, f=1.0: tuple(int(v * f * dim) for v in c)  # noqa: E731
+    sway = math.sin(int(now * LAMP_FPS) / LAMP_FPS * 1.3) * 2
+    for off, s in ((0, 1.0), (-28, 0.72), (28, 0.75), (-14, 0.88), (15, 0.9)):
+        top, x = gy - h * s, cx + off + sway * s
+        d.line((cx + off * 0.35, gy, x, top), fill=shade((60, 120, 70)), width=2)
+        for j in range(4):
+            f = 0.3 + 0.2 * j
+            y, w, xx = gy - h * s * f, (17 - 2.8 * j) * s, cx + off * (0.35 + 0.65 * f) + sway * s * f
+            for sg in (-1, 1):
+                d.polygon([(xx, y), (xx + sg * w * 0.55, y - 6), (xx + sg * w, y - 1), (xx + sg * w * 0.5, y + 3)],
+                          fill=shade((70, 170, 95), 0.72 + 0.09 * j))
+        d.ellipse((x - 3, top - 5, x + 3, top + 4), fill=shade((120, 205, 125)))
+    d.polygon([(cx - 26, gy - 2), (cx + 26, gy - 2), (cx + 21, gy + 17), (cx - 21, gy + 17)], fill=shade((92, 74, 60)))
 
 
 def icon(d, name: str, cx: float, cy: float, col) -> None:
