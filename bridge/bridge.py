@@ -82,11 +82,13 @@ VPD_RAISE_MIN = 2  # rF-Max erst anheben, wenn das Ziel mindestens so viel höhe
 FANREG_DEFAULT = {"on": False, "min": 25, "max": 60}
 FANREG_ALWAYS = {"rh_min": 20, "rh_max": 22}  # unter 22 % rF kommt das Zelt nie → Gerät läuft immer
 FANREG_STEP_S = 60.0  # Messwert je Minute
-FANREG_STEP_PCT = 5  # grober Schritt (weit vom Ziel) und Mindestabstand für Sprünge zur Schätzung
+FANREG_STEP_PCT = 5  # grober Schritt (weit vom Ziel) und Mindestabstand für Sprünge zur gelernten besten Stufe
 # Schrittweite nach Abstand zum Ziel: Bewertung > 0,1 → 5 %, darunter 2 %, im VPD-Band 1 % (Feinabstimmung)
 FANREG_FINE_COST = 0.1
 # Gelernte Wirkung: je Lichtzustand und 5-%-Bereich gleitendes Mittel aus VPD, °C und Außenfeuchte jeder
-# eingeschwungenen Messung. Außenfeuchte wird herausgerechnet (feuchtere Raumluft → innen genauso viel feuchter).
+# eingeschwungenen Messung. Keine Umrechnung auf andere Raumluft: an den Daten vom 21./22.12. lag sie bei Licht weiter
+# daneben (0,19 kPa) als der rohe Messwert (0,05). Nach einem Fenster-/Abluftwechsel verschiebt stattdessen die erste neue
+# Messung die ganze Tabelle.
 FANREG_LEARN_BUCKET = 5
 FANREG_LEARN_ALPHA = 0.3
 FANREG_LEARN_MIN_N = 2  # so viele Messungen je Bereich, bevor er zählt
@@ -99,10 +101,16 @@ FANREG_DARK_OFFSET = 0.2  # kPa: VPD-Ziel in der Dunkelphase niedriger
 FANREG_CYCLE_S = 900.0  # nach jeder Änderung so lange warten, dann bewerten (Zelt braucht >10 min zum Einschwingen)
 FANREG_WINDOW_S = 300.0  # bewertet wird das Mittel der letzten 5 min davon (eingeschwungen)
 FANREG_HOLD_S = 1800.0  # Optimum gefunden (zurück nach Verschlechterung) → halten, dann erneut prüfen
-FANREG_EPS = 0.04  # Bewertungs-Unterschied darunter = gleich gut (Messrauschen ~0,02–0,05 kPa) → weniger Lüfter
+FANREG_EPS = 0.04  # Bewertungs-Unterschied darunter = nicht sicher messbar (Messrauschen ~0,02–0,05 kPa)
+FANREG_TIE = 0.02  # innerhalb von EPS: ab hier die bessere Stufe halten, darunter echter Gleichstand → niedrigere Stufe
 FANREG_DRY_MARGIN = 0.15  # kPa über dem VPD-Ziel = zu trocken
 FANREG_COLD_C = 18.0  # darunter zählt Kälte als Nachteil
-# Außenluft ändert sich (Fenster auf/zu, Wetter) → Messung ungültig, neu ansetzen an der Schätzung
+# Zelttemperatur springt bei gleicher Lampe (Fenster auf/zu, Abluft raus/in den Raum) → Messung ungültig, neu messen
+FANREG_JUMP_C = 1.0  # °C in 15 min …
+FANREG_JUMP_PER_PCT = 0.1  # … plus so viel je % Lüfteränderung in der Zeit (die bewegt die Temperatur selbst)
+FANREG_JUMP_S = 900.0
+FANREG_JUMP_MIN_N = 45  # so viele Minutenwerte bei gleicher Lampe nötig (sonst Aufheizen/Abkühlen nach Licht-Wechsel)
+# Außenluft ändert sich (Fenster auf/zu, Wetter) → Messung ungültig, neu messen
 FANREG_OUT_DT = 1.0  # °C
 FANREG_OUT_DAH = 0.8  # g/m³
 OUTDOOR_STEP_S = 5.0  # Außensensor: Mitlesen an/aus prüfen
@@ -653,13 +661,6 @@ def learn_light(light: bool | None) -> str:
     return "on" if light is True else "off" if light is False else "?"
 
 
-def vpd_shift_for_outdoor(vpd: float, temp_c: float, ah_then: float | None, ah_now: float | None) -> float:
-    """VPD bei anderer Außenfeuchte: innen ändert sich die absolute Feuchte um gleich viel (e = ah·T/216,7)."""
-    if ah_then is None or ah_now is None:
-        return vpd
-    return vpd - (ah_now - ah_then) * (273.15 + temp_c) / 2167.4
-
-
 def check_learn(data: object) -> dict:
     """Gespeicherte Lerntabelle prüfen: {"on"|"off": {"40": [vpd, °C, außen g/m³|None, n]}}."""
     out: dict = {}
@@ -681,8 +682,9 @@ class FanTuner:
 
     Ablauf: Stufe um 5/2/1 % ändern (je näher am Ziel, desto feiner) → 15 min warten → Mittel der letzten 5 min bewerten (fanreg_cost) →
     besser: weiter in dieselbe Richtung; schlechter: zurück und 30 min halten (Optimum), dann erneut prüfen;
-    gleich gut: weniger Lüfter (wärmer, leiser, weniger Stress). Messungen über einen Licht-Wechsel werden verworfen.
-    Ändert sich die Außenluft spürbar (Fenster, Wetter), gilt keine alte Messung mehr: Sprung zur Schätzung, neu suchen.
+    kaum Unterschied: die etwas bessere Stufe halten; echter Gleichstand: die niedrigere. Messungen über einen
+    Licht-Wechsel werden verworfen. Ändert sich die Außenluft oder springt die Zelttemperatur (Fenster, Abluft raus/in den
+    Raum), gilt keine alte Messung mehr: auf der jetzigen Stufe neu messen. Die Modell-Schätzung steuert nichts.
     """
 
     def __init__(self, learn: dict | None = None, best: dict | None = None) -> None:
@@ -699,6 +701,10 @@ class FanTuner:
         self.learn: dict = learn if learn is not None else {}  # gelernte Wirkung, siehe check_learn
         self.learned_at = -1e9
         self.learn_changed = False
+        self.rebase: set[str] = set()  # Lichtzustände, deren Tabelle nach einem Luftwechsel neu einzupegeln ist
+        self.last_level: int | None = None
+        self.moves: deque[tuple[float, int]] = deque(maxlen=20)  # (t, |Änderung| in %) – auch Änderungen von Hand
+        self.jump_at = -1e9
 
     def add(self, t: float, vpd: float, temp_c: float, key: tuple, out: dict | None = None) -> None:
         o_t = o_ah = None
@@ -719,6 +725,25 @@ class FanTuner:
             return False
         return abs(cur[0] - self.out_ref[0]) > FANREG_OUT_DT or abs(cur[1] - self.out_ref[1]) > FANREG_OUT_DAH
 
+    def _temp_jumped(self, t: float) -> bool:
+        """Zelttemperatur in 15 min deutlich gesprungen, ohne dass Lampe oder Lüfter es erklären."""
+        xs = self.samples
+        if len(xs) < FANREG_JUMP_MIN_N or t - self.jump_at < FANREG_JUMP_S or len({x[3] for x in xs}) > 1:
+            return False
+        old = [x[2] for x in xs if t - FANREG_JUMP_S - 180 <= x[0] <= t - FANREG_JUMP_S]
+        new = [x[2] for x in xs if x[0] >= t - 180]
+        if len(old) < 2 or len(new) < 2:
+            return False
+        # Lüfter wirkt nach → auch Änderungen kurz vor dem Vergleichsfenster zählen
+        moved = sum(d for mt, d in self.moves if mt >= t - FANREG_JUMP_S - 600)
+        return abs(sum(new) / len(new) - sum(old) / len(old)) >= FANREG_JUMP_C + FANREG_JUMP_PER_PCT * moved
+
+    def _air_changed(self, t: float) -> None:
+        """Fenster/Abluft/Wetter gewechselt: laufende Suche verwerfen, Gelerntes bei der nächsten Messung einpegeln."""
+        self.prev, self.ref, self.phase, self.hold_until = None, None, "measure", -1e9
+        self.rebase = {"on", "off"}
+        self._moved(t)
+
     def _window(self, t: float) -> tuple[float, float, tuple, float | None] | None:
         start = max(t - FANREG_WINDOW_S, (t if self.changed_at is None else self.changed_at) + FANREG_CYCLE_S - FANREG_WINDOW_S)
         xs = [x for x in self.samples if x[0] >= start - 1]
@@ -735,27 +760,31 @@ class FanTuner:
         if light == "?":
             return
         lv = str(int(round(level / FANREG_LEARN_BUCKET)) * FANREG_LEARN_BUCKET)
-        row = self.learn.setdefault(light, {}).get(lv)
-        if row is None or row[2] is None or ah is None:
-            row = [vpd, temp, ah, 0] if row is None else [vpd, temp, ah, row[3]]
+        rows = self.learn.setdefault(light, {})
+        if light in self.rebase:
+            self.rebase.discard(light)
+            if rows:  # Form der Kurve bleibt, nur die Höhe ändert sich → alle Bereiche um denselben Betrag verschieben
+                near = rows[min(rows, key=lambda k: abs(int(k) - level))]
+                dv, dt = vpd - near[0], temp - near[1]
+                for r in rows.values():
+                    r[0], r[1] = max(0.01, round(r[0] + dv, 3)), round(r[1] + dt, 2)
+        row = rows.get(lv)
+        if row is None:
+            row = [vpd, temp, ah, 0]
         else:
             a = FANREG_LEARN_ALPHA
-            v_then = vpd_shift_for_outdoor(row[0], row[1], row[2], ah)  # alten Wert auf heutige Außenfeuchte umrechnen
-            row = [v_then + a * (vpd - v_then), row[1] + a * (temp - row[1]), ah, row[3]]
+            row = [row[0] + a * (vpd - row[0]), row[1] + a * (temp - row[1]), ah, row[3]]
         row[3] = min(99, row[3] + 1)
         self.learn[light][lv] = [round(row[0], 3), round(row[1], 2), None if row[2] is None else round(row[2], 2), row[3]]
         self.learned_at, self.learn_changed = t, True
 
     def measured_best(self, light: bool | None, lo: int, hi: int, target: float | None) -> dict | None:
-        """Beste Stufe aus den Messungen (heutige Außenfeuchte eingerechnet); bei Gleichstand die niedrigere.
+        """Beste Stufe aus den Messungen; bei Gleichstand die niedrigere.
         None, solange weniger als zwei Bereiche genug Messungen haben."""
         rows = self.learn.get(learn_light(light), {})
-        now = self._out_now()
-        ah_now = None if now is None else now[1]
         cand = []
-        for lv, (vpd, temp, ah, n) in rows.items():
+        for lv, (v, temp, _ah, n) in rows.items():
             if n >= FANREG_LEARN_MIN_N and lo <= int(lv) <= hi:
-                v = vpd_shift_for_outdoor(vpd, temp, ah, ah_now)
                 cand.append((fanreg_cost(v, temp, target), int(lv), v, temp))
         if len(cand) < 2:
             return None
@@ -771,6 +800,10 @@ class FanTuner:
 
     def decide(self, t: float, level: int, lo: int, hi: int, target: float | None,
                temp_now: float, out: dict | None, hint: int | None = None) -> tuple[int, str]:
+        """hint: beste Stufe aus eigenen Messungen (measured_best), nie die Modell-Schätzung."""
+        if self.last_level is not None and level != self.last_level:
+            self.moves.append((t, abs(level - self.last_level)))
+        self.last_level = level
         cur = max(lo, min(hi, level))
         if cur != level:
             self.prev, self.phase = None, "search"
@@ -781,11 +814,12 @@ class FanTuner:
             self.phase = "measure"
             return level, "misst"
         if self._outside_changed():
-            self.prev, self.ref, self.phase, self.hold_until = None, None, "measure", -1e9
-            self._moved(t)
-            if hint is not None and lo <= hint <= hi and abs(hint - level) >= FANREG_STEP_PCT:
-                return hint, "Außenluft geändert (Fenster?) – zur Schätzung"
+            self._air_changed(t)
             return level, "Außenluft geändert (Fenster?) – misst neu"
+        if self._temp_jumped(t):
+            self.jump_at = t
+            self._air_changed(t)
+            return level, "Zelttemperatur gesprungen (Fenster/Abluft?) – misst neu"
         if t < self.hold_until:
             self.phase = "hold"
             if t - self.changed_at >= FANREG_CYCLE_S and t - self.learned_at >= FANREG_CYCLE_S:
@@ -814,13 +848,16 @@ class FanTuner:
         self.cost = round(cost, 3)
         prev = self.prev if self.prev and self.prev["key"] == key else None
         ref = self.ref if self.ref and self.ref["key"] == key and lo <= self.ref["level"] <= hi else None
+        if ref is not None and ref["level"] == level:
+            ref = self.ref = {"cost": cost, "level": level, "key": key}  # gleiche Stufe neu gemessen → alter Wert zählt nicht mehr
         peak = False
         pct = None
         moved = 0 if prev is None else (level > prev["level"]) - (level < prev["level"])
         if prev is None or moved == 0:
             humid = target is not None and vpd < target - VPD_TOLERANCE
             if hint is not None and abs(hint - level) >= FANREG_STEP_PCT:
-                step, why = (1 if hint > level else -1), f"Schätzung: {hint} % am besten – Richtung prüfen"
+                step, why = (1 if hint > level else -1), f"Messungen: {hint} % am besten – dorthin"
+                pct = abs(hint - level)
             else:
                 step, why = (1, "zu feucht – mehr Abluft probieren") if humid else (-1, "weniger Lüfter probieren")
         else:
@@ -829,13 +866,15 @@ class FanTuner:
                 step, why = moved, "besser – weiter so"
             elif d > FANREG_EPS:
                 step, why, peak = -moved, "schlechter – zurück", True
-            elif ref is not None and cost > ref["cost"] + FANREG_EPS and ref["level"] != level:
-                # schleichend schlechter geworden (jeder Schritt einzeln im Rauschen) → zur besten gemessenen Stufe
-                step, why, peak = (1 if ref["level"] > level else -1), "schleichend schlechter – zur besten Stufe", True
+            elif ref is not None and cost > ref["cost"] + FANREG_TIE and ref["level"] != level:
+                step, why, peak = (1 if ref["level"] > level else -1), "kaum Unterschied – bessere Stufe halten", True
                 pct = abs(ref["level"] - level)
+            elif moved > 0 and d <= -FANREG_TIE:
+                step, why, peak, pct = 0, "etwas besser – hält", True, 0
+            elif moved > 0:
+                step, why, peak = -1, "kein Unterschied – zurück zur niedrigeren Stufe", True
             else:
-                # kein messbarer Unterschied → weniger Lüfter (leiser, kein Pendeln); bis es messbar schlechter wird
-                step, why = -1, "kein Unterschied – weniger Lüfter"
+                step, why = -1, "kein Unterschied – weniger Lüfter"  # bis es messbar schlechter wird
         if pct is None:
             pct = abs(level - prev["level"]) if peak else fanreg_step_pct(cost)  # zurück = genau auf die vorige Stufe
         if ref is None or cost < ref["cost"]:
@@ -850,6 +889,8 @@ class FanTuner:
             self.best[learn_light(key[0])] = new
         if new == level:
             self.phase = "hold"
+            if step == 0:
+                return level, why
             self.hold_until = max(self.hold_until, t + FANREG_HOLD_S)
             return level, "am " + ("Minimum" if level == lo else "Maximum") + " – hält"
         self.phase = "search"
@@ -1726,7 +1767,7 @@ class Bridge:
                 if guess is not None:
                     guess["src"] = "model"
             want, why = tuner.decide(now, st.level, fr["min"], fr["max"], target, st.temp_c, out,
-                                     None if guess is None else guess["level"])
+                                     guess["level"] if guess is not None and guess["src"] == "measured" else None)
             if tuner.learn_changed:
                 tuner.learn_changed = False
                 self._save_settings()
@@ -1737,6 +1778,8 @@ class Bridge:
                                 "last": link.fanreg_last,
                                 "next_s": int(max(0, nxt)) if want == st.level else 0}
             if want == st.level:
+                if "misst neu" in why:
+                    log.info("Lüfterregelung: %s (innen %.1f °C %.0f %%, Stufe %s)", why, st.temp_c, st.rh, st.level)
                 continue
             ok, err = await link.command("level", want)
             link.fanreg_last = {"t": int(time.time()), "from": st.level, "to": want, "why": why, "ok": ok}
