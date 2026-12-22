@@ -37,17 +37,16 @@ GAP_S = 6 * SAMPLE_S
 W, H = 480, 320
 TOP, TABS = 22, 46  # Kopfzeile (schmal), Reiterleiste unten
 ROW, STEP = 40, 44  # Einstellungszeilen
-NIGHT = (22, 7)  # Uhrzeit: Ruhebild dunkler (die Beleuchtung des Displays lässt sich nicht dimmen → Bild abdunkeln)
-NIGHT_DIM = 0.35
 NO_STATUS_S = 120  # so lange kein Status der Bridge → Alarm
 IDLE_S = 120  # ohne Berührung → Ruhebild (Zelt); nächste Berührung → Übersicht
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 FONT_B = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 
-C = {"bg": (14, 21, 18), "card": (23, 34, 29), "card2": (32, 46, 39), "grid": (38, 54, 46), "fg": (232, 241, 236),
-     "mut": (142, 166, 154), "ok": (61, 220, 132), "warn": (255, 176, 32), "bad": (255, 93, 93), "light": (52, 48, 22),
-     "temp": (255, 157, 92), "rh": (92, 200, 255), "vpd": (190, 140, 255), "ec": (255, 120, 200), "btn": (44, 62, 53), "dis": (60, 70, 65), "band": (34, 72, 50),
-     "out": (203, 213, 225)}  # Außenluft / Schätzung (wie in der App)
+# Bewusst hell (hängt außerhalb des Zelts, Nutzerwunsch 23.12.): Flächen und Schrift deutlich über Schwarz
+C = {"bg": (34, 50, 43), "card": (52, 74, 64), "card2": (72, 100, 87), "grid": (82, 110, 97), "fg": (255, 255, 255),
+     "mut": (200, 218, 209), "ok": (84, 240, 152), "warn": (255, 190, 60), "bad": (255, 100, 100), "light": (104, 94, 44),
+     "temp": (255, 178, 122), "rh": (125, 214, 255), "vpd": (214, 178, 255), "ec": (255, 156, 216), "btn": (84, 116, 101), "dis": (104, 124, 114), "band": (58, 118, 84),
+     "out": (226, 234, 242)}  # Außenluft / Schätzung (wie in der App)
 
 
 def font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
@@ -368,10 +367,7 @@ class App:
         self.spin(fan, now)
         if self.asleep:
             self.draw_zelt(d, st, lamp, fan, now)
-            hour = time.localtime(now).tm_hour
-            if hour >= NIGHT[0] or hour < NIGHT[1]:
-                img = img.point([int(v * NIGHT_DIM) for v in range(256)] * 3)
-            self.draw_alarm(ImageDraw.Draw(img), st, now)
+            self.draw_alarm(d, st, now)
             return img
         getattr(self, f"draw_{self.tab}")(d, st, lamp, fan, lk, fk, now)
         self.draw_tabs(d)
@@ -392,9 +388,17 @@ class App:
         return [str(a["title"]) for a in (st or {}).get("alerts") or [] if isinstance(a, dict) and a.get("title")]
 
     def draw_alarm(self, d: ImageDraw.ImageDraw, st: dict | None, now: float) -> None:
-        """Roter Rand (blinkt langsam) und Alarmtext in der Kopfzeile – auch im Ruhebild und nachts in voller Helligkeit."""
+        """Roter Rand (blinkt langsam) und Alarmtext in der Kopfzeile – auch im Ruhebild.
+        Ohne Alarm: Lüftungshinweis in der Kopfzeile (gelb, ohne Rand)."""
         al = self.alarms(st, now)
+        hint = (st or {}).get("air_hint") if st is not None and st.get("age", 0) <= 30 else None
         if not al:
+            if isinstance(hint, dict):
+                d.rectangle((0, 0, W, 20), fill=C["warn"])
+                d.text((10, 3), fit(d, "Raumluft zu feucht – bitte lüften", F["sb"], W - 125), font=F["sb"], fill=(40, 26, 0))
+                d.text((W - 10, 3), time.strftime("%H:%M", time.localtime(now)), font=F["sb"], fill=(40, 26, 0), anchor="ra")
+                if not self.asleep:
+                    icon(d, "plant", W - 78, 10, (40, 26, 0))
             return
         col = C["bad"] if int(now) % 2 else (150, 40, 40)
         d.rectangle((0, 0, W, 20), fill=(110, 24, 24))
@@ -657,7 +661,7 @@ class App:
         x0, y0, x1, y1 = 6, TOP + 20, 238, H - 6
         d.rounded_rectangle((x0, y0, x1, y1), radius=9, fill=C["card"])
         tx0, ty0, tx1, ty1 = x0 + 32, y0 + 10, x1 - 42, y1 - 28
-        cx, inn = (tx0 + tx1) / 2, (17, 26, 22)
+        cx, inn = (tx0 + tx1) / 2, (36, 52, 46)
         on = lamp.get("online") is True and lamp.get("on") is True
         spinning = fan.get("online") is True and (fan.get("rpm") or 0) > 0
         d.rectangle((tx0, ty0, tx1, ty1), fill=inn)

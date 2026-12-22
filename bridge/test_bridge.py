@@ -496,7 +496,7 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
     async def test_fanreg_learning_survives_restart(self):
         await self.connect_all()
         fan = self.bridge.links[FAN_ID]
-        learned = {"on": {"35": [1.04, 27.3, 9.5, 4], "40": [1.06, 27.0, 9.6, 3]}}
+        learned = {"on|8": {"35": [1.04, 27.3, 9.5, 4], "40": [1.06, 27.0, 9.6, 3]}}
         fan.fanreg_tuner = br.FanTuner(learned, {"on": 35})
         with tempfile.TemporaryDirectory() as tmp:
             self.bridge.cfg.path = br.Path(tmp) / "config.json"
@@ -660,6 +660,34 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         await self.bridge.alert_step()
         self.assertEqual([a[0] for a in self.bridge.sent_alerts], ["Zelt zu heiß", "Wieder in Ordnung"])  # VPD nie per Push
         self.assertEqual(self.bridge.local_status()["alerts"], [])
+
+    async def test_air_hint_when_room_is_too_humid(self):
+        await self.connect_all()
+        fan = self.bridge.links[FAN_ID]
+        fan.vpd_min = 1.2
+
+        async def step(rh_out, rh_in="66"):
+            self.bridge.outdoor = {"temp": 21.3, "rh": rh_out, "t": time.time()}
+            self.backend.conns[FAN].on_data(status(FAN_ID, temp="27.2", rh=rh_in))
+            self.backend.conns[LAMP].on_data(status(LAMP_ID))
+            await self.bridge.air_step()
+
+        await step(68.0)
+        self.assertIsNone(self.bridge.air_hint)  # erst nach 30 min
+        self.mono.t += br.AIR_HINT_WAIT_S
+        await step(68.0)
+        self.assertEqual(self.bridge.local_status()["air_hint"]["vpd"], round(mh.vpd(27.2, 66.0), 2))
+        self.assertEqual([a[0] for a in self.bridge.sent_alerts], ["Raumluft zu feucht – bitte lüften"])
+        self.mono.t += 3600
+        await step(68.0)
+        self.assertEqual(len(self.bridge.sent_alerts), 1)  # höchstens alle 6 h
+        await step(50.0)  # gelüftet
+        self.assertIsNone(self.bridge.air_hint)
+        self.mono.t += 7 * 3600
+        for _ in range(2):  # Raumluft trocken, Zelt trotzdem feucht → Sache des Lüfters, kein Hinweis
+            await step(50.0)
+            self.mono.t += br.AIR_HINT_WAIT_S
+        self.assertEqual(len(self.bridge.sent_alerts), 1)
 
     async def test_offline_alert_not_during_pause(self):
         await self.connect_all()
@@ -1047,13 +1075,49 @@ class FanTunerTest(unittest.TestCase):
         self.assertIsNone(tuner.measured_best(False, 25, 60, 1.2))  # Dunkelphase: noch nichts gelernt
         # Luftwechsel (Fenster): die erste neue Messung verschiebt die ganze Kurve, die beste Stufe bleibt
         tuner._air_changed(t)
-        tuner._learn(t + 900, 35, (0.80, 25.0, (True, 66), 9.0))
+        tuner._learn(t + 900, 35, (0.80, 25.0, (True, 66), 10.5))
         b = tuner.measured_best(True, 25, 60, 1.2)
         self.assertEqual((b["level"], b["vpd"]), (40, 0.86))
-        tuner._learn(t + 1800, 35, (0.80, 25.0, (True, 66), 9.0))  # nur einmal verschieben
-        self.assertEqual(tuner.learn["on"]["40"][0], 0.86)
+        tuner._learn(t + 1800, 35, (0.80, 25.0, (True, 66), 10.5))  # nur einmal verschieben
+        self.assertEqual(tuner.learn["on|10"]["40"][0], 0.86)
         self.assertEqual(br.check_learn(tuner.learn), tuner.learn)  # übersteht Speichern/Laden
         self.assertEqual(br.check_learn({"on": {"40": ["x", 1, 2, 3]}, "bad": {}}), {})
+
+    def test_learns_separately_by_room_moisture(self):
+        tuner, key = br.FanTuner(), (True, 66)
+        for _ in range(3):
+            for lv, dry, wet in ((35, 1.00, 1.01), (45, 1.10, 0.93)):
+                tuner._learn(0.0, lv, (dry, 26.0, key, 9.0))
+                tuner._learn(0.0, lv, (wet, 27.0, key, 11.0))
+        tuner.add(0.0, 1.0, 26.5, key, {"temp": 21.0, "rh": 50.0})  # 9,2 g/m³
+        self.assertEqual(tuner.measured_best(True, 25, 60, 1.2)["level"], 45)
+        tuner.add(60.0, 1.0, 26.5, key, {"temp": 21.0, "rh": 61.0})  # 11,2 g/m³
+        self.assertEqual(tuner.measured_best(True, 25, 60, 1.2)["level"], 35)
+        tuner.add(120.0, 1.0, 26.5, key, {"temp": 21.0, "rh": 90.0})  # nie gemessen → keine Aussage
+        self.assertIsNone(tuner.measured_best(True, 25, 60, 1.2))
+        # alte Tabelle ohne Klasse wird nach gespeicherter Außenfeuchte einsortiert
+        self.assertEqual(br.check_learn({"on": {"35": [1.0, 27.0, 9.5, 3], "45": [0.9, 27.0, 11.5, 2]}}),
+                         {"on|8": {"35": [1.0, 27.0, 9.5, 3]}, "on|10": {"45": [0.9, 27.0, 11.5, 2]}})
+
+    def test_after_hold_measures_fresh_and_tries_other_direction(self):
+        # 22.12. abends: Raumluft wurde feuchter, die Regelung hielt das für eine schlechte Stufe und pendelte 43 ↔ 45
+        tuner, key = br.FanTuner(), (True, 60)
+        tuner.changed_at, tuner.held, tuner.failed = 0.0, True, 1
+        tuner.prev = {"cost": 0.03, "level": 45, "key": key}
+        tuner.ref = dict(tuner.prev)
+        for i in range(16):
+            tuner.add(i * 60.0, 1.0, 26.0, key)
+        level, why = tuner.decide(900.0, 43, 25, 60, 1.2, 26.0, None)
+        self.assertEqual((level, why), (38, "zu feucht – weniger Abluft probieren"))
+        self.assertEqual(tuner.prev["level"], 43)
+        # auch weniger bringt nichts → zurück und lange halten; ein Luftwechsel hebt das sofort auf
+        tuner.fails = 1
+        for i in range(16, 32):
+            tuner.add(i * 60.0, 0.9, 26.0, key)
+        self.assertEqual(tuner.decide(1860.0, 38, 25, 60, 1.2, 26.0, None)[0], 43)
+        self.assertEqual(tuner.hold_until, 1860.0 + br.FANREG_CYCLE_S + br.FANREG_HOLD_LONG_S)
+        tuner._air_changed(2000.0)
+        self.assertEqual((tuner.fails, tuner.hold_until), (0, -1e9))
 
     def _after_step(self, prev_level, prev_cost, level, cost):
         """Bewertung nach einem Schritt: VPD so, dass genau `cost` herauskommt (Ziel 1,2)."""

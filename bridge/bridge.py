@@ -26,6 +26,7 @@ import logging
 import os
 import platform
 import random
+import re
 import secrets
 import signal
 import sqlite3
@@ -89,6 +90,9 @@ FANREG_FINE_COST = 0.1
 # eingeschwungenen Messung. Keine Umrechnung auf andere Raumluft: an den Daten vom 21./22.12. lag sie bei Licht weiter
 # daneben (0,19 kPa) als der rohe Messwert (0,05). Nach einem Fenster-/Abluftwechsel verschiebt stattdessen die erste neue
 # Messung die ganze Tabelle.
+# Getrennt nach Raumluft (absolute Feuchte in 2-g/m³-Klassen): trocken hilft mehr Abluft, feucht weniger (21.–23.12.:
+# unter 10 g/m³ 40–45 % am besten, bei 11–12 g/m³ um 35 %).
+FANREG_LEARN_AH = 2
 FANREG_LEARN_BUCKET = 5
 FANREG_LEARN_ALPHA = 0.3
 FANREG_LEARN_MIN_N = 2  # so viele Messungen je Bereich, bevor er zählt
@@ -101,6 +105,7 @@ FANREG_DARK_OFFSET = 0.2  # kPa: VPD-Ziel in der Dunkelphase niedriger
 FANREG_CYCLE_S = 900.0  # nach jeder Änderung so lange warten, dann bewerten (Zelt braucht >10 min zum Einschwingen)
 FANREG_WINDOW_S = 300.0  # bewertet wird das Mittel der letzten 5 min davon (eingeschwungen)
 FANREG_HOLD_S = 1800.0  # Optimum gefunden (zurück nach Verschlechterung) → halten, dann erneut prüfen
+FANREG_HOLD_LONG_S = 5400.0  # mehr und weniger Abluft brachten beide nichts → länger halten (Luftwechsel beendet es sofort)
 FANREG_EPS = 0.04  # Bewertungs-Unterschied darunter = nicht sicher messbar (Messrauschen ~0,02–0,05 kPa)
 FANREG_TIE = 0.02  # innerhalb von EPS: ab hier die bessere Stufe halten, darunter echter Gleichstand → niedrigere Stufe
 FANREG_DRY_MARGIN = 0.15  # kPa über dem VPD-Ziel = zu trocken
@@ -113,6 +118,13 @@ FANREG_JUMP_MIN_N = 45  # so viele Minutenwerte bei gleicher Lampe nötig (sonst
 # Außenluft ändert sich (Fenster auf/zu, Wetter) → Messung ungültig, neu messen
 FANREG_OUT_DT = 1.0  # °C
 FANREG_OUT_DAH = 0.8  # g/m³
+# Lüftungshinweis: VPD deutlich unter Ziel und die Raumluft selbst zu feucht → mehr Abluft hilft nicht, nur frische Luft
+AIR_HINT_AH = 11.0  # g/m³ Raumluft: ab hier Hinweis …
+AIR_HINT_AH_OK = 10.5  # … darunter wieder weg
+AIR_HINT_SHORT = 0.15  # kPa unter dem Ziel
+AIR_HINT_WAIT_S = 1800.0  # so lange muss es anhalten
+AIR_HINT_REPEAT_S = 6 * 3600.0  # Push höchstens so oft
+AIR_HINT_QUIET = (23, 8)  # Uhrzeit: Push ohne Ton
 OUTDOOR_STEP_S = 5.0  # Außensensor: Mitlesen an/aus prüfen
 OUTDOOR_STALE_S = 1800.0  # älter = Außenwert nicht mehr anzeigen
 
@@ -661,19 +673,25 @@ def learn_light(light: bool | None) -> str:
     return "on" if light is True else "off" if light is False else "?"
 
 
+def learn_key(light: str, ah: float | None) -> str:
+    """Tabelle je Lichtzustand und Raumluft-Klasse, z. B. "on|10" = Licht an, 10–12 g/m³."""
+    return f"{light}|{'?' if ah is None else int(ah // FANREG_LEARN_AH * FANREG_LEARN_AH)}"
+
+
 def check_learn(data: object) -> dict:
-    """Gespeicherte Lerntabelle prüfen: {"on"|"off": {"40": [vpd, °C, außen g/m³|None, n]}}."""
+    """Gespeicherte Lerntabelle prüfen: {"on|10": {"40": [vpd, °C, außen g/m³|None, n]}}. Ältere Tabellen ohne
+    Raumluft-Klasse ("on"/"off") werden anhand der gespeicherten Außenfeuchte einsortiert."""
     out: dict = {}
     if not isinstance(data, dict):
         return out
     num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)  # noqa: E731
     for light, rows in data.items():
-        if light not in ("on", "off") or not isinstance(rows, dict):
+        if not isinstance(light, str) or not re.fullmatch(r"(on|off)(\|(\d{1,2}|\?))?", light) or not isinstance(rows, dict):
             continue
         for lv, r in rows.items():
             if (isinstance(lv, str) and lv.isdigit() and isinstance(r, list) and len(r) == 4 and num(r[0]) and num(r[1])
                     and (r[2] is None or num(r[2])) and num(r[3]) and 0 < r[0] < 5 and -10 < r[1] < 60):
-                out.setdefault(light, {})[lv] = [float(r[0]), float(r[1]), None if r[2] is None else float(r[2]), int(r[3])]
+                out.setdefault(light if "|" in light else learn_key(light, r[2]), {})[lv] = [float(r[0]), float(r[1]), None if r[2] is None else float(r[2]), int(r[3])]
     return out
 
 
@@ -705,6 +723,9 @@ class FanTuner:
         self.last_level: int | None = None
         self.moves: deque[tuple[float, int]] = deque(maxlen=20)  # (t, |Änderung| in %) – auch Änderungen von Hand
         self.jump_at = -1e9
+        self.held = False  # gerade gehalten → nächste Bewertung ist ein frischer Ausgangswert
+        self.failed = 0  # Richtung des letzten erfolglosen Versuchs (±1) → danach die andere probieren
+        self.fails = 0  # erfolglose Versuche in Folge
 
     def add(self, t: float, vpd: float, temp_c: float, key: tuple, out: dict | None = None) -> None:
         o_t = o_ah = None
@@ -741,6 +762,7 @@ class FanTuner:
     def _air_changed(self, t: float) -> None:
         """Fenster/Abluft/Wetter gewechselt: laufende Suche verwerfen, Gelerntes bei der nächsten Messung einpegeln."""
         self.prev, self.ref, self.phase, self.hold_until = None, None, "measure", -1e9
+        self.held, self.failed, self.fails = False, 0, 0
         self.rebase = {"on", "off"}
         self._moved(t)
 
@@ -760,7 +782,8 @@ class FanTuner:
         if light == "?":
             return
         lv = str(int(round(level / FANREG_LEARN_BUCKET)) * FANREG_LEARN_BUCKET)
-        rows = self.learn.setdefault(light, {})
+        name = learn_key(light, ah)
+        rows = self.learn.setdefault(name, {})
         if light in self.rebase:
             self.rebase.discard(light)
             if rows:  # Form der Kurve bleibt, nur die Höhe ändert sich → alle Bereiche um denselben Betrag verschieben
@@ -775,13 +798,14 @@ class FanTuner:
             a = FANREG_LEARN_ALPHA
             row = [row[0] + a * (vpd - row[0]), row[1] + a * (temp - row[1]), ah, row[3]]
         row[3] = min(99, row[3] + 1)
-        self.learn[light][lv] = [round(row[0], 3), round(row[1], 2), None if row[2] is None else round(row[2], 2), row[3]]
+        rows[lv] = [round(row[0], 3), round(row[1], 2), None if row[2] is None else round(row[2], 2), row[3]]
         self.learned_at, self.learn_changed = t, True
 
     def measured_best(self, light: bool | None, lo: int, hi: int, target: float | None) -> dict | None:
-        """Beste Stufe aus den Messungen; bei Gleichstand die niedrigere.
+        """Beste Stufe aus den Messungen bei ähnlicher Raumluft; bei Gleichstand die niedrigere.
         None, solange weniger als zwei Bereiche genug Messungen haben."""
-        rows = self.learn.get(learn_light(light), {})
+        now = self._out_now()
+        rows = self.learn.get(learn_key(learn_light(light), None if now is None else now[1]), {})
         cand = []
         for lv, (v, temp, _ah, n) in rows.items():
             if n >= FANREG_LEARN_MIN_N and lo <= int(lv) <= hi:
@@ -831,7 +855,7 @@ class FanTuner:
             return level, "wartet auf Wirkung" if self.phase == "search" else "misst"
         w = self._window(t)
         if w is None:
-            self.prev, self.phase = None, "measure"
+            self.prev, self.phase, self.held, self.failed, self.fails = None, "measure", False, 0, 0
             self._moved(t)
             light = self.samples[-1][3][0] if self.samples else None
             jump = self.best.get(learn_light(light))
@@ -846,6 +870,8 @@ class FanTuner:
         self.checked_at = t
         cost = fanreg_cost(vpd, temp, target)
         self.cost = round(cost, 3)
+        if self.held:  # nach 30+ min Halten zählt der alte Vergleichswert nicht mehr (Raumluft kann sich geändert haben)
+            self.held, self.prev, self.ref = False, None, None
         prev = self.prev if self.prev and self.prev["key"] == key else None
         ref = self.ref if self.ref and self.ref["key"] == key and lo <= self.ref["level"] <= hi else None
         if ref is not None and ref["level"] == level:
@@ -858,6 +884,8 @@ class FanTuner:
             if hint is not None and abs(hint - level) >= FANREG_STEP_PCT:
                 step, why = (1 if hint > level else -1), f"Messungen: {hint} % am besten – dorthin"
                 pct = abs(hint - level)
+            elif humid and self.failed > 0:
+                step, why = -1, "zu feucht – weniger Abluft probieren"  # mehr hat zuletzt nichts gebracht
             else:
                 step, why = (1, "zu feucht – mehr Abluft probieren") if humid else (-1, "weniger Lüfter probieren")
         else:
@@ -877,6 +905,11 @@ class FanTuner:
                 step, why = -1, "kein Unterschied – weniger Lüfter"  # bis es messbar schlechter wird
         if pct is None:
             pct = abs(level - prev["level"]) if peak else fanreg_step_pct(cost)  # zurück = genau auf die vorige Stufe
+        if peak:
+            self.failed = moved if step != 0 else 0
+            self.fails = self.fails + 1 if step != 0 else 0
+        elif moved and why.startswith("besser"):
+            self.failed = self.fails = 0
         if ref is None or cost < ref["cost"]:
             self.ref = {"cost": cost, "level": level, "key": key}
         if (prev is None or moved == 0) and not lo <= level + step * pct <= hi:
@@ -885,13 +918,15 @@ class FanTuner:
         self.prev = {"cost": cost, "level": level, "key": key}
         self._moved(t)
         if peak:
-            self.hold_until = t + FANREG_CYCLE_S + FANREG_HOLD_S
+            self.hold_until = t + FANREG_CYCLE_S + (FANREG_HOLD_LONG_S if self.fails >= 2 else FANREG_HOLD_S)
+            self.held = True
             self.best[learn_light(key[0])] = new
         if new == level:
             self.phase = "hold"
             if step == 0:
                 return level, why
             self.hold_until = max(self.hold_until, t + FANREG_HOLD_S)
+            self.held = True
             return level, "am " + ("Minimum" if level == lo else "Maximum") + " – hält"
         self.phase = "search"
         return new, why
@@ -1323,6 +1358,9 @@ class Bridge:
         self.notifier: Any = None  # Notifier oder None (aus)
         self.sent_alerts: list[tuple[str, str]] = []  # (Titel, Text) – zum Testen/Nachsehen
         self._alerts: dict[str, dict] = {}
+        self.air_hint: dict | None = None  # Raumluft zu feucht → lüften: {since, ah, vpd, target}
+        self._air_since: float | None = None
+        self._air_sent = -1e9
         self._next_discovery = 0.0
         self._hint_at = -1e9
         self._ignored: set[str] = set()
@@ -1661,7 +1699,7 @@ class Bridge:
                 fb = s.get("fanreg_best")
                 best = {k: v for k, v in fb.items() if k in ("on", "off") and isinstance(v, int) and not isinstance(v, bool)
                         and mh.LEVEL_MIN["fan"] <= v <= mh.LEVEL_MAX} if isinstance(fb, dict) else {}
-                link.fanreg_tuner = FanTuner(check_learn(s.get("fanreg_learn2")), best)
+                link.fanreg_tuner = FanTuner(check_learn(s.get("fanreg_learn3") or s.get("fanreg_learn2")), best)
         if link.timer_cfg is not None:
             saved = mh.check_timer(s.get("timer"))
             if saved:
@@ -1697,7 +1735,7 @@ class Bridge:
                 if l.vpd_auto is not None:
                     entry.update(vpd_auto=l.vpd_auto)
                 if l.fanreg is not None:
-                    entry.update(fanreg=l.fanreg, fanreg_prev=l.fanreg_prev, fanreg_learn2=l.fanreg_tuner.learn,
+                    entry.update(fanreg=l.fanreg, fanreg_prev=l.fanreg_prev, fanreg_learn3=l.fanreg_tuner.learn,
                                  fanreg_best={k: v for k, v in l.fanreg_tuner.best.items() if k in ("on", "off")})
             if l.timer_cfg is not None:
                 entry.update(timer=l.timer_cfg, timer_utc=l.timer_utc)
@@ -2019,6 +2057,36 @@ class Bridge:
             if a["sent"] is not None:
                 await self.push("Wieder in Ordnung", ALERT_RESOLVED.get(key.split(":")[0], "Problem behoben."), "low", "white_check_mark")
 
+    async def air_step(self) -> None:
+        """Lüftungshinweis: VPD lange deutlich unter Ziel, obwohl nur die feuchte Raumluft schuld ist (Display + Push)."""
+        now = self._mono()
+        fan = next((l for l in self.links.values() if l.ident.kind == "fan" and l.fresh and l.status), None)
+        lamp = next((l.status for l in self.links.values() if l.ident.kind == "lamp" and l.fresh), None)
+        out = self.outdoor_view() or {}
+        st = fan.status if fan else None
+        target = fanreg_target(fan.vpd_min, lamp.on if lamp else None) if fan else None
+        if (target is None or st is None or st.temp_c is None or st.rh is None or not tg.climate_ok(st.temp_c, st.rh)
+                or out.get("temp") is None or out.get("rh") is None):
+            return  # kurz keine Werte → Hinweis unverändert lassen
+        ah, v = abs_humidity(out["temp"], out["rh"]), mh.vpd(st.temp_c, st.rh)
+        limit = AIR_HINT_AH if self._air_since is None else AIR_HINT_AH_OK
+        if ah < limit or v > target - (AIR_HINT_SHORT if self._air_since is None else VPD_TOLERANCE):
+            self._air_since, self.air_hint = None, None
+            return
+        if self._air_since is None:
+            self._air_since = now
+        if now - self._air_since < AIR_HINT_WAIT_S:
+            return
+        self.air_hint = {"since": int(time.time() - (now - self._air_since)), "ah": round(ah, 1), "vpd": round(v, 2), "target": target}
+        if now - self._air_sent >= AIR_HINT_REPEAT_S:
+            self._air_sent = now
+            hour = time.localtime().tm_hour
+            quiet = hour >= AIR_HINT_QUIET[0] or hour < AIR_HINT_QUIET[1]
+            await self.push("Raumluft zu feucht – bitte lüften",
+                            f"Raum {out['rh']:.0f} % bei {out['temp']:.1f} °C, Zelt {st.rh:.0f} % (VPD {v:.2f}, Ziel {target:.2f}). "
+                            "Mehr Lüfter hilft kaum – Fenster öffnen oder Abluft nach draußen leiten.",
+                            "low" if quiet else "default", "droplet")
+
     def alerts_view(self) -> list[dict]:
         """Anhaltende Probleme fürs Display – dieselben, die auch als Push gemeldet wurden."""
         out = [{"title": a["title"], "text": a["text"]} for a in self._alerts.values() if a["sent"] is not None]
@@ -2078,6 +2146,7 @@ class Bridge:
             "grow": self.grow_card,
             "outdoor": self.outdoor_view(),
             "alerts": self.alerts_view(),
+            "air_hint": self.air_hint,
             "devices":[l.snapshot(self.clock_skew(l)) for l in self.links.values()],
         }
 
@@ -2192,6 +2261,7 @@ class Bridge:
             self._loop("Lüfterregelung", self.fanreg_step, FANREG_STEP_S),
             self._loop("Lampe", self.ramp_step, RAMP_STEP_S),
             self._loop("Alarme", self.alert_step, 60.0),
+            self._loop("Lüftungshinweis", self.air_step, 60.0),
             self._loop("Zeitschaltung", self.timer_step, 600.0),
             self._loop("Messwerte", self.sample_step, SAMPLE_S),
             self._loop("Grow-Info", self.grow_card_step, GROW_CARD_S),
