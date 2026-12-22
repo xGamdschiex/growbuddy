@@ -362,8 +362,7 @@ class App:
             return img
         # 2 min ohne Berührung → Ruhebild, nicht übernommene Änderungen verwerfen
         if now - self.last_touch > IDLE_S and not self.busy and not self.asleep:
-            self.tab, self.cursor, self.detail, self.asleep = "klima", None, False, True
-            self.draft.clear()
+            self.sleep()
         self.draw_header(d, st, now)
         lamp, fan, lk, fk = devices(st)
         self.spin(fan, now)
@@ -411,6 +410,11 @@ class App:
         if fan.get("online") is True and rpm > 0:
             self.fan_angle = (self.fan_angle + dt * (40 + 140 * min(1.0, rpm / 3000))) % 360
 
+    def sleep(self, _x=0, _y=0) -> None:
+        """Ruhebild zeigen (nach 2 min, Pflanze in der Kopfzeile oder nochmal „Übersicht“)."""
+        self.tab, self.cursor, self.detail, self.asleep = "klima", None, False, True
+        self.draft.clear()
+
     def draw_calibration(self, d: ImageDraw.ImageDraw) -> None:
         i = len(self.cal_raws or [])
         tx, ty = CAL_TARGETS[i]
@@ -438,8 +442,11 @@ class App:
                 dot, msg = C["warn"], f"VPD {'zu feucht' if issue.get('kind') == 'humid' else 'sehr trocken'} seit {mins} min"
         x = 10 + int(d.textlength("GrowBuddy", font=F["sb"])) + 8
         d.ellipse((x, 7, x + 8, 15), fill=dot)
-        d.text((x + 13, 4), fit(d, msg, F["xs"], W - x - 70), font=F["xs"], fill=C["mut"])
+        d.text((x + 13, 4), fit(d, msg, F["xs"], W - x - 125), font=F["xs"], fill=C["mut"])
         d.text((W - 10, 3), time.strftime("%H:%M", time.localtime(now)), font=F["sb"], fill=C["fg"], anchor="ra")
+        if not self.asleep:  # Knopf zum Ruhebild
+            icon(d, "plant", W - 78, 10, C["ok"])
+            self.buttons.append(((W - 104, 0, W - 52, 20), self.sleep))
 
     def draw_tabs(self, d: ImageDraw.ImageDraw) -> None:
         tabs = [("klima", "Übersicht", "chart"), ("luefter", "Abluft", "fan"), ("lampe", "Lampe", "bulb"), ("system", "System", "gear")]
@@ -460,6 +467,9 @@ class App:
             d.text((x_ic + 15, (box[1] + box[3]) / 2 - 1), label, font=F["sb"], fill=col, anchor="lm")
 
             def go(_x, _y, k=key):
+                if k == "klima" == self.tab and not self.detail:
+                    self.sleep()
+                    return
                 self.tab, self.cursor, self.detail = k, None, False
 
             self.buttons.append((box, go))
@@ -1351,6 +1361,11 @@ def icon(d, name: str, cx: float, cy: float, col) -> None:
     elif name == "bulb":
         d.ellipse((cx - 6, cy - 9, cx + 6, cy + 3), outline=col, width=2)
         d.rectangle((cx - 3, cy + 4, cx + 3, cy + 8), fill=col)
+    elif name == "plant":
+        d.line((cx, cy + 8, cx, cy - 4), fill=col, width=2)
+        for sg in (-1, 1):
+            d.polygon([(cx, cy + 4), (cx + sg * 5, cy - 2), (cx + sg * 9, cy - 1), (cx + sg * 6, cy + 4)], fill=col)
+        d.polygon([(cx, cy - 1), (cx - 3, cy - 5), (cx, cy - 9), (cx + 3, cy - 5)], fill=col)
     elif name == "gear":
         for a in range(0, 360, 45):
             r = math.radians(a)
