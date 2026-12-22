@@ -611,7 +611,7 @@ class App:
 
     def paint_rows(self, d, y0: int, rh_px: int, gap: int, now: float) -> None:
         span = 24 * 3600
-        pts = [p for p in self.hist.points if p[0] > now - span]
+        pts = [p for p in self.hist.points if now - span < p[0] <= now]
         gx0, gx1 = 122, 438
         gx = lambda t: gx0 + (t - now + span) / span * (gx1 - gx0)  # noqa: E731
         col = lambda i: [(p[0], p[i]) for p in pts if len(p) > i and p[i] is not None]  # noqa: E731
@@ -648,7 +648,7 @@ class App:
         d.text((gx1, y - 1), "jetzt", font=F["xs"], fill=C["mut"], anchor="ra")
 
     def draw_zelt(self, d, st, lamp, fan, now) -> None:
-        """Ruhebild: das Zelt mit Lampe, Pflanze, Ventilator und Luftstrom, daneben VPD, EC und der Verlauf (12 h)."""
+        """Ruhebild: das Zelt mit Lampe, Pflanze, Ventilator und Luftstrom, daneben VPD, EC und die Verläufe von °C und VPD (12 h)."""
         card = (st or {}).get("grow")
         title, detail = grow_line(card, now)
         d.text((10, TOP), fit(d, f"{title}  ·  {detail}" if title else detail, F["xs"], W - 20), font=F["xs"],
@@ -676,8 +676,8 @@ class App:
         grow_fan(d, fx, fy, 17, self.fan_angle, spinning, fan.get("level"), C["card"])
         d.text((fx, fy + 27), f"{fan.get('level', '–')} %" if fan.get("online") is True else "offline", font=F["xs"],
                fill=C["ok"] if spinning else C["mut"], anchor="mm")
-        d.text((cx, ty0 + 60), f"{t:.1f} °C" if t is not None else "– °C", font=F["l"], fill=C["fg"], anchor="mm")
-        d.text((cx, ty0 + 84), f"{rh:.1f} %" if rh is not None else "– %", font=F["hb"], fill=C["rh"], anchor="mm")
+        d.text((cx, ty0 + 60), f"{t:.1f} °C" if t is not None else "– °C", font=F["val"], fill=C["temp"], anchor="mm", stroke_width=2, stroke_fill=inn)
+        d.text((cx, ty0 + 84), f"{rh:.1f} %" if rh is not None else "– %", font=F["hb"], fill=C["rh"], anchor="mm", stroke_width=2, stroke_fill=inn)
         parts = ([f"außen {out_t:.1f} °C"] if out_t is not None else []) + ([f"{out_rh:.0f} %"] if out_rh is not None else [])
         parts.append("Lampe offline" if lamp.get("online") is not True else f"Lampe {lamp.get('level', '–')} %" if on else "Lampe aus")
         d.text(((x0 + x1) / 2, y1 - 13), fit(d, " · ".join(parts), F["xs"], x1 - x0 - 12), font=F["xs"], fill=C["out"], anchor="mm")
@@ -696,12 +696,17 @@ class App:
             d.text((bx + bw + 2, y0 + 26), u, font=F["xs"], fill=color, anchor="ls")
             d.text(((b[0] + b[2]) / 2, y0 + 40), fit(d, sub, F["xs"], cw - 6), font=F["xs"], fill=C["mut"], anchor="mm")
         box = (rx, y0 + 56, W - 6, y1)
+        mid = (box[1] + box[3]) // 2
         span = 12 * 3600
 
         def paint(c) -> None:
-            pts = [p for p in self.hist.points if p[0] > now - span]
-            self.big_chart(c, box, [(p[0], vpd(p[1], p[2])) for p in pts if p[1] is not None and p[2] is not None],
-                           [(p[0], p[3]) for p in pts], now, span, C["vpd"], "VPD 12 h", 2, None,
+            pts = [p for p in self.hist.points if now - span < p[0] <= now]
+            lights = [(p[0], p[3]) for p in pts]
+            self.big_chart(c, (box[0], box[1], box[2], mid - 2), [(p[0], p[1]) for p in pts if p[1] is not None],
+                           lights, now, span, C["temp"], "Temp 12 h", 1, None)
+            self.big_chart(c, (box[0], mid + 2, box[2], box[3]),
+                           [(p[0], vpd(p[1], p[2])) for p in pts if p[1] is not None and p[2] is not None],
+                           lights, now, span, C["vpd"], "VPD 12 h", 2, None,
                            target=[(p[0], p[4]) for p in pts if len(p) > 4 and p[4] is not None])
 
         self.cached(d, "zelt", (box[0], box[1], box[2] + 1, box[3] + 1), C["bg"], now, paint)
@@ -712,7 +717,7 @@ class App:
         v_cur = vpd(t_cur, rh_cur) if t_cur is not None and rh_cur is not None else None
         card = (st or {}).get("grow")
         span = self.range_h * 3600
-        pts = [p for p in self.hist.points if p[0] > now - span]
+        pts = [p for p in self.hist.points if now - span < p[0] <= now]
         lights = [(p[0], p[3]) for p in pts]
         series = {
             "temp": [(p[0], p[1]) for p in pts if p[1] is not None],
