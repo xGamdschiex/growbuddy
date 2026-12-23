@@ -12,6 +12,7 @@ import logging
 import tempfile
 import time
 import unittest
+from datetime import timedelta
 from unittest import mock
 
 import bridge as br
@@ -369,6 +370,54 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         await self.bridge.ble_step()
         self.assertEqual(self.backend.scans, scans)  # alles verbunden → kein Dauerscan
 
+    async def heal_run(self, seconds, broken):
+        """Bluetooth-Schleife laufen lassen; `broken` = Namen, die sich nicht verbinden lassen. Rückgabe: (forget, reset-Zeiten)."""
+        forgot, resets, connect = [], [], self.backend.connect
+
+        async def fake_connect(found, on_data, on_disconnect):
+            if found.name in broken:
+                raise TimeoutError()
+            return await connect(found, on_data, on_disconnect)
+
+        async def forget(found):
+            forgot.append(found.name)
+
+        async def reset():
+            resets.append(self.mono.t)
+
+        self.backend.connect, self.backend.forget, self.backend.reset = fake_connect, forget, reset
+        start = self.mono.t
+        while self.mono.t < start + seconds:
+            await self.bridge.ble_step()
+            for name, dev in ((FAN, FAN_ID), (LAMP, LAMP_ID)):
+                if name in self.backend.conns and self.bridge.links[dev].connected:
+                    self.backend.conns[name].on_data(status(dev))
+            self.mono.t += 5
+        return forgot, [t - start for t in resets]
+
+    async def test_heal_resets_adapter_when_nothing_connects(self):
+        forgot, resets = await self.heal_run(900, {LAMP, FAN})
+        self.assertEqual(set(forgot), {LAMP, FAN})
+        self.assertEqual(len(resets), 2)  # nach 3 min, dann erst 10 min später wieder
+        self.assertAlmostEqual(resets[0], br.HEAL_ALL_DOWN_S, delta=10)
+        self.assertGreaterEqual(resets[1] - resets[0], br.HEAL_GAP_S)
+
+    async def test_heal_spares_working_device(self):
+        forgot, resets = await self.heal_run(500, {LAMP})
+        self.assertEqual((set(forgot), resets), ({LAMP}, []))  # Lüfter bleibt verbunden
+        _, resets = await self.heal_run(200, {LAMP})
+        self.assertEqual(len(resets), 1)  # Lampe über 10 min weg → doch Adapter
+        self.assertEqual((await self.heal_run(3000, {LAMP}))[1], [])  # Lüfter nicht alle 10 min mit abhängen
+
+    async def test_heal_not_while_paused_or_fine(self):
+        self.assertEqual(await self.heal_run(1200, set()), ([], []))
+        self.bridge.pause_until = self.mono.t + 5000
+        self.assertEqual(await self.heal_run(1200, {LAMP, FAN}), ([], []))
+
+    async def test_heal_by_hand(self):
+        self.assertEqual((await self.bridge.local_command({"action": "ble_reset"}))["ok"], True)
+        self.assertEqual(len((await self.heal_run(10, set()))[1]), 1)
+
     async def test_status_is_routed_by_id_not_by_connection(self):
         await self.connect_all()
         # Mesh: Statuszeile der Lampe kommt über die Lüfter-Verbindung
@@ -510,6 +559,7 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         fan = self.bridge.links[FAN_ID]
         conn = self.backend.conns[FAN]
         fan.vpd_min = 1.2
+        self.bridge.utcnow = lambda: self.at(20, 0)  # mitten in der Lichtphase
         before = dict(fan.auto_cfg)
         res = await self.bridge.local_command({"action": "fanreg", "device_key": FAN_ID, "params": {"on": True, "min": 25, "max": 60}})
         self.assertEqual(res, {"ok": True, "error": None})
@@ -542,6 +592,67 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(fan.fanreg_prev)
         bad = await self.bridge.local_command({"action": "fanreg", "device_key": FAN_ID, "params": {"min": 10}})
         self.assertFalse(bad["ok"])
+
+    async def light_change_run(self, minutes, climate, on, learned=None):
+        """Regelung minütlich laufen lassen; Lüfter übernimmt jede gesendete Stufe. Rückgabe: Stufe je Minute."""
+        await self.connect_all()
+        fan, lamp = self.bridge.links[FAN_ID], self.bridge.links[LAMP_ID]
+        lamp.timer_cfg, lamp.ramp_cfg = {"start": "14:00", "minutes": 1080}, {"rise": 30, "set": 30, "level": 36}  # Licht 14–8 Uhr
+        fan.vpd_min, fan.fanreg = 1.2, {"on": True, "min": 25, "max": 60}
+        fan.auto_cfg = {**fan.auto_cfg, **br.FANREG_ALWAYS}
+        fan.fanreg_tuner = br.FanTuner(best=learned or {})
+        level, levels = 40, []
+        for i in minutes:
+            now = self.at(1, 0) + timedelta(minutes=i)
+            self.bridge.utcnow = lambda: now
+            self.bridge.outdoor = {"temp": 21.0, "rh": 55.0, "t": time.time()}
+            self.backend.conns[LAMP].on_data(status(LAMP_ID, on=on(i)))
+            t, rh = climate(i)
+            self.backend.conns[FAN].on_data(status(FAN_ID, level=level, temp=str(t), rh=str(rh)))
+            n = len(self.backend.conns[FAN].written)
+            task = asyncio.create_task(self.bridge.fanreg_step())
+            await asyncio.sleep(0)
+            for _ in range(200):
+                if task.done() or len(self.backend.conns[FAN].written) > n:
+                    break
+                await asyncio.sleep(0.005)
+            sent = self.backend.conns[FAN].written[n:]
+            if sent:
+                level = int(sent[-1].decode().rsplit("|", 1)[1])
+                self.backend.conns[FAN].on_data(status(FAN_ID, level=level, temp=str(t), rh=str(rh)))
+            await task
+            levels.append(level)
+            self.mono.t += 60
+        return levels, fan
+
+    async def test_light_off_vents_moisture_ahead(self):
+        # Minuten ab 01:00; Sonnenuntergang 07:30 (390), aus 08:00 (420), Vorausschau bis 08:30 (450)
+        levels, fan = await self.light_change_run(range(385, 455), lambda i: (26.0, 65) if i < 440 else (21.0, 55),
+                                                  lambda i: 1 if i < 420 else 0, {"off": 30})
+        self.assertEqual(levels[4], 40)   # 07:29: noch normal
+        self.assertEqual(levels[5], 60)   # 07:30: Feuchte raus, bevor es kühl wird
+        self.assertEqual(levels[54], 60)
+        self.assertEqual(levels[55], 30)  # Überschuss weg → beste Nacht-Stufe
+        self.assertEqual((levels[-1], fan.fan_trans, fan.fanreg_tuner.phase), (30, None, "measure"))
+
+    async def test_light_off_does_not_overcool(self):
+        levels, _ = await self.light_change_run(range(385, 455), lambda i: (26.0, 65) if i < 400 else (18.5, 90),
+                                                lambda i: 1 if i < 420 else 0, {"off": 30})
+        self.assertEqual((levels[10], levels[16], levels[-1]), (60, 30, 30))
+
+    async def test_light_on_goes_to_day_level(self):
+        # 14:00 = Minute 780; Sonnenaufgang 30 min + 10 min
+        levels, fan = await self.light_change_run(range(778, 822), lambda i: (22.0, 70), lambda i: 0 if i < 780 else 1, {"on": 44})
+        self.assertEqual((levels[1], levels[2], levels[-1]), (40, 44, 44))
+        self.assertIsNone(fan.fan_trans)
+
+    def test_light_change_window(self):
+        ramp = {"rise": 30, "set": 30, "level": 60}
+        self.assertEqual(br.light_change(0, 960, ramp), ("dawn", 40))
+        self.assertIsNone(br.light_change(40, 960, ramp))
+        self.assertEqual(br.light_change(930, 960, ramp), ("dusk", 60))
+        self.assertIsNone(br.light_change(990, 960, ramp))
+        self.assertIsNone(br.light_change(0, 1440, ramp))
 
     def at(self, hh, mm):  # Ortszeit Berlin im Winter = UTC+1
         return br.datetime(2026, 11, 15, hh - 1, mm, tzinfo=br.timezone.utc)
@@ -907,9 +1018,6 @@ class OutdoorBridgeTest(unittest.IsolatedAsyncioTestCase):
         await self.bridge.local_command({"action": "outdoor", "params": {"mac": None}})
         self.assertIsNone(self.bridge.outdoor_cfg)
 
-if __name__ == "__main__":
-    logging.disable(logging.CRITICAL)
-    unittest.main()
 
 
 class FanTunerTest(unittest.TestCase):
@@ -963,6 +1071,19 @@ class FanTunerTest(unittest.TestCase):
         tuner.best["off"] = 30  # Optimum der Dunkelphase schon bekannt → direkt dorthin
         tuner.changed_at = 0.0
         self.assertEqual(tuner.decide(1800.0, 40, 25, 60, 1.2, 27.0, None), (30, "Licht gewechselt – zum letzten Optimum"))
+
+    def test_light_change_ends_hold(self):
+        # 23.12.: langes Halten (bis 105 min) lief über den Lichtwechsel hinweg mit der Stufe des Tages weiter
+        tuner = br.FanTuner(best={"off": 30})
+        tuner.changed_at, tuner.hold_until, tuner.held = 0.0, 6300.0, True
+        for i, key in enumerate([(True, 60), (True, 60), (None, None), (True, 60)]):  # Lampe kurz weg: kein Wechsel
+            tuner.add(i * 60.0, 1.0, 26.0, key)
+            self.assertEqual(tuner.decide(i * 60.0, 43, 25, 60, 1.2, 26.0, None)[1], "Optimum gefunden – hält")
+        tuner.add(240.0, 0.5, 22.0, (False, 60))
+        self.assertEqual(tuner.decide(240.0, 43, 25, 60, 1.0, 22.0, None), (30, "Licht gewechselt – zum letzten Optimum"))
+        self.assertEqual((tuner.held, tuner.changed_at), (False, 240.0))
+        tuner.add(300.0, 0.5, 22.0, (False, 60))
+        self.assertEqual(tuner.decide(300.0, 30, 25, 60, 1.0, 22.0, None), (30, "misst"))  # nicht mehr im Halten
 
     def test_heat_never_raises_fan(self):
         # Luftfeuchte vor Temperatur: Wärme zählt nicht, VPD im Band bei 31 °C → weniger Lüfter, nicht mehr
@@ -1167,3 +1288,7 @@ class FanTunerTest(unittest.TestCase):
         self.assertIsNone(br.check_fanreg({"min": 20}))
         self.assertIsNone(br.check_fanreg({"min": 58, "max": 60}))
         self.assertIsNone(br.check_fanreg({"on": "ja"}))
+
+
+if __name__ == "__main__":
+    unittest.main()

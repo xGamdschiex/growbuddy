@@ -103,6 +103,17 @@ describe('devicesStore', () => {
 		expect(s.devices.every((d) => !d.online && !d.linked)).toBe(true);
 	});
 
+	it('Alarme und Lüftungshinweis der Bridge: angezeigt, bei Bridge offline verworfen', async () => {
+		await pair();
+		const info = { alerts: [{ title: 'Zelt zu heiß', text: '41 °C' }, { x: 1 }], air_hint: { since: 1, ah: 11.6, vpd: 0.9, target: 1.2 } };
+		h.rpc.mockResolvedValueOnce(poll({ bridge: { id: 'b1', name: 'Zelt', last_seen: NOW, pause_until: null, info } }));
+		await devicesStore.refresh();
+		expect(get(devicesStore).bridge).toMatchObject({ alerts: [{ title: 'Zelt zu heiß', text: '41 °C' }], airHint: { ah: 11.6, vpd: 0.9, target: 1.2 } });
+		h.rpc.mockResolvedValueOnce(poll({ bridge: { id: 'b1', name: 'Zelt', last_seen: NOW - 600, pause_until: null, info } }));
+		await devicesStore.refresh();
+		expect(get(devicesStore).bridge).toMatchObject({ alerts: [], airHint: null });
+	});
+
 	it('Pause wird als Restzeit nach DB-Uhr geliefert', async () => {
 		await pair();
 		h.rpc.mockResolvedValueOnce(poll({ bridge: { id: 'b1', name: 'Zelt', last_seen: NOW, pause_until: NOW + 300, info: {} } }));

@@ -595,6 +595,15 @@
 			</span>
 		</div>
 
+		{#each dev.bridge.alerts as a}
+			<p class="text-sm bg-gb-danger/10 border border-gb-danger/30 text-gb-danger rounded-lg p-3"><span class="font-semibold">🚨 {a.title}</span>{a.text ? ` – ${a.text}` : ''}</p>
+		{/each}
+		{#if dev.bridge.airHint}
+			<p class="text-sm bg-gb-warning/10 border border-gb-warning/30 text-gb-warning rounded-lg p-3">
+				🪟 {tr('tent.air_hint', { ah: dev.bridge.airHint.ah.toFixed(1), vpd: dev.bridge.airHint.vpd.toFixed(2), target: dev.bridge.airHint.target.toFixed(2) })}
+			</p>
+		{/if}
+
 		<!-- Klima -->
 		<div class="bg-gb-surface rounded-xl p-4">
 			<h2 class="text-sm font-semibold text-gb-text-muted uppercase tracking-wide mb-3">{tr('devices.climate')}</h2>

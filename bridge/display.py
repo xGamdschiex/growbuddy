@@ -612,7 +612,7 @@ class App:
         if fan.get("online") is True:
             grow_fan(d, 20, y + 14, 12, self.fan_angle, (fan.get("rpm") or 0) > 0, fan.get("level"), C["bg"])
             fr = fan.get("fanreg") if isinstance(fan.get("fanreg"), dict) and fan["fanreg"].get("on") else {}
-            ph = {"measure": "misst", "search": "sucht", "hold": "hält"}.get(fr.get("phase") or "")
+            ph = {"measure": "misst", "search": "sucht", "hold": "hält", "dusk": "Licht geht aus", "dawn": "Licht geht an"}.get(fr.get("phase") or "")
             d.text((38, y + 14), f"{fan.get('level', '–')} %" + (f" · {ph}" if ph else ""), font=F["xs"], fill=C["fg"], anchor="lm")
         else:
             d.text((10, y + 14), "Abluft offline", font=F["xs"], fill=C["bad"], anchor="lm")
@@ -701,9 +701,13 @@ class App:
                fill=C["ok"] if spinning else C["mut"], anchor="mm")
         d.text((cx, ty0 + 60), f"{t:.1f} °C" if t is not None else "– °C", font=F["val"], fill=C["temp"], anchor="mm", stroke_width=2, stroke_fill=inn)
         d.text((cx, ty0 + 84), f"{rh:.1f} %" if rh is not None else "– %", font=F["hb"], fill=C["rh"], anchor="mm", stroke_width=2, stroke_fill=inn)
-        parts = ([f"außen {out_t:.1f} °C"] if out_t is not None else []) + ([f"{out_rh:.0f} %"] if out_rh is not None else [])
-        parts.append("Lampe offline" if lamp.get("online") is not True else f"Lampe {lamp.get('level', '–')} %" if on else "Lampe aus")
-        d.text(((x0 + x1) / 2, y1 - 13), fit(d, " · ".join(parts), F["xs"], x1 - x0 - 12), font=F["xs"], fill=C["out"], anchor="mm")
+        # Raumluft unter dem Ventilator, also außerhalb des Zelts: innen/außen auf einen Blick
+        if out_t is not None or out_rh is not None:
+            d.text((fx, fy + 52), "Raum", font=F["xs"], fill=C["mut"], anchor="mm")
+            for i, txt in enumerate(([f"{out_t:.1f}°"] if out_t is not None else []) + ([f"{out_rh:.0f} %"] if out_rh is not None else [])):
+                d.text((fx, fy + 69 + 17 * i), txt, font=F["s"], fill=C["out"], anchor="mm")
+        d.text((cx, y1 - 13), "Lampe offline" if lamp.get("online") is not True else f"Lampe {lamp.get('level', '–')} %" if on else "Lampe aus",
+               font=F["xs"], fill=C["out"], anchor="mm")
         # Rechts: VPD + EC groß, darunter der Verlauf
         target = fan.get("vpd_min")
         ec, unit, ec_t = self.ec_text(card)
@@ -827,7 +831,7 @@ class App:
             if fan.get("rpm"):
                 ftxt += f" · {fan['rpm']} U/min"
             if fr:
-                ph = {"measure": "misst", "search": "sucht", "hold": "hält"}.get(fr.get("phase") or "", "")
+                ph = {"measure": "misst", "search": "sucht", "hold": "hält", "dusk": "Licht geht aus", "dawn": "Licht geht an"}.get(fr.get("phase") or "", "")
                 ftxt += f" · Regelung {ph}".rstrip()
             parts.append((ftxt, C["fg"]))
         if lamp.get("online") is True:

@@ -186,7 +186,15 @@
 			{#if tentGrow}
 				<a href="/grow/{tentGrow.id}" class="block text-[11px] text-gb-text-muted mt-1 truncate hover:text-gb-green">🌱 {tentGrow.name}</a>
 			{/if}
-			{#if fan?.vpdIssue}
+			{#each dev.bridge.alerts as a}
+				<p class="text-xs bg-gb-danger/10 border border-gb-danger/30 text-gb-danger rounded-lg p-2 mt-2"><span class="font-semibold">🚨 {a.title}</span>{a.text ? ` – ${a.text}` : ''}</p>
+			{/each}
+			{#if dev.bridge.airHint}
+				<p class="text-xs bg-gb-warning/10 border border-gb-warning/30 text-gb-warning rounded-lg p-2 mt-2">
+					🪟 {tr('tent.air_hint', { ah: dev.bridge.airHint.ah.toFixed(1), vpd: dev.bridge.airHint.vpd.toFixed(2), target: dev.bridge.airHint.target.toFixed(2) })}
+				</p>
+			{/if}
+			{#if fan?.vpdIssue && !(dev.bridge.airHint && fan.vpdIssue.kind === 'humid')}
 				{@const ceil = fan.vpdIssue.kind === 'humid' ? vpdCeiling(fan.fanReg, fan.vpdMin) : null}
 				<p class="text-xs bg-gb-warning/10 border border-gb-warning/30 text-gb-warning rounded-lg p-2 mt-2">
 					⚠️ {ceil ? tr('tent.vpd_humid_reach', { reach: ceil.reach.toFixed(2), level: ceil.level, target: (fan.vpdMin ?? 0).toFixed(2) })

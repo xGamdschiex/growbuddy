@@ -123,6 +123,10 @@ export interface BridgeInfo {
 	ntfy: string | null;
 	/** Außensensor (passiv mitgelesen von der Bridge, v1.7.9) – null, wenn keiner/zu alt */
 	outdoor: { temp: number | null; rh: number | null; bat: number | null; ageS: number | null } | null;
+	/** Gemeldete Alarme der Bridge (dieselben wie Push/Display) */
+	alerts: { title: string; text: string }[];
+	/** Raumluft zu feucht → lüften (g/m³, VPD und Ziel in kPa) */
+	airHint: { ah: number; vpd: number; target: number } | null;
 }
 
 export interface PendingCommand {
@@ -399,6 +403,16 @@ function createDevicesStore() {
 				ntfy: typeof b.info?.ntfy === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(b.info.ntfy) ? b.info.ntfy : null,
 				outdoor: b.info?.outdoor && typeof b.info.outdoor === 'object'
 					? { temp: num(b.info.outdoor.temp), rh: num(b.info.outdoor.rh), bat: num(b.info.outdoor.bat), ageS: num(b.info.outdoor.age_s) }
+					: null,
+				// Bridge offline → letzter Stand sagt nichts mehr
+				alerts: online && Array.isArray(b.info?.alerts)
+					? b.info.alerts
+							.filter((a: any) => typeof a?.title === 'string')
+							.slice(0, 6)
+							.map((a: any) => ({ title: a.title.slice(0, 80), text: typeof a.text === 'string' ? a.text.slice(0, 200) : '' }))
+					: [],
+				airHint: online && num(b.info?.air_hint?.ah) !== null && num(b.info?.air_hint?.vpd) !== null && num(b.info?.air_hint?.target) !== null
+					? { ah: b.info.air_hint.ah, vpd: b.info.air_hint.vpd, target: b.info.air_hint.target }
 					: null,
 			};
 			devices = (Array.isArray(data.devices) ? data.devices : []).map((d: any) => mapDevice(d, online));

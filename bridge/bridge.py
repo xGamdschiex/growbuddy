@@ -54,6 +54,12 @@ SAMPLE_S = 60.0
 BUCKET_S = 300  # Cloud-Auflösung: 5-Minuten-Mittel
 FRESH_S = 30.0  # Status kommt alle ~3 s; älter = Gerät nicht erreichbar
 SILENT_S = 90.0  # verbunden, aber so lange stumm → neu verbinden
+# Bluetooth-Selbstheilung (23.12.: nach einem Neustart scheiterten beide Geräte 4 min lang an jedem Verbindungsversuch)
+HEAL_FORGET_FAILS = 3  # sichtbar, aber so oft vergeblich verbunden → Gerät in BlueZ vergessen (stört das andere nicht)
+HEAL_ALL_DOWN_S = 180.0  # kein Gerät verbunden → Bluetooth-Adapter aus/an
+HEAL_ONE_DOWN_S = 600.0  # nur eines fehlt, ist aber sichtbar → Adapter aus/an (trennt kurz auch das andere)
+HEAL_GAP_S = 600.0  # Adapter höchstens so oft neu starten …
+HEAL_ONE_GAP_S = 3600.0  # … wenn das andere Gerät dafür getrennt wird (Test 23.12.: 2,5 min bis beide wieder da waren)
 CONFIRM_S = 6.0  # so lange auf die bestätigende Statusmeldung warten (kommt nach 1–3 s)
 WRITE_TIMEOUT_S = 5.0
 WRITE_GAP_S = 0.3
@@ -98,6 +104,7 @@ FANREG_LEARN_ALPHA = 0.3
 FANREG_LEARN_MIN_N = 2  # so viele Messungen je Bereich, bevor er zählt
 LAMP_GUARD_WAIT_S = 600.0  # Lampe so lange falsch (aus in der Lichtphase / an im Dunkeln) → Zeitschaltung neu setzen
 LAMP_GUARD_GAP_S = 300.0  # danach höchstens alle 5 min erneut
+FANREG_LAMP_STALE_S = 600.0  # Lampe kurz nicht per Bluetooth erreichbar → so lange gilt ihr letzter Zustand
 FANREG_DARK_OFFSET = 0.2  # kPa: VPD-Ziel in der Dunkelphase niedriger
 # Suche nach dem „Sweet Spot“ (Perturb & Observe): Stufe ändern, Wirkung abwarten, bewerten, weiter/zurück.
 # Mehr Abluft trocknet, kühlt aber auch – und kühlere Luft senkt den VPD. Welche Wirkung überwiegt, hängt von Lampe,
@@ -118,6 +125,13 @@ FANREG_JUMP_MIN_N = 45  # so viele Minutenwerte bei gleicher Lampe nötig (sonst
 # Außenluft ändert sich (Fenster auf/zu, Wetter) → Messung ungültig, neu messen
 FANREG_OUT_DT = 1.0  # °C
 FANREG_OUT_DAH = 0.8  # g/m³
+# Vorausschau beim Licht-Wechsel (Zeiten stehen im Lampenplan). Messung 22.12.: Licht aus → in 50 min 27,9 → 20,4 °C und
+# 61 → 78 % rF; die Pflanzen geben noch Feuchte ab, während die Luft kühlt. Licht an → VPD steigt in 40 min von selbst.
+FANREG_DUSK_AFTER_MIN = 30  # so lange nach Licht-aus noch mehr Abluft
+FANREG_DAWN_AFTER_MIN = 10  # so lange nach dem Sonnenaufgang noch nicht suchen
+FANREG_DUSK_AH = 1.5  # g/m³ Feuchteüberschuss Zelt gegen Raum: ab hier lohnt mehr Abluft …
+FANREG_DUSK_AH_OK = 0.8  # … darunter ist die Feuchte raus
+FANREG_DUSK_COLD_C = 19.0  # nicht weiter auskühlen
 # Lüftungshinweis: VPD deutlich unter Ziel und die Raumluft selbst zu feucht → mehr Abluft hilft nicht, nur frische Luft
 AIR_HINT_AH = 11.0  # g/m³ Raumluft: ab hier Hinweis …
 AIR_HINT_AH_OK = 10.5  # … darunter wieder weg
@@ -574,6 +588,48 @@ class BleakBackend:
         await scanner.start()
         return scanner
 
+    async def forget(self, found: Found) -> None:
+        """Gerät aus BlueZ entfernen (hängende Verbindung/alte Daten). Der nächste Scan findet es neu; es gibt keine Kopplung."""
+        path = (getattr(found.handle, "details", None) or {}).get("path")
+        if path:
+            await self._bluez(path.rsplit("/", 1)[0], "org.bluez.Adapter1", "RemoveDevice", "o", [path])
+
+    async def reset(self) -> None:
+        """Bluetooth-Adapter aus- und wieder einschalten."""
+        from dbus_fast import Variant
+
+        async def power(on: bool) -> None:
+            await self._bluez("/org/bluez/hci0", "org.freedesktop.DBus.Properties", "Set", "ssv",
+                              ["org.bluez.Adapter1", "Powered", Variant("b", on)])
+
+        try:
+            await power(False)
+            await asyncio.sleep(2)
+        finally:
+            for i in range(5):  # darf auf keinen Fall ausgeschaltet bleiben
+                try:
+                    await power(True)
+                    break
+                except Exception:
+                    if i == 4:
+                        raise
+                    await asyncio.sleep(2)
+        await asyncio.sleep(1)
+
+    @staticmethod
+    async def _bluez(path: str, interface: str, member: str, signature: str, body: list) -> None:
+        from dbus_fast import BusType, Message, MessageType
+        from dbus_fast.aio import MessageBus
+
+        bus = await asyncio.wait_for(MessageBus(bus_type=BusType.SYSTEM).connect(), 5)
+        try:
+            reply = await asyncio.wait_for(bus.call(Message(destination="org.bluez", path=path, interface=interface, member=member,
+                                                            signature=signature, body=body)), 10)
+            if reply is not None and reply.message_type == MessageType.ERROR:
+                raise RuntimeError(f"{reply.error_name}: {reply.body}")
+        finally:
+            bus.disconnect()
+
     async def connect(self, found: Found, on_data: Callable[[bytes], None], on_disconnect: Callable[[], None]) -> BleakConn:
         from bleak import BleakClient
 
@@ -669,6 +725,18 @@ def fanreg_cost(vpd: float, temp_c: float, target: float | None) -> float:
     return c
 
 
+def light_change(minute: float, light_min: int, ramp: dict | None) -> tuple[str, float] | None:
+    """Licht-Wechsel nach Lampenplan, `minute` Minuten nach Lichtbeginn: ("dawn"|"dusk", Restminuten) oder None."""
+    if light_min >= 1440:
+        return None
+    rise, sset = (min((ramp or {}).get(k, 0), light_min // 2) for k in ("rise", "set"))
+    if minute < rise + FANREG_DAWN_AFTER_MIN:
+        return "dawn", rise + FANREG_DAWN_AFTER_MIN - minute
+    if light_min - sset <= minute < light_min + FANREG_DUSK_AFTER_MIN:
+        return "dusk", light_min + FANREG_DUSK_AFTER_MIN - minute
+    return None
+
+
 def learn_light(light: bool | None) -> str:
     return "on" if light is True else "off" if light is False else "?"
 
@@ -726,6 +794,7 @@ class FanTuner:
         self.held = False  # gerade gehalten → nächste Bewertung ist ein frischer Ausgangswert
         self.failed = 0  # Richtung des letzten erfolglosen Versuchs (±1) → danach die andere probieren
         self.fails = 0  # erfolglose Versuche in Folge
+        self.light: bool | None = None  # letzter bekannter Lichtzustand
 
     def add(self, t: float, vpd: float, temp_c: float, key: tuple, out: dict | None = None) -> None:
         o_t = o_ah = None
@@ -822,12 +891,29 @@ class FanTuner:
         self.changed_at = t
         self.out_ref = self._out_now()
 
+    def _light_switch(self, t: float, level: int, lo: int, hi: int, target: float | None) -> tuple[int, str]:
+        """Anderes Licht: alte Bewertung verwerfen, zur besten bekannten Stufe dieses Lichtzustands."""
+        self.prev, self.phase, self.held, self.failed, self.fails = None, "measure", False, 0, 0
+        self._moved(t)
+        light = self.samples[-1][3][0] if self.samples else None
+        jump = self.best.get(learn_light(light))
+        mb = self.measured_best(light, lo, hi, target)
+        if mb is not None:
+            jump = mb["level"]
+        if jump is not None and lo <= jump <= hi and jump != level:
+            return jump, "Licht gewechselt – zum letzten Optimum"
+        return level, "Licht gewechselt – misst neu"
+
     def decide(self, t: float, level: int, lo: int, hi: int, target: float | None,
                temp_now: float, out: dict | None, hint: int | None = None) -> tuple[int, str]:
         """hint: beste Stufe aus eigenen Messungen (measured_best), nie die Modell-Schätzung."""
         if self.last_level is not None and level != self.last_level:
             self.moves.append((t, abs(level - self.last_level)))
         self.last_level = level
+        light = self.samples[-1][3][0] if self.samples else None
+        switched = light is not None and self.light is not None and light != self.light
+        if light is not None:
+            self.light = light
         cur = max(lo, min(hi, level))
         if cur != level:
             self.prev, self.phase = None, "search"
@@ -844,6 +930,9 @@ class FanTuner:
             self.jump_at = t
             self._air_changed(t)
             return level, "Zelttemperatur gesprungen (Fenster/Abluft?) – misst neu"
+        if switched and t < self.hold_until:  # gehaltenes Optimum gilt nur für das alte Licht
+            self.hold_until = -1e9
+            return self._light_switch(t, level, lo, hi, target)
         if t < self.hold_until:
             self.phase = "hold"
             if t - self.changed_at >= FANREG_CYCLE_S and t - self.learned_at >= FANREG_CYCLE_S:
@@ -855,16 +944,7 @@ class FanTuner:
             return level, "wartet auf Wirkung" if self.phase == "search" else "misst"
         w = self._window(t)
         if w is None:
-            self.prev, self.phase, self.held, self.failed, self.fails = None, "measure", False, 0, 0
-            self._moved(t)
-            light = self.samples[-1][3][0] if self.samples else None
-            jump = self.best.get(learn_light(light))
-            mb = self.measured_best(light, lo, hi, target)
-            if mb is not None:
-                jump = mb["level"]
-            if jump is not None and lo <= jump <= hi and jump != level:
-                return jump, "Licht gewechselt – zum letzten Optimum"
-            return level, "Licht gewechselt – misst neu"
+            return self._light_switch(t, level, lo, hi, target)
         vpd, temp, key, _ah = w
         self._learn(t, level, w)
         self.checked_at = t
@@ -966,7 +1046,10 @@ class DeviceLink:
         self.fanreg: dict | None = dict(FANREG_DEFAULT) if caps.get("auto") else None
         self.fanreg_prev: dict | None = None
         self.fanreg_tuner = FanTuner()
+        self.open_fails = 0  # vergebliche Verbindungsversuche in Folge (Gerät war sichtbar)
+        self.down_since: float | None = None  # seit wann nicht verbunden (Selbstheilung)
         self.fanreg_info: dict | None = None
+        self.fan_trans: dict | None = None  # laufender Licht-Wechsel, siehe Bridge._light_change_level
         self.fanreg_last: dict | None = None  # letzte Stufen-Änderung {t, from, to, why, ok} für App/Display
         # VPD nicht haltbar: {"kind": "humid"|"dry", "since": Unix-Zeit}, erst nach VPD_ISSUE_S gemeldet
         self.vpd_issue: dict | None = None
@@ -1030,8 +1113,10 @@ class DeviceLink:
         except Exception as e:
             log.info("%s: Verbinden fehlgeschlagen (%s: %s)", self.ident.model, type(e).__name__, e)
             self.conn = None
+            self.open_fails += 1
             self.fail()
             return False
+        self.open_fails = 0
         self._backoff = 2.0
         self.next_try = 0.0
         self.connected_at = self._mono()
@@ -1358,6 +1443,7 @@ class Bridge:
         self.notifier: Any = None  # Notifier oder None (aus)
         self.sent_alerts: list[tuple[str, str]] = []  # (Titel, Text) – zum Testen/Nachsehen
         self._alerts: dict[str, dict] = {}
+        self.utcnow: Callable[[], datetime] = lambda: datetime.now(timezone.utc)
         self.air_hint: dict | None = None  # Raumluft zu feucht → lüften: {since, ah, vpd, target}
         self._air_since: float | None = None
         self._air_sent = -1e9
@@ -1370,6 +1456,9 @@ class Bridge:
         self.outdoor_cfg: dict | None = check_outdoor(self._settings().get("_outdoor"))
         self.outdoor: dict | None = None  # letzte Außenwerte {temp, rh, bat, mv, rssi, t}
         self._outdoor_scanner: Any = None
+        self._heal_at = -1e9  # letzter Adapter-Neustart
+        self._no_link_since: float | None = None
+        self.heal_now = False  # von Hand angefordert (lokale Schnittstelle)
         self._ble_busy = False  # Bridge sucht/verbindet gerade → passives Mitlesen kurz aus (BlueZ: nie parallel)
 
     @property
@@ -1419,6 +1508,8 @@ class Bridge:
                 if link.conn is not None:
                     log.info("%s: Pause – Verbindung freigegeben", link.ident.model)
                     await link.close()
+                link.down_since = None
+            self._no_link_since = None
             return
         now = self._mono()
         for link in self.links.values():
@@ -1426,6 +1517,9 @@ class Bridge:
                 log.info("%s: verbunden, aber stumm – verbinde neu", link.ident.model)
                 await link.close()
         await self._keep_clocks()
+        why = self._heal_reason(now)
+        if why:
+            await self._heal(why)
         if now < self._next_discovery and not any(not l.connected and now >= l.next_try for l in self.links.values()):
             return
         self._ble_busy = True
@@ -1434,6 +1528,49 @@ class Bridge:
             await self._discover_and_connect()
         finally:
             self._ble_busy = False
+
+    def _heal_reason(self, now: float) -> str | None:
+        """Muss der Bluetooth-Adapter neu gestartet werden? Rückgabe: Grund oder None."""
+        for link in self.links.values():
+            link.down_since = None if link.connected else now if link.down_since is None else link.down_since
+        if any(l.connected for l in self.links.values()):
+            self._no_link_since = None
+        elif self._no_link_since is None:
+            self._no_link_since = now
+        if self.heal_now:
+            return "von Hand angefordert"
+        if now - self._heal_at < HEAL_GAP_S:
+            return None
+        if self._no_link_since is not None and now - self._no_link_since >= HEAL_ALL_DOWN_S:
+            return "kein Gerät verbunden"
+        if self._no_link_since is None and now - self._heal_at < HEAL_ONE_GAP_S:
+            return None
+        for link in self.links.values():
+            if link.down_since is not None and now - link.down_since >= HEAL_ONE_DOWN_S and link.open_fails >= HEAL_FORGET_FAILS:
+                return f"{link.ident.model} sichtbar, aber nicht verbindbar"
+        return None
+
+    async def _heal(self, why: str) -> None:
+        self.heal_now = False
+        self._heal_at = self._mono()
+        if not hasattr(self.backend, "reset"):
+            return
+        log.warning("Bluetooth-Selbstheilung: Adapter wird neu gestartet (%s)", why)
+        self._ble_busy = True
+        try:
+            await self._outdoor_stop()
+            for link in self.links.values():
+                await link.close()
+            async with self._ble_lock:
+                await self.backend.reset()
+            log.info("Bluetooth-Selbstheilung: Adapter läuft wieder")
+        except Exception as e:  # noqa: BLE001
+            log.warning("Bluetooth-Selbstheilung fehlgeschlagen (%s: %s)", type(e).__name__, e)
+        finally:
+            self._ble_busy = False
+        for link in self.links.values():
+            link.next_try, link._backoff, link.open_fails = 0.0, 2.0, 0
+        self._next_discovery = 0.0
 
     async def _discover_and_connect(self) -> None:
         try:
@@ -1469,6 +1606,12 @@ class Bridge:
                 continue
             async with self._ble_lock:
                 opened = await link.open(self.backend)
+            if not opened and link.open_fails % HEAL_FORGET_FAILS == 0 and hasattr(self.backend, "forget"):
+                try:
+                    await self.backend.forget(link.found)
+                    log.info("Bluetooth-Selbstheilung: %s nach %s Fehlversuchen zurückgesetzt", link.ident.model, link.open_fails)
+                except Exception as e:  # noqa: BLE001
+                    log.info("Bluetooth-Selbstheilung: %s nicht zurückgesetzt (%s: %s)", link.ident.model, type(e).__name__, e)
             if opened and self.clock.known:
                 await link.set_time(self.clock.now())
         all_up = bool(self.links) and all(l.connected for l in self.links.values())
@@ -1554,6 +1697,8 @@ class Bridge:
         return {
             "v": VERSION,
             "outdoor": self.outdoor_view(),
+            "alerts": self.alerts_view(),
+            "air_hint": self.air_hint,
             "uptime_s": int(self._mono() - self._started),
             "paused": self.paused,
             "buffered": self.buffer.count(),
@@ -1745,7 +1890,10 @@ class Bridge:
                 data[k] = entry
         try:
             tmp = self._settings_file.with_suffix(".tmp")
-            tmp.write_text(json.dumps(data), encoding="utf-8")
+            with open(tmp, "w", encoding="utf-8") as f:  # erst sicher auf der Karte, dann tauschen (Stromausfall)
+                f.write(json.dumps(data))
+                f.flush()
+                os.fsync(f.fileno())
             os.replace(tmp, self._settings_file)
         except OSError as e:
             log.warning("Geräte-Einstellungen nicht gespeichert (%s)", e)
@@ -1774,6 +1922,87 @@ class Bridge:
             log.info("VPD-Steuerung: %.1f °C, Ziel ≥ %.2f kPa → rF-Max %s → %s: %s",
                      st.temp_c, link.vpd_min, cur["rh_max"], target, "ok" if ok else err)
 
+    def _lamp_status(self) -> mh.Status | None:
+        """Lampenzustand für die Klimabewertung; kurze Bluetooth-Aussetzer zählen nicht als Lichtwechsel."""
+        return next((l.status for l in self.links.values() if l.ident.kind == "lamp" and l.status is not None
+                     and l.status_at is not None and self._mono() - l.status_at < FANREG_LAMP_STALE_S), None)
+
+    def _light_change_level(self, link: DeviceLink, now: float, key: tuple, st: mh.Status, out: dict | None,
+                            target: float | None) -> tuple[int, str] | None:
+        """Vorausschau beim Licht-Wechsel statt Suche (das Klima ändert sich ohnehin, Messungen wären wertlos).
+
+        Licht aus: Feuchte sofort mit voller Abluft hinaus, bis der Überschuss gegen die Raumluft weg ist oder es zu kühl
+        wird. Licht an: gleich auf die beste Tag-Stufe. Danach übernimmt die Suche wieder. None = kein Wechsel.
+        """
+        from zoneinfo import ZoneInfo
+
+        fr, tuner, tr = link.fanreg, link.fanreg_tuner, link.fan_trans
+        lo, hi = fr["min"], fr["max"]
+        lamp = next((l for l in self.links.values() if l.ident.kind == "lamp" and l.timer_cfg is not None), None)
+        phase = None
+        if lamp is not None:
+            local = self.utcnow().astimezone(ZoneInfo(TZ_NAME))
+            h, m = (int(x) for x in lamp.timer_cfg["start"].split(":"))
+            light_min = lamp.timer_cfg["minutes"]
+            minute = ((local.hour * 60 + local.minute + local.second / 60) - (h * 60 + m)) % 1440
+            phase = light_change(minute, light_min, lamp.ramp_cfg)
+            if phase and minute < light_min and key[0] is False:
+                phase = None  # Lampe folgt dem Plan nicht
+        ah = abs_humidity(st.temp_c, st.rh)
+        excess = None
+        if out and out.get("temp") is not None and out.get("rh") is not None:
+            excess = ah - abs_humidity(out["temp"], out["rh"])
+        if tr is not None and (phase is None or phase[0] != tr["kind"]):
+            link.fan_trans = None
+            log.info("Lüfterregelung: Licht %s – Wechsel fertig: rF höchstens %.0f %%, jetzt %.1f °C %.0f %%, Feuchteüberschuss %s g/m³, Stufe %s",
+                     "aus" if tr["kind"] == "dusk" else "an", tr["peak"], st.temp_c, st.rh,
+                     "–" if excess is None else f"{excess:.1f}", st.level)
+            if phase is None:
+                return self._after_light_change(link, now, st.level, target, tr)
+            tr = None
+        if phase is None:
+            return None
+        kind, left = phase
+        if tr is None:
+            tr = link.fan_trans = {"kind": kind, "from": st.level, "sent": None, "peak": st.rh, "vent": False, "done": False}
+        tr["left_s"], tr["peak"] = left * 60, max(tr["peak"], st.rh)
+        # Suche ruht: alles Alte verwerfen, danach frisch messen
+        tuner.prev, tuner.ref, tuner.hold_until, tuner.held, tuner.failed, tuner.fails = None, None, -1e9, False, 0, 0
+        tuner._moved(now)
+        tuner.phase = kind
+        if key[0] is not None:
+            tuner.light = key[0]
+        if kind == "dusk":
+            if excess is None or excess < FANREG_DUSK_AH_OK or st.temp_c < FANREG_DUSK_COLD_C:
+                tr["done"] = tr["done"] or tr["vent"]
+                tr["vent"] = False
+            elif excess >= FANREG_DUSK_AH and not tr["done"]:
+                tr["vent"] = True
+            if tr["vent"]:
+                want, why = hi, "Licht geht aus – Feuchte raus"
+            elif tr["done"]:
+                want, why = self._best_known(link, False, target, tr["from"]), "Licht aus – Feuchte ist raus"
+            else:
+                want, why = st.level, "Licht geht aus – wartet ab"
+        else:
+            want, why = self._best_known(link, True, target, st.level), "Licht geht an – beste Tag-Stufe"
+        want = max(lo, min(hi, want))
+        if tr["sent"] == want:
+            want = st.level  # schon gestellt; zwischendurch von Hand geändert → so lassen
+        return want, why
+
+    @staticmethod
+    def _best_known(link: DeviceLink, light: bool, target: float | None, default: int) -> int:
+        lo, hi = link.fanreg["min"], link.fanreg["max"]
+        mb = link.fanreg_tuner.measured_best(light, lo, hi, target)
+        return max(lo, min(hi, mb["level"] if mb else link.fanreg_tuner.best.get(learn_light(light), default)))
+
+    def _after_light_change(self, link: DeviceLink, now: float, level: int, target: float | None, tr: dict) -> tuple[int, str]:
+        link.fanreg_tuner.phase = "measure"
+        link.fanreg_tuner._moved(now)
+        want = self._best_known(link, tr["kind"] == "dawn", target, tr["from"] if tr["kind"] == "dusk" else level)
+        return want, "Licht-Wechsel vorbei – misst neu"
+
     async def fanreg_step(self) -> None:
         """Lüfterregelung: Gerät auf Dauerlauf halten, Stufe in [min, max] nach Klima nachführen."""
         for link in self.links.values():
@@ -1794,7 +2023,7 @@ class Bridge:
             out = self.outdoor_view()
             now = self._mono()
             vpd_now = mh.vpd(st.temp_c, st.rh)
-            lamp = next((l.status for l in self.links.values() if l.ident.kind == "lamp" and l.fresh), None)
+            lamp = self._lamp_status()
             key = (lamp.on, lamp.level) if lamp else (None, None)
             tuner = link.fanreg_tuner
             tuner.add(now, vpd_now, st.temp_c, key, out)
@@ -1804,12 +2033,16 @@ class Bridge:
                 guess = best_level(st.temp_c, st.rh, out, st.level, fr["min"], fr["max"], target)
                 if guess is not None:
                     guess["src"] = "model"
-            want, why = tuner.decide(now, st.level, fr["min"], fr["max"], target, st.temp_c, out,
-                                     guess["level"] if guess is not None and guess["src"] == "measured" else None)
+            trans = self._light_change_level(link, now, key, st, out, target)
+            if trans is not None:
+                want, why = trans
+            else:
+                want, why = tuner.decide(now, st.level, fr["min"], fr["max"], target, st.temp_c, out,
+                                         guess["level"] if guess is not None and guess["src"] == "measured" else None)
             if tuner.learn_changed:
                 tuner.learn_changed = False
                 self._save_settings()
-            nxt = max(tuner.hold_until, (now if tuner.changed_at is None else tuner.changed_at) + FANREG_CYCLE_S) - now
+            nxt = link.fan_trans["left_s"] if link.fan_trans else max(tuner.hold_until, (now if tuner.changed_at is None else tuner.changed_at) + FANREG_CYCLE_S) - now
             link.fanreg_info = {"reason": why, "phase": tuner.phase, "vpd": round(vpd_now, 2), "score": tuner.cost,
                                 "best": guess,
                                 "checked_t": None if tuner.checked_at is None else int(time.time() - (now - tuner.checked_at)),
@@ -1820,6 +2053,8 @@ class Bridge:
                     log.info("Lüfterregelung: %s (innen %.1f °C %.0f %%, Stufe %s)", why, st.temp_c, st.rh, st.level)
                 continue
             ok, err = await link.command("level", want)
+            if link.fan_trans and ok:
+                link.fan_trans["sent"] = want
             link.fanreg_last = {"t": int(time.time()), "from": st.level, "to": want, "why": why, "ok": ok}
             log.info("Lüfterregelung: innen %.1f °C %.0f %% (VPD %.2f, Ziel %s, Bewertung %s), außen %s → Stufe %s → %s (%s): %s",
                      st.temp_c, st.rh, vpd_now, "–" if target is None else f"{target:.2f}" + (" dunkel" if key[0] is False else ""),
@@ -1840,7 +2075,7 @@ class Bridge:
         if new != link.fanreg:
             old = link.fanreg_tuner
             link.fanreg_tuner = FanTuner(old.learn, old.best)  # neu suchen, Gelerntes bleibt
-        link.fanreg = new
+        link.fanreg, link.fan_trans = new, None
         err = None
         if was_on and not new["on"] and link.fanreg_prev:
             prev = link.fanreg_prev
@@ -2061,7 +2296,7 @@ class Bridge:
         """Lüftungshinweis: VPD lange deutlich unter Ziel, obwohl nur die feuchte Raumluft schuld ist (Display + Push)."""
         now = self._mono()
         fan = next((l for l in self.links.values() if l.ident.kind == "fan" and l.fresh and l.status), None)
-        lamp = next((l.status for l in self.links.values() if l.ident.kind == "lamp" and l.fresh), None)
+        lamp = self._lamp_status()
         out = self.outdoor_view() or {}
         st = fan.status if fan else None
         target = fanreg_target(fan.vpd_min, lamp.on if lamp else None) if fan else None
@@ -2165,6 +2400,9 @@ class Bridge:
     async def local_command(self, req: dict) -> dict:
         """Befehl vom Zelt-Display (lokal): gleiche Freigaben/Prüfungen wie Befehle aus der App."""
         action = str(req.get("action", ""))
+        if action == "ble_reset":  # Bluetooth-Adapter neu starten (nächster Durchlauf der Bluetooth-Schleife)
+            self.heal_now = True
+            return {"ok": True, "error": None}
         if action == "outdoor":
             # Außensensor eintragen {mac, key?} oder mit {mac: null} entfernen. Bind Key wird nie protokolliert.
             p = req.get("params") if isinstance(req.get("params"), dict) else {}
