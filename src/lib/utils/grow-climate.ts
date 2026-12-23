@@ -3,7 +3,7 @@
  * je Phase Ø Temperatur/Luftfeuchte/VPD, Anteil „VPD im Optimalband“ (wochengenau, nur bei Licht an)
  * und Lichtstunden pro Tag.
  */
-import { calcVPD } from '$lib/data/science';
+import { roomVPD } from '$lib/data/science';
 import { vpdBandForWeek } from '$lib/utils/phase-targets';
 import type { PhaseBoundary } from '$lib/utils/phase';
 import type { HistoryPoint } from '$lib/utils/devices';
@@ -40,7 +40,7 @@ export function growClimateStats(points: HistoryPoint[], bounds: PhaseBoundary[]
 		if (p.temp_c !== null) { a.t += p.temp_c; a.tn++; }
 		if (p.rh !== null) { a.rh += p.rh; a.rhn++; }
 		if (p.temp_c !== null && p.rh !== null) {
-			const v = calcVPD(p.temp_c, p.rh);
+			const v = roomVPD(p.temp_c, p.rh, p.lamp_on);
 			a.v += v;
 			a.vn++;
 			const band = vpdBandForWeek(pos.phase, pos.week);

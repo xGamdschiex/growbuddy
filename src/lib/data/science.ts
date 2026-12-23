@@ -48,6 +48,14 @@ export function calcVPD(tempAir: number, rh: number, leafOffset = -2): number {
 	return round(svpLeaf - avp, 2);
 }
 
+/** Blatt gegen Luft bei Dunkelheit: kaum Verdunstung → fast Lufttemperatur (Annahme; gleich in marshydro.py/display.py). */
+export const LEAF_OFFSET_NIGHT = -0.5;
+
+/** VPD aus Sensorwerten je nach Lampe; ohne Lampen-Info gilt der Tag-Wert. */
+export function roomVPD(temp: number, rh: number, lampOn: boolean | null | undefined): number {
+	return lampOn === false ? calcVPD(temp, rh, LEAF_OFFSET_NIGHT) : calcVPD(temp, rh);
+}
+
 export function getVPDStatus(vpd: number, phase: string): 'low' | 'optimal' | 'high' {
 	const target = VPD_TARGETS[phase];
 	if (!target) return 'optimal';

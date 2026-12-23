@@ -8,7 +8,7 @@
 	import type { DeviceHistory, DevicesState } from '$lib/stores/devices';
 	import { growStore } from '$lib/stores/grow';
 	import type { GrowState } from '$lib/stores/grow';
-	import { calcVPD } from '$lib/data/science';
+	import { roomVPD } from '$lib/data/science';
 	import { CHART_COLORS } from '$lib/utils/chart-colors';
 	import { bestLevel, bandArea, climateAverages, darkBands, fillGaps, linePath, nearestIndex, stepPath, xAt, yAt, yDomain } from '$lib/utils/devices';
 	import type { HistoryRange } from '$lib/utils/devices';
@@ -77,7 +77,7 @@
 		});
 	});
 
-	let avg = $derived(climateAverages(hist?.points ?? [], calcVPD));
+	let avg = $derived(climateAverages(hist?.points ?? [], roomVPD));
 
 	let chart = $derived.by(() => {
 		if (!hist) return null;
@@ -86,7 +86,7 @@
 			if (!p) return null;
 			if (metric === 'temp') return p.temp_c;
 			if (metric === 'rh') return p.rh;
-			return p.temp_c !== null && p.rh !== null ? calcVPD(p.temp_c, p.rh) : null;
+			return p.temp_c !== null && p.rh !== null ? roomVPD(p.temp_c, p.rh, p.lamp_on) : null;
 		});
 		// Außenluft (nur °C / %rF): zweite Linie in eigener Farbe, gleiche Achse – Überschneidungen sieht man direkt
 		const fanDev = dev.devices.find((x) => x.kind === 'fan');
@@ -97,7 +97,7 @@
 		// VPD: bei der voraussichtlich besten Lüfterstufe erwartet (Abstand innen–außen ∝ 1/Luftmenge)
 		const outside = slots.map((p) => {
 			if (!p) return null;
-			if (metric === 'vpd') return p.temp_c !== null && p.rh !== null && typeof p.out_temp_c === 'number' && typeof p.out_rh === 'number' && p.fan_pct ? (bestLevel(p.temp_c, p.rh, p.out_temp_c, p.out_rh, p.fan_pct, minLevel, maxLevel, p.vpd_target ?? vpdGoal, calcVPD)?.vpd ?? null) : null;
+			if (metric === 'vpd') return p.temp_c !== null && p.rh !== null && typeof p.out_temp_c === 'number' && typeof p.out_rh === 'number' && p.fan_pct ? (bestLevel(p.temp_c, p.rh, p.out_temp_c, p.out_rh, p.fan_pct, minLevel, maxLevel, p.vpd_target ?? vpdGoal, (t, rh) => roomVPD(t, rh, p.lamp_on))?.vpd ?? null) : null;
 			return outKey && typeof p[outKey] === 'number' ? (p[outKey] as number) : null;
 		});
 		const hasOutside = outside.some((v) => v !== null);

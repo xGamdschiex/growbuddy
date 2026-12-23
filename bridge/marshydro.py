@@ -171,12 +171,20 @@ def _svp(t: float) -> float:
     return 0.6108 * 2.718281828459045 ** (17.27 * t / (t + 237.3))
 
 
-def vpd(temp_c: float, rh: float, leaf_offset: float = -2.0) -> float:
-    """Wie calcVPD in der App (Blatt 2 °C kühler als Luft)."""
+LEAF_DAY, LEAF_NIGHT = -2.0, -0.5  # Blatt gegen Luft in °C; im Dunkeln kaum Verdunstung → fast Lufttemperatur (Annahme)
+
+
+def leaf_offset(light: bool | None) -> float:
+    """Wie roomVPD in der App: ohne Lampen-Info gilt der Tag-Wert."""
+    return LEAF_NIGHT if light is False else LEAF_DAY
+
+
+def vpd(temp_c: float, rh: float, leaf_offset: float = LEAF_DAY) -> float:
+    """Wie calcVPD in der App (Blatt 2 °C kühler als Luft, nachts siehe leaf_offset)."""
     return _svp(temp_c + leaf_offset) - _svp(temp_c) * rh / 100
 
 
-def rh_for_vpd(temp_c: float, vpd_min: float, leaf_offset: float = -2.0) -> int:
+def rh_for_vpd(temp_c: float, vpd_min: float, leaf_offset: float = LEAF_DAY) -> int:
     """Höchste rF, bei der der VPD (Blatt 2 °C kühler, wie in der App) noch ≥ vpd_min ist."""
     rh = (_svp(temp_c + leaf_offset) - vpd_min) / _svp(temp_c) * 100
     return max(VPD_RH_RANGE[0], min(VPD_RH_RANGE[1], int(rh)))

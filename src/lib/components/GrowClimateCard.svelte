@@ -11,7 +11,7 @@
 	import type { CheckIn, Grow } from '$lib/stores/grow';
 	import { phaseBoundaries } from '$lib/utils/phase';
 	import { growClimateStats } from '$lib/utils/grow-climate';
-	import { calcVPD } from '$lib/data/science';
+	import { roomVPD } from '$lib/data/science';
 	import { CHART_COLORS } from '$lib/utils/chart-colors';
 	import { bestLevel, bandArea, darkBands, fillGaps, linePath, stepPath, yDomain } from '$lib/utils/devices';
 	import { bandAt } from '$lib/utils/climate-targets';
@@ -89,7 +89,7 @@
 			if (p.temp_c !== null) { t += p.temp_c; tn++; }
 			if (p.rh !== null) { rh += p.rh; rhn++; }
 			if (p.temp_c !== null && p.rh !== null) {
-				const x = calcVPD(p.temp_c, p.rh);
+				const x = roomVPD(p.temp_c, p.rh, p.lamp_on);
 				v += x; vn++;
 				const b = bandAt('vpd', bounds, (p.t + hist.bucketS / 2) * 1000, va?.ramp ?? null);
 				if (b) { rated++; if (x >= b[0] && x <= b[1]) ok++; }
@@ -118,7 +118,7 @@
 			if (!p) return null;
 			if (metric === 'temp') return p.temp_c;
 			if (metric === 'rh') return p.rh;
-			return p.temp_c !== null && p.rh !== null ? calcVPD(p.temp_c, p.rh) : null;
+			return p.temp_c !== null && p.rh !== null ? roomVPD(p.temp_c, p.rh, p.lamp_on) : null;
 		});
 		// Optimalband je Zeitpunkt (Phase des Grows; bei feinem Raster nur bei Licht) + VPD-Ziel, wie es galt
 		const fine = hist.bucketS <= 7200;
@@ -137,7 +137,7 @@
 		// VPD: bei der voraussichtlich besten Lüfterstufe erwartet (Abstand innen–außen ∝ 1/Luftmenge)
 		const outside = slots.map((p) => {
 			if (!p) return null;
-			if (metric === 'vpd') return p.temp_c !== null && p.rh !== null && typeof p.out_temp_c === 'number' && typeof p.out_rh === 'number' && p.fan_pct ? (bestLevel(p.temp_c, p.rh, p.out_temp_c, p.out_rh, p.fan_pct, minLevel, maxLevel, p.vpd_target ?? vpdGoal, calcVPD)?.vpd ?? null) : null;
+			if (metric === 'vpd') return p.temp_c !== null && p.rh !== null && typeof p.out_temp_c === 'number' && typeof p.out_rh === 'number' && p.fan_pct ? (bestLevel(p.temp_c, p.rh, p.out_temp_c, p.out_rh, p.fan_pct, minLevel, maxLevel, p.vpd_target ?? vpdGoal, (t, rh) => roomVPD(t, rh, p.lamp_on))?.vpd ?? null) : null;
 			return outKey && typeof p[outKey] === 'number' ? (p[outKey] as number) : null;
 		});
 		const hasOutside = outside.some((v) => v !== null);

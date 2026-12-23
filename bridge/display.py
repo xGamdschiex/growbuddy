@@ -59,9 +59,14 @@ F = {"xs": font(12), "s": font(14), "sb": font(14, True), "m": font(17), "mb": f
      "l": font(22, True), "val": font(24, True)}
 
 
-def vpd(temp: float, rh: float, leaf_offset: float = -2.0) -> float:
-    """Wie calcVPD in der App (Blatt 2 °C kühler als Luft)."""
-    leaf = temp + leaf_offset
+def leaf_offset(light) -> float:
+    """Blatt gegen Luft in °C, wie in marshydro.py: im Dunkeln −0,5, sonst −2 (light: 0/False = aus, None = unbekannt)."""
+    return -0.5 if light is not None and not light else -2.0
+
+
+def vpd(temp: float, rh: float, offset: float = -2.0) -> float:
+    """Wie calcVPD in der App (Blatt 2 °C kühler als Luft, nachts siehe leaf_offset)."""
+    leaf = temp + offset
     svp_air = 0.6108 * math.exp(17.27 * temp / (temp + 237.3))
     svp_leaf = 0.6108 * math.exp(17.27 * leaf / (leaf + 237.3))
     return svp_leaf - svp_air * rh / 100
@@ -202,7 +207,7 @@ class History:
         return self._shown[1]
 
     def vpd_avg(self, now: float, span: float = 24 * 3600) -> float | None:
-        vals = [vpd(p[1], p[2]) for p in self.shown() if p[0] > now - span and p[1] is not None and p[2] is not None]
+        vals = [vpd(p[1], p[2], leaf_offset(p[3])) for p in self.shown() if p[0] > now - span and p[1] is not None and p[2] is not None]
         return sum(vals) / len(vals) if vals else None
 
 
@@ -569,12 +574,12 @@ class App:
         d._image.paste(hit[1], (box[0], box[1]))
 
     @staticmethod
-    def climate(st, fan) -> tuple:
+    def climate(st, fan, lamp) -> tuple:
         """(°C, rF, VPD, außen °C, außen rF) – None, wo gerade nichts vorliegt."""
         ok = fan.get("online") is True
         t, rh = (fan.get("temp_c"), fan.get("rh")) if ok else (None, None)
         out = (st or {}).get("outdoor") if isinstance((st or {}).get("outdoor"), dict) else {}
-        return t, rh, vpd(t, rh) if t is not None and rh is not None else None, out.get("temp"), out.get("rh")
+        return t, rh, vpd(t, rh, leaf_offset(lamp.get("on") if lamp.get("online") is True else None)) if t is not None and rh is not None else None, out.get("temp"), out.get("rh")
 
     @staticmethod
     def ec_text(card: dict | None) -> tuple[str, str, float | None]:
@@ -591,7 +596,7 @@ class App:
         title, detail = grow_line(card, now)
         d.text((10, TOP), fit(d, f"{title}  ·  {detail}" if title else detail, F["xs"], W - 20), font=F["xs"],
                fill=C["fg"] if card else C["mut"])
-        t, rh, v, out_t, out_rh = self.climate(st, fan)
+        t, rh, v, out_t, out_rh = self.climate(st, fan, lamp)
         target = fan.get("vpd_min")
         rows = (("temp", "Temperatur", "°C", 1, t, f"außen {out_t:.1f}" if out_t is not None else ""),
                 ("rh", "Luftfeuchte", "%", 1, rh, f"außen {out_rh:.0f}" if out_rh is not None else ""),
@@ -638,7 +643,7 @@ class App:
         gx0, gx1 = 122, 438
         gx = lambda t: gx0 + (t - now + span) / span * (gx1 - gx0)  # noqa: E731
         col = lambda i: [(p[0], p[i]) for p in pts if len(p) > i and p[i] is not None]  # noqa: E731
-        vp = [(p[0], vpd(p[1], p[2])) for p in pts if p[1] is not None and p[2] is not None]
+        vp = [(p[0], vpd(p[1], p[2], leaf_offset(p[3]))) for p in pts if p[1] is not None and p[2] is not None]
         lt = time.localtime(now)
         midnight = now - (lt.tm_hour * 3600 + lt.tm_min * 60 + lt.tm_sec)
         ticks = [t for t in (midnight + h * 3600 for h in range(-24, 25, 6)) if now - span < t < now]
@@ -676,7 +681,7 @@ class App:
         title, detail = grow_line(card, now)
         d.text((10, TOP), fit(d, f"{title}  ·  {detail}" if title else detail, F["xs"], W - 20), font=F["xs"],
                fill=C["fg"] if card else C["mut"])
-        t, rh, v, out_t, out_rh = self.climate(st, fan)
+        t, rh, v, out_t, out_rh = self.climate(st, fan, lamp)
         x0, y0, x1, y1 = 6, TOP + 20, 238, H - 6
         d.rounded_rectangle((x0, y0, x1, y1), radius=9, fill=C["card"])
         tx0, ty0, tx1, ty1 = x0 + 32, y0 + 10, x1 - 42, y1 - 28
@@ -734,7 +739,7 @@ class App:
                            second=[(p[0], p[5]) for p in pts if len(p) > 5 and p[5] is not None])
             c.text((box[2] - 8, box[1] + 9), "weiß: außen", font=F["xs"], fill=C["out"], anchor="ra")
             self.big_chart(c, (box[0], mid + 2, box[2], box[3]),
-                           [(p[0], vpd(p[1], p[2])) for p in pts if p[1] is not None and p[2] is not None],
+                           [(p[0], vpd(p[1], p[2], leaf_offset(p[3]))) for p in pts if p[1] is not None and p[2] is not None],
                            lights, now, span, C["vpd"], "VPD 12 h", 2, None,
                            target=[(p[0], p[4]) for p in pts if len(p) > 4 and p[4] is not None])
 
@@ -743,7 +748,7 @@ class App:
     def draw_verlauf(self, d, st, lamp, fan, lk, fk, now) -> None:
         fan_on = fan.get("online") is True and st is not None and st["age"] <= 30
         t_cur, rh_cur = (fan.get("temp_c"), fan.get("rh")) if fan_on else (None, None)
-        v_cur = vpd(t_cur, rh_cur) if t_cur is not None and rh_cur is not None else None
+        v_cur = vpd(t_cur, rh_cur, leaf_offset(lamp.get("on") if lamp.get("online") is True else None)) if t_cur is not None and rh_cur is not None else None
         card = (st or {}).get("grow")
         span = self.range_h * 3600
         pts = [p for p in self.hist.shown() if now - span < p[0] <= now]
@@ -751,7 +756,7 @@ class App:
         series = {
             "temp": [(p[0], p[1]) for p in pts if p[1] is not None],
             "rh": [(p[0], p[2]) for p in pts if p[2] is not None],
-            "vpd": [(p[0], vpd(p[1], p[2])) for p in pts if p[1] is not None and p[2] is not None],
+            "vpd": [(p[0], vpd(p[1], p[2], leaf_offset(p[3]))) for p in pts if p[1] is not None and p[2] is not None],
             "ec": [(p[0], p[1]) for p in (card or {}).get("ec", [])],
         }
         # Zweite Linie (hellgrau): Außenluft bei °C/%rF, beim VPD die Schätzung der besten Lüfterstufe

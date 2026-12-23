@@ -635,6 +635,12 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(levels[55], 30)  # Überschuss weg → beste Nacht-Stufe
         self.assertEqual((levels[-1], fan.fan_trans, fan.fanreg_tuner.phase), (30, None, "measure"))
 
+    async def test_grow_info_survives_network_drop(self):
+        self.bridge.claimed, self.bridge.grow_card = True, {"phase": "Veg"}
+        self.cloud.fail = TimeoutError()
+        await self.bridge.grow_card_step()
+        self.assertEqual(self.bridge.grow_card, {"phase": "Veg"})
+
     async def test_light_off_does_not_overcool(self):
         levels, _ = await self.light_change_run(range(385, 455), lambda i: (26.0, 65) if i < 400 else (18.5, 90),
                                                 lambda i: 1 if i < 420 else 0, {"off": 30})
@@ -1124,6 +1130,27 @@ class FanTunerTest(unittest.TestCase):
         self.assertLess(sum(tail) / len(tail), 35, sorted(set(tail)))
         changes = sum(1 for a, b in zip(tail, tail[1:]) if a != b)
         self.assertLessEqual(changes, len(tail) / 20, changes)  # am Minimum: 30 min halten, dann kurz nach oben prüfen
+
+    def test_night_vpd_uses_smaller_leaf_offset(self):
+        self.assertEqual((mh.leaf_offset(True), mh.leaf_offset(None), mh.leaf_offset(False)), (-2.0, -2.0, -0.5))
+        self.assertAlmostEqual(mh.vpd(20, 80), 0.19, places=2)
+        self.assertAlmostEqual(mh.vpd(20, 80, mh.leaf_offset(False)), 0.40, places=2)
+        learn = br.night_vpd({"on|10": {"40": [1.0, 26.0, 11.0, 3]}, "off|10": {"30": [mh.vpd(20, 80), 20.0, 11.0, 3]}})
+        self.assertEqual(learn["on|10"]["40"][0], 1.0)
+        self.assertAlmostEqual(learn["off|10"]["30"][0], mh.vpd(20, 80, -0.5), places=2)
+
+    def test_refuted_hint_is_not_repeated(self):
+        # 23.12. abends: Tabelle schickte zweimal auf 35 %, obwohl der direkte Vergleich 42 % besser zeigte
+        tuner, key, level, t, jumps = br.FanTuner(), (True, 66), 42, 0.0, []
+        while t < 5 * 3600:
+            tuner.add(t, 0.86 if level < 40 else 0.94, 25.0, key)
+            new, why = tuner.decide(t, level, 25, 60, 1.2, 25.0, None, hint=35)
+            if "dorthin" in why:
+                jumps.append(t)
+            level, t = new, t + 60
+        self.assertEqual(len(jumps), 1)
+        tuner._air_changed(t)  # andere Luft → Gelerntes darf wieder gelten
+        self.assertIsNone(tuner.hint_block)
 
     def test_dark_target(self):
         self.assertEqual(br.fanreg_target(1.2, True), 1.2)

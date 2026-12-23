@@ -12,7 +12,7 @@
 	import { growStore, activeGrows } from '$lib/stores/grow';
 	import type { Grow, GrowState } from '$lib/stores/grow';
 	import { toastStore } from '$lib/stores/toast';
-	import { calcVPD } from '$lib/data/science';
+	import { roomVPD } from '$lib/data/science';
 	import { classifyValue, targetFor } from '$lib/utils/phase-targets';
 	import type { MetricKey } from '$lib/utils/phase-targets';
 	import { currentPhasePosition } from '$lib/utils/phase';
@@ -51,7 +51,7 @@
 	let phase = $derived(grow ? currentPhasePosition(grow, grows.checkins).phase : null);
 	let tempC = $derived(fan?.online ? fan.tempC : null);
 	let rh = $derived(fan?.online ? fan.rh : null);
-	let vpd = $derived(tempC !== null && rh !== null ? calcVPD(tempC, rh) : null);
+	let vpd = $derived(tempC !== null && rh !== null ? roomVPD(tempC, rh, lamp?.online ? lamp.on : null) : null);
 	// Bei ausgeschaltetem Licht gelten die Tag-Zielwerte nicht → dann gar nicht bewerten.
 	let lightsOff = $derived(lamp?.online === true && lamp.on === false);
 	let vpdTarget = $derived(phase ? targetFor('vpd', phase) : null);

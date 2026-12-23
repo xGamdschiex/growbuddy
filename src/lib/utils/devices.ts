@@ -193,11 +193,11 @@ export function bestLevel(
 	return best && { level: best.level, vpd: best.vpd, temp: best.temp };
 }
 
-export function climateAverages(points: HistoryPoint[], vpdOf: (t: number, rh: number) => number): { temp: number | null; rh: number | null; vpd: number | null } {
+export function climateAverages(points: HistoryPoint[], vpdOf: (t: number, rh: number, lampOn: boolean | null) => number): { temp: number | null; rh: number | null; vpd: number | null } {
 	const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
 	const temps = points.map((p) => p.temp_c).filter((v): v is number => v !== null && Number.isFinite(v));
 	const rhs = points.map((p) => p.rh).filter((v): v is number => v !== null && Number.isFinite(v));
-	const vpds = points.filter((p) => p.temp_c !== null && p.rh !== null).map((p) => vpdOf(p.temp_c as number, p.rh as number));
+	const vpds = points.filter((p) => p.temp_c !== null && p.rh !== null).map((p) => vpdOf(p.temp_c as number, p.rh as number, p.lamp_on));
 	return { temp: mean(temps), rh: mean(rhs), vpd: mean(vpds) };
 }
 

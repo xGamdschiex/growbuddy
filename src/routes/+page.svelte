@@ -14,7 +14,7 @@
 	import { phaseHex, growProgressPct } from '$lib/utils/grow-progress';
 	import { devicesStore, INITIAL_DEVICES_STATE, linkedGrowId } from '$lib/stores/devices';
 	import type { DevicesState } from '$lib/stores/devices';
-	import { calcVPD } from '$lib/data/science';
+	import { roomVPD } from '$lib/data/science';
 	import ClimateChart from '$lib/components/ClimateChart.svelte';
 	import FanTile from '$lib/components/FanTile.svelte';
 	import { CHART_COLORS } from '$lib/utils/chart-colors';
@@ -142,7 +142,7 @@
 		{@const lamp = dev.devices.find((d) => d.kind === 'lamp')}
 		{@const tc = fan?.online ? fan.tempC : null}
 		{@const rh = fan?.online ? fan.rh : null}
-		{@const vpd = tc !== null && rh !== null ? calcVPD(tc, rh) : null}
+		{@const vpd = tc !== null && rh !== null ? roomVPD(tc, rh, lamp?.online ? lamp.on : null) : null}
 		<Card pad="md">
 			<div class="flex items-center justify-between mb-2">
 				<a href="/tools/devices" class="text-sm font-semibold hover:text-gb-green">{tr('home.tent_live')} →</a>

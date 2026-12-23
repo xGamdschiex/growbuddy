@@ -11,7 +11,7 @@
 	import { activeGrows } from '$lib/stores/grow';
 	import type { Grow } from '$lib/stores/grow';
 	import { toastStore } from '$lib/stores/toast';
-	import { calcVPD } from '$lib/data/science';
+	import { roomVPD } from '$lib/data/science';
 	import { classifyValue } from '$lib/utils/phase-targets';
 	import type { MetricKey } from '$lib/utils/phase-targets';
 	import { lightPlanHint } from '$lib/utils/light-plan';
@@ -42,9 +42,9 @@
 	let otherGrow = $derived(linkedId && linkedId !== grow.id ? active.find((g) => g.id === linkedId) ?? null : null);
 	let explicit = $derived(dev.bridge?.growId === grow.id);
 	let live = $derived(liveClimate(dev));
-	let vpd = $derived(live ? calcVPD(live.temp, live.rh) : null);
-	let fan = $derived(dev.devices.find((d) => d.kind === 'fan') ?? null);
 	let lamp = $derived(dev.devices.find((d) => d.kind === 'lamp') ?? null);
+	let vpd = $derived(live ? roomVPD(live.temp, live.rh, lamp?.online ? lamp.on : null) : null);
+	let fan = $derived(dev.devices.find((d) => d.kind === 'fan') ?? null);
 	let lightsOff = $derived(lamp?.online === true && lamp.on === false);
 	let hint = $derived(lightPlanHint(grow.strain_type, phase, lamp?.timerCfg?.minutes ?? null));
 	let busy = $state(false);
