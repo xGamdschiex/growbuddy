@@ -130,6 +130,25 @@
 		}
 	}
 
+	// Grenzen der Lüfterregelung (leiser/stärker) – gelten sofort, die Regelung sucht darin neu
+	let fanDraft = $state<{ min: number; max: number } | null>(null);
+
+	async function saveFanLimits(d: DeviceInfo) {
+		if (!fanDraft || !d.fanReg) return;
+		hapticLight();
+		const { min, max } = fanDraft;
+		const res = await devicesStore.sendFanreg(d.key, d.fanReg.on, min, max);
+		if (res.ok) {
+			fanDraft = null;
+			hapticSuccess();
+			toastStore.success(tr('devices.fanreg_limits_ok', { min, max }));
+		} else if (res.reason !== 'superseded') {
+			hapticError();
+			const key = res.reason ? REASONS[res.reason] : undefined;
+			toastStore.warning(tr('devices.cmd_failed', { reason: key ? tr(key) : (res.reason ?? '?') }));
+		}
+	}
+
 	async function saveAuto(d: DeviceInfo) {
 		if (!autoDraft) return;
 		hapticLight();
@@ -315,6 +334,7 @@
 			{#if d.kind === 'fan' && d.fanReg && d.caps.fanreg}
 				{@const fr = d.fanReg}
 				{@const frPending = !!dev.pending[pendingKey(d.key, 'fanreg')]}
+				{@const lim = fanDraft ?? { min: fr.min, max: fr.max }}
 				<div class="rounded-lg bg-gb-surface-2 p-3 space-y-1">
 					<div class="flex items-center justify-between gap-2">
 						<p class="text-sm font-medium">🌀 {tr('devices.fanreg_title', { min: fr.min, max: fr.max })}</p>
@@ -338,6 +358,31 @@
 						<p class="text-[11px] text-gb-text-muted">{tr('devices.fanreg_hint')}</p>
 					{:else}
 						<p class="text-xs text-gb-text-muted">{tr('devices.fanreg_switch_hint', { min: fr.min, max: fr.max })}</p>
+					{/if}
+					{#each [{ k: 'max', label: 'devices.fanreg_max', lo: lim.min + 5, hi: 100 }, { k: 'min', label: 'devices.fanreg_min', lo: 25, hi: lim.max - 5 }] as row}
+						{@const v = lim[row.k as 'min' | 'max']}
+						<div class="flex items-center justify-between gap-2 pt-1">
+							<span class="text-sm">{tr(row.label)}</span>
+							<div class="flex items-center gap-2">
+								<button type="button" aria-label="{tr(row.label)} −" disabled={!canAuto(d) || frPending || v <= row.lo}
+									onclick={() => (fanDraft = { ...lim, [row.k]: Math.max(row.lo, v - 5) })}
+									class="w-11 h-11 rounded-lg bg-gb-surface text-lg font-semibold disabled:opacity-40">−</button>
+								<span class="w-16 text-center font-semibold tabular-nums">{v} %</span>
+								<button type="button" aria-label="{tr(row.label)} +" disabled={!canAuto(d) || frPending || v >= row.hi}
+									onclick={() => (fanDraft = { ...lim, [row.k]: Math.min(row.hi, v + 5) })}
+									class="w-11 h-11 rounded-lg bg-gb-surface text-lg font-semibold disabled:opacity-40">+</button>
+							</div>
+						</div>
+					{/each}
+					{#if fanDraft && (fanDraft.min !== fr.min || fanDraft.max !== fr.max)}
+						<div class="flex gap-2 pt-1">
+							<button type="button" onclick={() => (fanDraft = null)} disabled={frPending}
+								class="flex-1 bg-gb-bg border border-gb-border rounded-xl text-sm" style="min-height:44px">{tr('general.cancel')}</button>
+							<button type="button" onclick={() => saveFanLimits(d)} disabled={frPending || !canAuto(d)}
+								class="flex-1 bg-gb-green text-gb-bg font-semibold rounded-xl text-sm disabled:opacity-50" style="min-height:44px">
+								{frPending ? tr('devices.pending') : tr('devices.fanreg_limits_save')}
+							</button>
+						</div>
 					{/if}
 				</div>
 			{/if}
