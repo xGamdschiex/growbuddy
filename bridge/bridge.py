@@ -109,8 +109,10 @@ FANREG_DARK_OFFSET = 0.2  # kPa: VPD-Ziel in der Dunkelphase niedriger
 # Suche nach dem „Sweet Spot“ (Perturb & Observe): Stufe ändern, Wirkung abwarten, bewerten, weiter/zurück.
 # Mehr Abluft trocknet, kühlt aber auch – und kühlere Luft senkt den VPD. Welche Wirkung überwiegt, hängt von Lampe,
 # Pflanzen und Außenluft ab; deshalb wird gemessen statt gerechnet.
-FANREG_CYCLE_S = 900.0  # nach jeder Änderung so lange warten, dann bewerten (Zelt braucht >10 min zum Einschwingen)
-FANREG_WINDOW_S = 300.0  # bewertet wird das Mittel der letzten 5 min davon (eingeschwungen)
+# Entfeuchter im Zelt taktet nachts alle ~8 min (29.12.: rF pendelt 53–65 %) → über zwei ganze Takte mitteln, sonst hält die
+# Regelung die trockene/feuchte Taktphase für die Wirkung des Lüfters.
+FANREG_CYCLE_S = 1500.0  # nach jeder Änderung so lange warten, dann bewerten (rund 9 min Einschwingen + Messfenster)
+FANREG_WINDOW_S = 960.0  # bewertet wird das Mittel der letzten 16 min davon
 FANREG_HOLD_S = 1800.0  # Optimum gefunden (zurück nach Verschlechterung) → halten, dann erneut prüfen
 FANREG_HOLD_LONG_S = 5400.0  # mehr und weniger Abluft brachten beide nichts → länger halten (Luftwechsel beendet es sofort)
 FANREG_HINT_BLOCK_S = 6 * 3600.0  # gelernte Stufe im direkten Vergleich widerlegt → so lange nicht wieder dorthin springen
@@ -119,9 +121,8 @@ FANREG_TIE = 0.02  # innerhalb von EPS: ab hier die bessere Stufe halten, darunt
 FANREG_DRY_MARGIN = 0.15  # kPa über dem VPD-Ziel = zu trocken
 FANREG_COLD_C = 18.0  # darunter zählt Kälte als Nachteil
 # Zelttemperatur springt bei gleicher Lampe (Fenster auf/zu, Abluft raus/in den Raum) → Messung ungültig, neu messen
-FANREG_JUMP_C = 1.0  # °C in 15 min …
+FANREG_JUMP_C = 1.0  # °C zwischen zwei aufeinanderfolgenden Messfenstern (je 16 min, gleicht den Entfeuchter-Takt aus) …
 FANREG_JUMP_PER_PCT = 0.1  # … plus so viel je % Lüfteränderung in der Zeit (die bewegt die Temperatur selbst)
-FANREG_JUMP_S = 900.0
 FANREG_JUMP_MIN_N = 45  # so viele Minutenwerte bei gleicher Lampe nötig (sonst Aufheizen/Abkühlen nach Licht-Wechsel)
 # Außenluft ändert sich (Fenster auf/zu, Wetter) → Messung ungültig, neu messen
 FANREG_OUT_DT = 1.0  # °C
@@ -776,7 +777,7 @@ def check_learn(data: object) -> dict:
 class FanTuner:
     """Sucht die Lüfterstufe mit dem besten Klima (Perturb & Observe, wie MPPT bei Solarreglern).
 
-    Ablauf: Stufe um 5/2/1 % ändern (je näher am Ziel, desto feiner) → 15 min warten → Mittel der letzten 5 min bewerten (fanreg_cost) →
+    Ablauf: Stufe um 5/2/1 % ändern (je näher am Ziel, desto feiner) → 25 min warten → Mittel der letzten 16 min bewerten (fanreg_cost) →
     besser: weiter in dieselbe Richtung; schlechter: zurück und 30 min halten (Optimum), dann erneut prüfen;
     kaum Unterschied: die etwas bessere Stufe halten; echter Gleichstand: die niedrigere. Messungen über einen
     Licht-Wechsel werden verworfen. Ändert sich die Außenluft oder springt die Zelttemperatur (Fenster, Abluft raus/in den
@@ -828,16 +829,16 @@ class FanTuner:
         return abs(cur[0] - self.out_ref[0]) > FANREG_OUT_DT or abs(cur[1] - self.out_ref[1]) > FANREG_OUT_DAH
 
     def _temp_jumped(self, t: float) -> bool:
-        """Zelttemperatur in 15 min deutlich gesprungen, ohne dass Lampe oder Lüfter es erklären."""
+        """Zelttemperatur (Mittel über 16 min) deutlich gesprungen, ohne dass Lampe oder Lüfter es erklären."""
         xs = self.samples
-        if len(xs) < FANREG_JUMP_MIN_N or t - self.jump_at < FANREG_JUMP_S or len({x[3] for x in xs}) > 1:
+        if len(xs) < FANREG_JUMP_MIN_N or t - self.jump_at < 2 * FANREG_WINDOW_S or len({x[3] for x in xs}) > 1:
             return False
-        old = [x[2] for x in xs if t - FANREG_JUMP_S - 180 <= x[0] <= t - FANREG_JUMP_S]
-        new = [x[2] for x in xs if x[0] >= t - 180]
-        if len(old) < 2 or len(new) < 2:
+        old = [x[2] for x in xs if t - 2 * FANREG_WINDOW_S <= x[0] < t - FANREG_WINDOW_S]
+        new = [x[2] for x in xs if x[0] >= t - FANREG_WINDOW_S]
+        if len(old) < 8 or len(new) < 8:
             return False
         # Lüfter wirkt nach → auch Änderungen kurz vor dem Vergleichsfenster zählen
-        moved = sum(d for mt, d in self.moves if mt >= t - FANREG_JUMP_S - 600)
+        moved = sum(d for mt, d in self.moves if mt >= t - 2 * FANREG_WINDOW_S - 300)
         return abs(sum(new) / len(new) - sum(old) / len(old)) >= FANREG_JUMP_C + FANREG_JUMP_PER_PCT * moved
 
     def _air_changed(self, t: float) -> None:
@@ -1868,7 +1869,11 @@ class Bridge:
                 fb = s.get("fanreg_best5")  # 5: neu ab 28.12. (Entfeuchter im Zelt – ältere Messwerte gelten nicht mehr)
                 best = {k: v for k, v in fb.items() if k in ("on", "off") and isinstance(v, int) and not isinstance(v, bool)
                         and mh.LEVEL_MIN["fan"] <= v <= mh.LEVEL_MAX} if isinstance(fb, dict) else {}
-                link.fanreg_tuner = FanTuner(check_learn(s.get("fanreg_learn5")), best)
+                learn = check_learn(s.get("fanreg_learn6"))
+                if "fanreg_learn6" not in s:  # Nachtwerte bis 29.12. vom Entfeuchter-Takt verfälscht → nur Tagwerte behalten
+                    learn = {k: v for k, v in check_learn(s.get("fanreg_learn5")).items() if k.startswith("on")}
+                    best.pop("off", None)
+                link.fanreg_tuner = FanTuner(learn, best)
         if link.timer_cfg is not None:
             saved = mh.check_timer(s.get("timer"))
             if saved:
@@ -1904,7 +1909,7 @@ class Bridge:
                 if l.vpd_auto is not None:
                     entry.update(vpd_auto=l.vpd_auto)
                 if l.fanreg is not None:
-                    entry.update(fanreg=l.fanreg, fanreg_prev=l.fanreg_prev, fanreg_learn5=l.fanreg_tuner.learn,
+                    entry.update(fanreg=l.fanreg, fanreg_prev=l.fanreg_prev, fanreg_learn6=l.fanreg_tuner.learn,
                                  fanreg_best5={k: v for k, v in l.fanreg_tuner.best.items() if k in ("on", "off")})
             if l.timer_cfg is not None:
                 entry.update(timer=l.timer_cfg, timer_utc=l.timer_utc)
