@@ -641,6 +641,18 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         await self.bridge.grow_card_step()
         self.assertEqual(self.bridge.grow_card, {"phase": "Veg"})
 
+    async def test_light_off_dry_tent_stays_quiet(self):
+        # 29.12.: 29,5 °C / 47 % mit Entfeuchter → keine volle Abluft; wird es beim Abkühlen feucht, doch
+        dry, _ = await self.light_change_run(range(385, 455), lambda i: (29.5, 47) if i < 420 else (21.0, 50),
+                                             lambda i: 1 if i < 420 else 0, {"off": 30})
+        self.assertNotIn(60, dry)
+
+    async def test_light_off_vents_when_it_turns_humid(self):
+        late, _ = await self.light_change_run(range(385, 430), lambda i: (29.5, 47) if i < 405 else (24.0, 66),
+                                              lambda i: 1 if i < 420 else 0, {"off": 30})
+        self.assertNotIn(60, late[:20])
+        self.assertEqual(late[20], 60)
+
     async def test_light_off_does_not_overcool(self):
         levels, _ = await self.light_change_run(range(385, 455), lambda i: (26.0, 65) if i < 400 else (18.5, 90),
                                                 lambda i: 1 if i < 420 else 0, {"off": 30})
@@ -1131,13 +1143,31 @@ class FanTunerTest(unittest.TestCase):
         changes = sum(1 for a, b in zip(tail, tail[1:]) if a != b)
         self.assertLessEqual(changes, len(tail) / 20, changes)  # am Minimum: 30 min halten, dann kurz nach oben prüfen
 
-    def test_night_vpd_uses_smaller_leaf_offset(self):
+    def test_night_uses_smaller_leaf_offset(self):
         self.assertEqual((mh.leaf_offset(True), mh.leaf_offset(None), mh.leaf_offset(False)), (-2.0, -2.0, -0.5))
         self.assertAlmostEqual(mh.vpd(20, 80), 0.19, places=2)
         self.assertAlmostEqual(mh.vpd(20, 80, mh.leaf_offset(False)), 0.40, places=2)
-        learn = br.night_vpd({"on|10": {"40": [1.0, 26.0, 11.0, 3]}, "off|10": {"30": [mh.vpd(20, 80), 20.0, 11.0, 3]}})
-        self.assertEqual(learn["on|10"]["40"][0], 1.0)
-        self.assertAlmostEqual(learn["off|10"]["30"][0], mh.vpd(20, 80, -0.5), places=2)
+
+    def test_too_dry_tries_more_fan_after_less_failed(self):
+        # Entfeuchter im Zelt: weniger Abluft macht es noch trockener → danach mehr Abluft probieren, nicht nur weniger
+        tuner, level, seen = br.FanTuner(), 35, []
+        for i in range(5 * 60):
+            t = i * 60.0
+            tuner.add(t, 1.2 + (50 - level) * 0.03, 28.0, (True, 60))
+            level, why = tuner.decide(t, level, 25, 50, 1.2, 28.0, None)
+            seen.append(why)
+        self.assertIn("zu trocken – mehr Abluft probieren", seen)
+        self.assertGreaterEqual(level, 40)
+
+    def test_too_dry_uses_room_air_for_first_direction(self):
+        # 28 °C / 45 % im Zelt: kühle Raumluft senkt den VPD → mehr; heiße, trockene Raumluft hebt ihn → weniger
+        vpd = mh.vpd(28.0, 45.0, mh.leaf_offset(True))
+        for out, want in (({"temp": 20.0, "rh": 55.0}, 40), ({"temp": 32.0, "rh": 20.0}, 30), (None, 30)):
+            tuner, level = br.FanTuner(), 35
+            for i in range(17):
+                tuner.add(i * 60.0, vpd, 28.0, (True, 60), out)
+                level, why = tuner.decide(i * 60.0, level, 25, 50, 1.23, 28.0, out)
+            self.assertEqual(level, want, (out, why))
 
     def test_refuted_hint_is_not_repeated(self):
         # 23.12. abends: Tabelle schickte zweimal auf 35 %, obwohl der direkte Vergleich 42 % besser zeigte
@@ -1151,6 +1181,16 @@ class FanTunerTest(unittest.TestCase):
         self.assertEqual(len(jumps), 1)
         tuner._air_changed(t)  # andere Luft → Gelerntes darf wieder gelten
         self.assertIsNone(tuner.hint_block)
+
+    def test_slightly_worse_hint_is_not_repeated(self):
+        # 28.12. abends: dreimal 42 → 35 % → 42 %, Unterschied nur ~0,03 kPa
+        tuner, key, level, t, jumps = br.FanTuner(), (True, 64), 42, 0.0, []
+        while t < 5 * 3600:
+            tuner.add(t, 1.50 if level >= 40 else 1.53, 29.0, key)
+            level, why = tuner.decide(t, level, 25, 50, 1.23, 29.0, None, hint=35)
+            jumps += [t] if "dorthin" in why else []
+            t += 60
+        self.assertEqual(len(jumps), 1)
 
     def test_dark_target(self):
         self.assertEqual(br.fanreg_target(1.2, True), 1.2)

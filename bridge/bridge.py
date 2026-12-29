@@ -133,6 +133,7 @@ FANREG_DAWN_AFTER_MIN = 10  # so lange nach dem Sonnenaufgang noch nicht suchen
 FANREG_DUSK_AH = 1.5  # g/m³ Feuchteüberschuss Zelt gegen Raum: ab hier lohnt mehr Abluft …
 FANREG_DUSK_AH_OK = 0.8  # … darunter ist die Feuchte raus
 FANREG_DUSK_COLD_C = 19.0  # nicht weiter auskühlen
+FANREG_DUSK_DRY = 0.3  # kPa über dem Nacht-Ziel: Zelt schon trocken (Entfeuchter) → keine volle Abluft nötig
 # Lüftungshinweis: VPD deutlich unter Ziel und die Raumluft selbst zu feucht → mehr Abluft hilft nicht, nur frische Luft
 AIR_HINT_AH = 11.0  # g/m³ Raumluft: ab hier Hinweis …
 AIR_HINT_AH_OK = 10.5  # … darunter wieder weg
@@ -670,6 +671,13 @@ def vpd_at_level(temp_c: float, rh: float, out: dict | None, level: int | None, 
     return None if c is None else round(c[1], 2)
 
 
+def more_air_lowers_vpd(vpd: float, temp_c: float, out: dict | None, level: int, light: bool | None) -> bool:
+    """Senkt mehr Raumluft den VPD (kühler und/oder feuchter als im Zelt)? Nur die Richtung, nicht die Höhe."""
+    rh = (mh.vpd(temp_c, 0, mh.leaf_offset(light)) - vpd) / mh.vpd(temp_c, 0, 0) * 100
+    c = climate_at_level(temp_c, max(1.0, min(100.0, rh)), out, level, level + FANREG_STEP_PCT, light)
+    return c is not None and c[1] < vpd
+
+
 def best_level(temp_c: float, rh: float, out: dict | None, level: int | None, lo: int, hi: int,
                target: float | None, light: bool | None = None) -> dict | None:
     """Voraussichtlich beste Stufe (kleinste fanreg_cost; bei Gleichstand die niedrigere) aus dem heutigen
@@ -763,15 +771,6 @@ def check_learn(data: object) -> dict:
                     and (r[2] is None or num(r[2])) and num(r[3]) and 0 < r[0] < 5 and -10 < r[1] < 60):
                 out.setdefault(light if "|" in light else learn_key(light, r[2]), {})[lv] = [float(r[0]), float(r[1]), None if r[2] is None else float(r[2]), int(r[3])]
     return out
-
-
-def night_vpd(learn: dict) -> dict:
-    """Vor dem 23.12. gelernte Nachtwerte rechneten mit Blatt −2 °C → auf den Nacht-Abstand umrechnen (rF fällt heraus)."""
-    for name, rows in learn.items():
-        if name.startswith("off"):
-            for r in rows.values():
-                r[0] = round(r[0] + mh.vpd(r[1], 0, mh.LEAF_NIGHT) - mh.vpd(r[1], 0), 3)
-    return learn
 
 
 class FanTuner:
@@ -985,6 +984,10 @@ class FanTuner:
                 pct = abs(hint - level)
             elif humid and self.failed > 0:
                 step, why = -1, "zu feucht – weniger Abluft probieren"  # mehr hat zuletzt nichts gebracht
+            elif target is not None and vpd > target + FANREG_DRY_MARGIN:
+                # Erste Richtung aus der gemessenen Raumluft, nach einem Fehlversuch die andere
+                more = self.failed < 0 or (self.failed == 0 and more_air_lowers_vpd(vpd, temp, out, level, key[0]))
+                step, why = (1, "zu trocken – mehr Abluft probieren") if more else (-1, "zu trocken – weniger Abluft probieren")
             else:
                 step, why = (1, "zu feucht – mehr Abluft probieren") if humid else (-1, "weniger Lüfter probieren")
         else:
@@ -993,8 +996,6 @@ class FanTuner:
                 step, why = moved, "besser – weiter so"
             elif d > FANREG_EPS:
                 step, why, peak = -moved, "schlechter – zurück", True
-                if hinted == level:
-                    self.hint_block = (level, t + FANREG_HINT_BLOCK_S)
             elif ref is not None and cost > ref["cost"] + FANREG_TIE and ref["level"] != level:
                 step, why, peak = (1 if ref["level"] > level else -1), "kaum Unterschied – bessere Stufe halten", True
                 pct = abs(ref["level"] - level)
@@ -1006,6 +1007,8 @@ class FanTuner:
                 step, why = -1, "kein Unterschied – weniger Lüfter"  # bis es messbar schlechter wird
         if pct is None:
             pct = abs(level - prev["level"]) if peak else fanreg_step_pct(cost)  # zurück = genau auf die vorige Stufe
+        if peak and step != 0 and hinted == level:  # Sprung brachte nichts (auch bei kleinem Unterschied) → nicht wiederholen
+            self.hint_block = (level, t + FANREG_HINT_BLOCK_S)
         if peak:
             self.failed = moved if step != 0 else 0
             self.fails = self.fails + 1 if step != 0 else 0
@@ -1862,11 +1865,10 @@ class Bridge:
                 prev = s.get("fanreg_prev")
                 if isinstance(prev, dict) and mh.check_auto(prev.get("auto")) and isinstance(prev.get("level"), int):
                     link.fanreg_prev = {"auto": mh.check_auto(prev["auto"]), "level": prev["level"]}
-                fb = s.get("fanreg_best")
+                fb = s.get("fanreg_best5")  # 5: neu ab 28.12. (Entfeuchter im Zelt – ältere Messwerte gelten nicht mehr)
                 best = {k: v for k, v in fb.items() if k in ("on", "off") and isinstance(v, int) and not isinstance(v, bool)
                         and mh.LEVEL_MIN["fan"] <= v <= mh.LEVEL_MAX} if isinstance(fb, dict) else {}
-                link.fanreg_tuner = FanTuner(check_learn(s["fanreg_learn4"]) if "fanreg_learn4" in s
-                                             else night_vpd(check_learn(s.get("fanreg_learn3") or s.get("fanreg_learn2"))), best)
+                link.fanreg_tuner = FanTuner(check_learn(s.get("fanreg_learn5")), best)
         if link.timer_cfg is not None:
             saved = mh.check_timer(s.get("timer"))
             if saved:
@@ -1902,8 +1904,8 @@ class Bridge:
                 if l.vpd_auto is not None:
                     entry.update(vpd_auto=l.vpd_auto)
                 if l.fanreg is not None:
-                    entry.update(fanreg=l.fanreg, fanreg_prev=l.fanreg_prev, fanreg_learn4=l.fanreg_tuner.learn,
-                                 fanreg_best={k: v for k, v in l.fanreg_tuner.best.items() if k in ("on", "off")})
+                    entry.update(fanreg=l.fanreg, fanreg_prev=l.fanreg_prev, fanreg_learn5=l.fanreg_tuner.learn,
+                                 fanreg_best5={k: v for k, v in l.fanreg_tuner.best.items() if k in ("on", "off")})
             if l.timer_cfg is not None:
                 entry.update(timer=l.timer_cfg, timer_utc=l.timer_utc)
             if l.ramp_cfg is not None:
@@ -1997,12 +1999,16 @@ class Bridge:
         if key[0] is not None:
             tuner.light = key[0]
         if kind == "dusk":
-            if excess is None or excess < FANREG_DUSK_AH_OK or st.temp_c < FANREG_DUSK_COLD_C:
+            night = fanreg_target(link.vpd_min, False)
+            dry = 0.0 if night is None else mh.vpd(st.temp_c, st.rh, mh.leaf_offset(False)) - night
+            if tr["vent"] and dry > FANREG_DUSK_DRY:
+                tr["vent"], tr["done"], tr["why"] = False, True, "trocken genug"
+            elif excess is None or excess < FANREG_DUSK_AH_OK or st.temp_c < FANREG_DUSK_COLD_C:
                 if tr["vent"]:
                     tr["done"] = True
                     tr["why"] = "es wird zu kühl" if excess is not None and excess >= FANREG_DUSK_AH_OK else "Feuchte ist raus"
                 tr["vent"] = False
-            elif excess >= FANREG_DUSK_AH and not tr["done"]:
+            elif excess >= FANREG_DUSK_AH and not tr["done"] and dry <= FANREG_DUSK_DRY / 2:
                 tr["vent"] = True
             if tr["vent"]:
                 want, why = hi, "Licht geht aus – Feuchte raus"
