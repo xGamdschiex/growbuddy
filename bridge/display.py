@@ -37,6 +37,7 @@ SAMPLE_S = 60
 GAP_S = 6 * SAMPLE_S
 SPIKE = {1: 2.0, 2: 6.0, 5: 2.0, 6: 6.0}  # Spalte (°C, rF innen/außen): so weit neben dem Median der Nachbarn = Sensor-Ausreißer
 W, H = 480, 320
+FLIP = True  # Display steht auf dem Kopf (seit 31.12.2026): Bild und Touch um 180° drehen; Einmessung bleibt gültig
 TOP, TABS = 22, 46  # Kopfzeile (schmal), Reiterleiste unten
 ROW, STEP = 40, 44  # Einstellungszeilen
 NO_STATUS_S = 120  # so lange kein Status der Bridge → Alarm
@@ -272,16 +273,18 @@ class Calibration:
     def map(self, raw: tuple[int, int]) -> tuple[int, int]:
         a, b, c, d, e, f = self.m  # type: ignore[misc]
         rx, ry = raw
-        return int(a * rx + b * ry + c), int(d * rx + e * ry + f)
+        x, y = int(a * rx + b * ry + c), int(d * rx + e * ry + f)
+        return (W - 1 - x, H - 1 - y) if FLIP else (x, y)
 
     def solve(self, raws: list[tuple[int, int]]) -> bool:
         """Affine Abbildung aus 3 Punkten (deckt Drehen, Spiegeln, Vertauschen ab)."""
         import numpy as np
 
         A = np.array([[r[0], r[1], 1.0] for r in raws])
+        targets = [(W - 1 - x, H - 1 - y) for x, y in CAL_TARGETS] if FLIP else CAL_TARGETS  # gespeichert wird ungedreht
         try:
-            sx = np.linalg.solve(A, np.array([t[0] for t in CAL_TARGETS], dtype=float))
-            sy = np.linalg.solve(A, np.array([t[1] for t in CAL_TARGETS], dtype=float))
+            sx = np.linalg.solve(A, np.array([t[0] for t in targets], dtype=float))
+            sy = np.linalg.solve(A, np.array([t[1] for t in targets], dtype=float))
         except np.linalg.LinAlgError:
             return False
         self.m = [*map(float, sx), *map(float, sy)]
@@ -709,8 +712,9 @@ class App:
         # Raumluft unter dem Ventilator, also außerhalb des Zelts: innen/außen auf einen Blick
         if out_t is not None or out_rh is not None:
             d.text((fx, fy + 52), "Raum", font=F["xs"], fill=C["mut"], anchor="mm")
-            for i, txt in enumerate(([f"{out_t:.1f}°"] if out_t is not None else []) + ([f"{out_rh:.0f} %"] if out_rh is not None else [])):
-                d.text((fx, fy + 69 + 17 * i), txt, font=F["s"], fill=C["out"], anchor="mm")
+            for i, (txt, col) in enumerate(([(f"{out_t:.1f}°", C["temp"])] if out_t is not None else [])
+                                           + ([(f"{out_rh:.0f} %", C["rh"])] if out_rh is not None else [])):
+                d.text((fx, fy + 69 + 17 * i), txt, font=F["s"], fill=col, anchor="mm")
         d.text((cx, y1 - 13), "Lampe offline" if lamp.get("online") is not True else f"Lampe {lamp.get('level', '–')} %" if on else "Lampe aus",
                font=F["xs"], fill=C["out"], anchor="mm")
         # Rechts: VPD + EC groß, darunter der Verlauf
@@ -1452,6 +1456,8 @@ class Framebuffer:
 
         if (img.width, img.height) != (self.w, self.h):
             img = img.rotate(90, expand=True) if (img.height, img.width) == (self.w, self.h) else img.resize((self.w, self.h))
+        if FLIP:
+            img = img.transpose(Image.Transpose.ROTATE_180)
         a = np.asarray(img, dtype=np.uint16)
         if self.bpp == 16:
             v = ((a[..., 0] & 0xF8) << 8) | ((a[..., 1] & 0xFC) << 3) | (a[..., 2] >> 3)
